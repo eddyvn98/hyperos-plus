@@ -29,6 +29,8 @@ import kotlinx.coroutines.sync.withLock
  */
 internal object AgentBackground {
   val runs=mutableStateMapOf<String,ConversationRun>()
+  // Unsaved results stay in RAM, not in the active network queue. Never resend them.
+  val unsaved=mutableStateMapOf<String,ConversationRun>()
   var revision by mutableStateOf(0);private set
   val historyMutex=Mutex()
   private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main)
@@ -46,6 +48,7 @@ internal object AgentBackground {
   fun attach(ctx:Context,observer:Observer){
     if(app==null){app=ctx.applicationContext;store=AgentWebHistoryStore(app!!)}
     listeners.add(observer)
+    retryUnsaved()
   }
   fun detach(observer:Observer){listeners.remove(observer)}
   private fun publish(run:ConversationRun,items:List<AgentWebConversation>?=null,finished:Boolean=false){
@@ -53,7 +56,23 @@ internal object AgentBackground {
     service?.pulse()
     listeners.toList().forEach{listener->runCatching{listener.changed(run,items,finished)}}
   }
-  fun updateDraft(owner:String,draft:String){runs[owner]?.draft=draft}
+  fun updateDraft(owner:String,draft:String){(runs[owner]?:unsaved[owner])?.draft=draft}
+  fun retryUnsaved(){
+    if(unsaved.isEmpty())return
+    scope.launch{
+      historyMutex.withLock{
+        for(run in unsaved.values.toList()){
+          try{saveUnsavedLocked(run)}catch(_:Exception){/* keep RAM copy */}
+        }
+      }
+    }
+  }
+  suspend fun saveUnsavedLocked(run:ConversationRun):List<AgentWebConversation>{
+    val items=saveLocked(run)
+    if(unsaved[run.owner]===run)unsaved.remove(run.owner)
+    run.status="Đã lưu lại kết quả.";publish(run,items,true)
+    return items
+  }
   fun cancelMemory(){memoryJob?.cancel()}
   fun stop(owner:String){
     val run=runs[owner]?:return
@@ -92,6 +111,8 @@ internal object AgentBackground {
   }
   fun submit(ctx:Context,initial:AgentWebConversation,request:QueuedChat):Boolean{
     if(app==null){app=ctx.applicationContext;store=AgentWebHistoryStore(app!!)}
+    if(unsaved.containsKey(initial.id))return false
+    if(request.recovery!=null&&runs.values.any{run->run.current?.recovery?.id==request.recovery.id||run.pending.any{it.recovery?.id==request.recovery.id}})return false
     val old=runs[initial.id]
     if(old?.let{it.stopped||it.finishing}==true)return false
     val gate=foreground(app!!)?:return false
@@ -235,7 +256,10 @@ internal object AgentBackground {
         run.pending.clear();run.current=null
         historyMutex.withLock{
           var items:List<AgentWebConversation>?=null
-          try{items=saveLocked(run)}catch(_:Exception){run.status="Chưa lưu được kết quả. Hãy giữ app mở và thử lưu lại.";run.mascot=MascotState.ERROR;terminal=TaskNotifications.Kind.FAILED}
+          try{items=saveLocked(run)}catch(_:Exception){
+            run.status="Chưa lưu được kết quả. Nội dung còn trong RAM; giải phóng bộ nhớ và mở lại Agent.";run.mascot=MascotState.ERROR;terminal=TaskNotifications.Kind.FAILED
+            unsaved[run.owner]=run
+          }
           if(runs[run.owner]===run)runs.remove(run.owner)
           publish(run,items,true)
         }

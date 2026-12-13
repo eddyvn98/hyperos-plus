@@ -355,6 +355,7 @@ class AssistantActivity : ComponentActivity() {
   override fun onResume() {
     super.onResume()
     refreshVideoJobs()
+    AgentBackground.retryUnsaved()
     completionAvailable=TaskNotifications.available(this)
     AgentSession.service?.pauseRead("Đã tạm dừng khi bạn mở chat.")
     if (AgentSession.running.value) AgentSession.service?.stopTask("Đã dừng khi trở lại HyperOS AI.")
@@ -435,7 +436,7 @@ class AssistantActivity : ComponentActivity() {
     if(conversation.queued.isNotEmpty()&&conversation.id !in conversationRuns)status="Đã khôi phục yêu cầu chờ vào ô nhập. Chưa tự gửi lại."
     proposal = null
     pendingPlan = emptyList()
-    conversationRuns[conversation.id]?.let{run->prompt=run.draft;publishRun(run)}
+    (conversationRuns[conversation.id]?:AgentBackground.unsaved[conversation.id])?.let{run->prompt=run.draft;publishRun(run)}
   }
 
   private fun agentWebSnapshot(): AgentWebConversation {
@@ -450,6 +451,7 @@ class AssistantActivity : ComponentActivity() {
   private suspend fun saveLocked() {
     if (!agentWebHistoryReady || activeConversationId.isBlank()) return
     activeRun()?.let{run->run.draft=prompt;agentWebConversations=AgentBackground.saveLocked(run);lastSavedSession=run.lastSaved;return}
+    AgentBackground.unsaved[activeConversationId]?.let{run->run.draft=prompt;agentWebConversations=AgentBackground.saveUnsavedLocked(run);lastSavedSession=run.lastSaved;return}
     val snapshot=agentWebSnapshot()
     if(snapshot.draft.isBlank()&&snapshot.activeUser.isBlank()&&snapshot.turns.isEmpty()&&agentWebConversations.none{it.id==snapshot.id}) return
     val previous=lastSavedSession?.takeIf{it.id==snapshot.id}
@@ -508,6 +510,7 @@ class AssistantActivity : ComponentActivity() {
 
   private fun deleteAgentWeb(id: String) {
     if(conversationRuns.containsKey(id)){status="Dừng hội thoại đó trước khi xóa.";return}
+    if(AgentBackground.unsaved.containsKey(id)){status="Hội thoại còn kết quả chưa lưu. Giải phóng bộ nhớ và thử lưu lại trước.";AgentBackground.retryUnsaved();return}
     if (busy || recording || captureRunning || capturePending || AgentSession.running.value) return
     changeHistory {
       memoryJob?.cancel();AgentBackground.cancelMemory()
@@ -525,6 +528,7 @@ class AssistantActivity : ComponentActivity() {
 
   private fun clearAgentWebHistory() {
     if(conversationRuns.isNotEmpty()){status="Dừng các hội thoại đang chạy trước khi xóa lịch sử.";return}
+    if(AgentBackground.unsaved.isNotEmpty()){status="Còn hội thoại chưa lưu được. Thử lưu lại trước khi xóa lịch sử.";AgentBackground.retryUnsaved();return}
     if (busy || recording || captureRunning || capturePending || AgentSession.running.value) return
     changeHistory {
       memoryJob?.cancel();AgentBackground.cancelMemory();AgentSession.service?.cancelRead()
@@ -866,6 +870,7 @@ class AssistantActivity : ComponentActivity() {
   }
   private fun submitBackground(request:QueuedChat,consumeDraft:Boolean=true):Boolean{
     if(!agentWebHistoryReady||historyChanging||busy||recording||captureRunning||capturePending||AgentSession.running.value)return false
+    if(AgentBackground.unsaved.containsKey(activeConversationId)){status="Cần lưu lại phản hồi trước khi gửi tiếp.";AgentBackground.retryUnsaved();return false}
     val original=prompt
     if(consumeDraft)prompt=""
     val accepted=AgentBackground.submit(this,agentWebSnapshot(),request)

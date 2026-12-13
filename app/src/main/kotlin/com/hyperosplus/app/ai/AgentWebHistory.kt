@@ -204,6 +204,7 @@ internal class AgentWebHistoryStore(context: Context) {
       put("updated",item.updatedAt);put("queued_text",JSONArray(item.queued).toString())
     }
     check(db.update("sessions",values,"id=?",arrayOf(item.id))==1){"Session missing"}
+    db.update("sessions",ContentValues().apply{put("title",item.title)},"id=? AND locked=0",arrayOf(item.id))
   }
   suspend fun remove(id:String)=mutate{it.delete("recall_index","session_id=?",arrayOf(id));it.delete("sessions","id=?",arrayOf(id))}
   suspend fun clear()=mutate{it.delete("recall_index",null,null);it.delete("sessions",null,null)}
