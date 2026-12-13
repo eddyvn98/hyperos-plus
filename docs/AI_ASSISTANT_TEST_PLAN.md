@@ -105,3 +105,6 @@ Explicit chat commands for create/draw image, edit attached image, create video.
 
 ## U21 Concurrent text conversations
 Independent per-owner runtime, captured model/config and FIFO queued chat text, three simultaneous network requests with further sessions waiting. Active UI mirrors only owner; SQLite snapshot commits serialized; background result notifications target owner. New/select allowed while text or web requests run; device/attachment/generation remain exclusive foreground operations. Composer sends queued text while response runs, stop when empty. Stopping/failure restores queued text to draft; Activity destruction cancels running jobs; queues are not durable across abrupt process death. Test A/B isolation, queue context after previous answer, switch during final commit, cancel/delete, scroll, permission prompts, notifications, process death. No claims of compile or device pass.
+
+## U22 Document artifacts
+Explicit chat commands create PDF/DOCX/XLSX using model-drafted contents and local Android PDF or OOXML writer, no macros, external links or executable spreadsheet formulas. Simple document heading style and numeric spreadsheet cells. Verify actual Office viewers and export. Context-aware drafting uses history and recall; attached input is not incorporated in document generation yet. Android build pending.

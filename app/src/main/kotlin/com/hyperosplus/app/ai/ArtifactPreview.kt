@@ -35,7 +35,7 @@ import java.io.File
   val file=remember(artifact){CreativeArtifacts.file(ctx,artifact)}
   var notice by remember(artifact){mutableStateOf("")}
   val scope=rememberCoroutineScope()
-  val save=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(if(artifact.kind==CreativeKind.IMAGE)"image/png" else "video/mp4")){uri->
+  val save=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(artifact.kind.mime)){uri->
     if(uri!=null)scope.launch{notice=try{withContext(Dispatchers.IO){ctx.contentResolver.openOutputStream(uri)?.use{out->file.inputStream().use{it.copyTo(out)}}?:error("output")};"Đã lưu tệp."}catch(e:CancellationException){throw e}catch(_:Exception){"Không lưu được tệp."}}
   }
   if(!file.isFile){Text("Tệp không còn trên thiết bị.",color=MaterialTheme.colorScheme.onSurfaceVariant);return}
@@ -49,7 +49,10 @@ import java.io.File
       }
     }
     bitmap?.let{Image(it.asImageBitmap(),contentDescription="Ảnh đã tạo",modifier=Modifier.fillMaxWidth().heightIn(max=380.dp),contentScale=ContentScale.Fit)}
-  }else LocalVideoPreview(file)
+  }else if(artifact.kind==CreativeKind.VIDEO)LocalVideoPreview(file)
+  else Surface(color=MaterialTheme.colorScheme.surfaceVariant,shape=androidx.compose.foundation.shape.RoundedCornerShape(12.dp)){
+    Column(Modifier.fillMaxWidth().padding(14.dp)){Text(artifact.kind.label+" · "+artifact.kind.extension.uppercase(),style=MaterialTheme.typography.titleMedium);Text("Tệp đã tạo trên thiết bị · "+(file.length()/1024).coerceAtLeast(1)+" KB",style=MaterialTheme.typography.bodySmall)}
+  }
   TextButton(onClick={save.launch("agent-"+artifact.id.take(8)+"."+artifact.kind.extension)}){Text("Lưu "+artifact.kind.label.lowercase())}
   if(notice.isNotBlank())Text(notice,style=MaterialTheme.typography.bodySmall)
 }

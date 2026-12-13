@@ -1457,13 +1457,14 @@ class AssistantActivity : ComponentActivity() {
       if(searchQuery.isNotBlank()){apps.filter{it.label.contains(searchQuery,true)}.take(12).forEach{app->TextButton(onClick={showLocalSearch=false;selectedApp=app;appMatches=listOf(app);proposal=PhoneAction.OpenApp(app.label)}){Text(app.label)}};documents.forEach{doc->val hits=doc.body.lineSequence().filter{it.contains(searchQuery,true)}.take(3).toList();if(hits.isNotEmpty()){Text(doc.title);Text(hits.joinToString("\n"){it.take(300)})}}}
     }},confirmButton={TextButton(onClick={showLocalSearch=false;if(documents.isNotEmpty()){attachmentLabel="Tài liệu đã chọn";attachmentPreview=true}}){Text("Xong")}})
     creativePending?.let{request->AlertDialog(onDismissRequest={creativePending=null},title={Text("Tạo "+request.kind.label.lowercase()+"?")},
-      text={Text(if(request.kind==CreativeKind.VIDEO)"Wan tạo video 5 giây, 720p, 16:9. Tác vụ có thể tính phí và không hủy được phía máy chủ sau khi gửi." else "Qwen Image tạo 1 ảnh"+(if(request.edit)", dùng ảnh đính kèm." else ".")+" Có thể tính phí API.")},
+      text={Text(when{request.kind.document->"Agent soạn nội dung dựa trên hội thoại rồi tạo tệp "+request.kind.extension+" trên máy.";request.kind==CreativeKind.VIDEO->"Wan tạo video 5 giây, 720p, 16:9. Tác vụ có thể tính phí và không hủy được phía máy chủ sau khi gửi.";else->"Qwen Image tạo 1 ảnh"+(if(request.edit)", dùng ảnh đính kèm." else ".")+" Có thể tính phí API."})},
       confirmButton={TextButton(onClick={
-        val cfg=config();val input=image;val requestText=prompt;creativePending=null
+        val cfg=config();val input=image;val requestText=prompt.ifBlank{request.prompt};val prior=history;val owner=activeConversationId;creativePending=null
         if(cfg!=null&&!busy&&!parallelBusy()){
           lastUser=requestText;answer="";prompt="";tokens=null;clearAttachment()
           startWork(notifyResult=true,initialMascot=MascotState.WORK){
-            val artifact=CreativeArtifacts.generate(this@AssistantActivity,cfg,request,input){status=it}
+            val recall=if(request.kind.document)withContext(Dispatchers.IO){try{agentWebStore.recall(owner,request.prompt,prior)}catch(e:CancellationException){throw e}catch(_:Exception){""}}else ""
+            val artifact=CreativeArtifacts.generate(this@AssistantActivity,cfg,request,input,prior,recall){status=it}
             answer="Đã tạo "+artifact.kind.label.lowercase()+".\n\n"+CreativeArtifacts.marker(artifact)
             history=history+ChatTurn(lastUser,answer)
           }
