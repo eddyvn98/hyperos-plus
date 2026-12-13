@@ -20,13 +20,13 @@ import java.util.UUID
 internal data class AppReadTask(
   val id:String=UUID.randomUUID().toString(),val owner:String,val instruction:String,val packages:List<String>,
   val collected:List<Pair<String,String>> = emptyList(),val next:Int=0,
-  val phase:String="paused",val status:String="Chưa chạy"
+  val phase:String="paused",val status:String="Chưa chạy",val page:Int=0
 )
 internal object AppReadSession {
   val state=MutableStateFlow<AppReadTask?>(null)
 }
 
-/** Explicit foreground-only launch authority. No generic click, text injection, coordinates or credential access. */
+/** Explicit foreground-only read authority. Scroll only after user authorizes multi-page reading. */
 internal class AppReadController(private val service:AccessibilityService,private val scope:CoroutineScope,
   private val allowed:()->Boolean){
   private var job:Job?=null
@@ -80,14 +80,35 @@ internal class AppReadController(private val service:AccessibilityService,privat
           if(!ready||service.rootInActiveWindow?.packageName?.toString()!=pkg){
             pause("Không xác minh được cửa sổ "+name+".");return@launch
           }
-          // Only one visible window; do not scroll into hidden conversations or click buttons.
-          val text=snapshot(pkg)
-          if(ticket!=generation)return@launch
-            if(!allowed()){pause("Không còn quyền điều khiển.");return@launch}
-          if(text==null){pause("Màn hình "+name+" không an toàn hoặc không đọc được. Hãy mở đúng nội dung rồi tiếp tục.");return@launch}
-          current=current.copy(collected=current.collected+(name to text),next=current.next+1)
+          // Observe -> collect -> scroll -> observe again; never click or submit.
+          val maxPages=AppReadPolicy.pages(current.instruction)
+          val seen=current.collected.filter{it.first.startsWith(name+" · màn hình ")}.map{it.second}.toMutableSet()
+          var priorText:String?=null
+          while(current.page<maxPages){
+            ensureActive()
+            if(ticket!=generation)return@launch
+            if(!allowed()||service.rootInActiveWindow?.packageName?.toString()!=pkg){pause("Đã mất cửa sổ "+name+".");return@launch}
+            val frame=snapshot(pkg)
+            if(frame==null){pause("Màn hình "+name+" không an toàn hoặc không đọc được. Hãy mở đúng nội dung rồi tiếp tục.");return@launch}
+            if(frame.text==priorText)break
+            priorText=frame.text
+            if(seen.add(frame.text)){
+              current=current.copy(collected=current.collected+((if(maxPages==1)name else name+" · màn hình "+(current.page+1)) to frame.text),page=current.page+1,status="Đã đọc "+name+" · "+(current.page+1)+"/"+maxPages)
+              AppReadSession.state.value=current
+              if(!notify(current,true)){pause("Mất thông báo điều khiển.");return@launch}
+            }
+            if(current.page>=maxPages||maxPages==1)break
+            // Revalidate the exact window and semantic scroll container before acting.
+            if(!allowed()||service.rootInActiveWindow?.windowId!=frame.window){pause("Cửa sổ đã thay đổi.");return@launch}
+            val scroller=frame.scroller?:break
+            if(!scroller.refresh()||scroller.windowId!=frame.window||scroller.packageName?.toString()!=pkg||!scroller.isVisibleToUser||!scroller.isEnabled)break
+            if(!scroller.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD))break
+            delay(850)
+            // Resume after pause never assumes the old node is still valid.
+          }
+          current=current.copy(next=current.next+1,page=0)
           AppReadSession.state.value=current
-          delay(500) // let user reclaim the foreground before the next launch
+          delay(500)
         }
         if(ticket==generation){
           if(observed&&service.rootInActiveWindow?.packageName?.toString()!=target){pause("Bạn đã chuyển ứng dụng.");return@launch}
@@ -125,17 +146,20 @@ internal class AppReadController(private val service:AccessibilityService,privat
     target=null;observed=false
     AppReadSession.state.value=null;nm().cancel(NOTIFICATION)
   }
-  private fun snapshot(pkg:String):String?{
+  private data class ReadFrame(val text:String,val window:Int,val scroller:AccessibilityNodeInfo?)
+  private fun snapshot(pkg:String):ReadFrame?{
     if(!allowed())return null
     val root=service.rootInActiveWindow ?: return null
     if(root.packageName?.toString()!=pkg)return null
     val queue=ArrayDeque<AccessibilityNodeInfo>();queue.add(root)
     val lines=linkedSetOf<String>();var count=0;var length=0;var truncated=false
+    val scrollables=mutableListOf<AccessibilityNodeInfo>()
     while(queue.isNotEmpty()){
       if(++count>500)return null
       val node=queue.removeFirst()
       if(node.packageName?.toString()!=pkg||node.isPassword)return null
       if(node.isVisibleToUser){
+        if(node.isEnabled&&node.isScrollable&&!node.isEditable&&node.actionList.any{it.id==AccessibilityNodeInfo.ACTION_SCROLL_FORWARD})scrollables.add(node)
         val resource=node.viewIdResourceName.orEmpty()
         if(ContextPolicy.sensitive(resource)||Regex("(?i)(password|sign_in|payment|purchase|verification)").containsMatchIn(resource))return null
         val values=listOf(node.text?.toString().orEmpty(),node.contentDescription?.toString().orEmpty())
@@ -157,7 +181,7 @@ internal class AppReadController(private val service:AccessibilityService,privat
       for(i in 0 until node.childCount)node.getChild(i)?.let(queue::add)
     }
     val result=lines.joinToString("\n").ifBlank{return null}
-    return result+if(truncated)"\n[… Nội dung màn hình còn dài hơn phần đã thu; chưa đọc toàn bộ …]" else ""
+    return ReadFrame(result+(if(truncated)"\n[… Nội dung màn hình còn dài hơn phần đã thu; chưa đọc toàn bộ …]" else ""),root.windowId,scrollables.singleOrNull())
   }
   private fun notify(task:AppReadTask,running:Boolean):Boolean=try{
     if(!Reminders.allowed(service))false else{

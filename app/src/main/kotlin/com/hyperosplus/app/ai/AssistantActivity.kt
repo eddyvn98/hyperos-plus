@@ -1593,7 +1593,7 @@ class AssistantActivity : ComponentActivity() {
       }){Text("Tạo")}},dismissButton={TextButton(onClick={creativePending=null}){Text("Hủy")}})}
     appReadPending?.let { (instruction,targets) ->
       AlertDialog(onDismissRequest={appReadPending=null},title={Text("Đọc ứng dụng đã đăng nhập?")},
-        text={Text(targets.joinToString(", "){AppReadPolicy.apps.getValue(it)}+". Agent sẽ mở lần lượt, đọc một màn hình hiển thị mỗi app, không click vào tin nhắn, không gửi gì. Bạn có thể tạm dừng từ thông báo hoặc mở lại chat. Nội dung chỉ ở RAM cho tới khi bạn duyệt gửi AI.")},
+        text={Text(targets.joinToString(", "){AppReadPolicy.apps.getValue(it)}+". Mimi sẽ mở lần lượt, "+(if(AppReadPolicy.pages(instruction)>1)"tự cuộn vùng đọc rõ ràng và thu tối đa "+AppReadPolicy.MAX_SCROLL_PAGES+" màn hình mỗi app" else "đọc một màn hình mỗi app")+", không click vào tin nhắn, không gửi gì. Bạn có thể tạm dừng từ thông báo hoặc mở lại chat. Nội dung chỉ ở RAM cho tới khi bạn duyệt gửi AI.")},
         confirmButton={TextButton(onClick={
           appReadPending=null
           if(!AgentSession.connected.value){status="Bật Mobile Agent trong Accessibility trước.";openAccessibilitySettings()}

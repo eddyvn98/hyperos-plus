@@ -17,6 +17,8 @@ internal object AppReadPolicy {
   )
   val MAX_APPS get()=apps.size
   const val MAX_TEXT=3500
+  const val MAX_SCROLL_PAGES=6
+  fun pages(request:String):Int=if(Regex("(?i)(cuộn|cuon|scroll|nhiều màn hình|nhiều trang|multiple screens)").containsMatchIn(request))MAX_SCROLL_PAGES else 1
   private val action=Regex("(?i)(đọc|tóm tắt|kiểm tra|xem|read|summarize|inspect)")
   private val context=Regex("(?i)(màn hình|hộp thư|tin nhắn|email|mail|hội thoại|thông báo|trong app|trong ứng dụng|screen|inbox|messages|notifications)")
   private val forbidden=Regex("(?i)(mật khẩu|đăng nhập|otp|mã xác thực|chuyển tiền|thanh toán|gửi (mail|email|tin nhắn)|xóa|xoá|delete|send|purchase|bank|wallet|crypto)")
