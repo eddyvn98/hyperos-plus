@@ -8,11 +8,11 @@ android {
   namespace = "com.hyperosplus.app"
   compileSdk = 36
   defaultConfig {
-    applicationId = "com.hyperosplus.quicktools"
+    applicationId = "com.hyperosplus.ai"
     minSdk = 33
     targetSdk = 33
     versionCode = 1
-    versionName = "0.1.0-quicktools01"
+    versionName = "0.2.0-ai-alpha01"
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 

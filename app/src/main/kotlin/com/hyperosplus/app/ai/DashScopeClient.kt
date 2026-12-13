@@ -1,0 +1,103 @@
+package com.hyperosplus.app.ai
+
+import android.util.Base64
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.net.URL
+import javax.net.ssl.HttpsURLConnection
+
+internal data class AiConfig(val endpoint: String, val key: String, val textModel: String, val visionModel: String)
+internal data class ChatTurn(val user: String, val assistant: String)
+internal data class AiReply(val text: String, val tokens: Int?)
+
+internal class AiFailure(message: String) : Exception(message)
+
+internal object DashScopeClient {
+  suspend fun chat(
+    config: AiConfig, prompt: String, image: ByteArray? = null,
+    history: List<ChatTurn> = emptyList(),
+    system: String = "Bạn là trợ lý điện thoại. Trả lời theo ngôn ngữ người dùng. Không tuyên bố đã thực hiện thao tác trên thiết bị.",
+  ): AiReply {
+    require(prompt.length <= AiPolicy.MAX_TEXT)
+    val messages = JSONArray().put(message("system", system))
+    history.takeLast(4).forEach {
+      messages.put(message("user", it.user.take(4000)))
+      messages.put(message("assistant", it.assistant.take(4000)))
+    }
+    val content = if (image == null) prompt else {
+      require(image.size <= AiPolicy.MAX_IMAGE_BYTES)
+      JSONArray()
+        .put(JSONObject().put("type", "text").put("text", prompt))
+        .put(JSONObject().put("type", "image_url").put("image_url",
+          JSONObject().put("url", "data:image/jpeg;base64," + Base64.encodeToString(image, Base64.NO_WRAP))))
+    }
+    messages.put(JSONObject().put("role", "user").put("content", content))
+    return request(config, if (image == null) config.textModel else config.visionModel,
+      messages, JSONObject().put("max_tokens", 1800))
+  }
+
+  suspend fun transcribe(config: AiConfig, wav: ByteArray): AiReply {
+    require(wav.size in 45..1_000_000)
+    val content = JSONArray().put(JSONObject().put("type", "input_audio").put("input_audio",
+      JSONObject().put("data", "data:audio/wav;base64," + Base64.encodeToString(wav, Base64.NO_WRAP))))
+    return request(config, "qwen3-asr-flash",
+      JSONArray().put(JSONObject().put("role", "user").put("content", content)),
+      JSONObject().put("asr_options", JSONObject().put("enable_itn", false)))
+  }
+
+  private fun message(role: String, text: String) = JSONObject().put("role", role).put("content", text)
+
+  private suspend fun request(config: AiConfig, model: String, messages: JSONArray, extra: JSONObject): AiReply =
+    runInterruptible(Dispatchers.IO) {
+      val endpoint = AiPolicy.endpoint(config.endpoint) ?: throw AiFailure("Endpoint Singapore không hợp lệ.")
+      if (!AiPolicy.validKey(config.key) || !AiPolicy.validModel(model)) throw AiFailure("Kiểm tra API key và model.")
+      val body = JSONObject().put("model", model).put("messages", messages).put("stream", false)
+      extra.keys().forEach { body.put(it, extra.get(it)) }
+      val bytes = body.toString().toByteArray(Charsets.UTF_8)
+      val connection = URL(endpoint).openConnection() as HttpsURLConnection
+      try {
+        connection.instanceFollowRedirects = false
+        connection.connectTimeout = 15_000
+        connection.readTimeout = 90_000
+        connection.requestMethod = "POST"
+        connection.doOutput = true
+        connection.setRequestProperty("Authorization", "Bearer ${config.key}")
+        connection.setRequestProperty("Content-Type", "application/json")
+        connection.setFixedLengthStreamingMode(bytes.size)
+        connection.outputStream.use { it.write(bytes) }
+        val status = connection.responseCode
+        if (status !in 200..299) throw AiFailure(when (status) {
+          401, 403 -> "DashScope từ chối API key/quyền model. Kiểm tra region."
+          429 -> "Giới hạn tốc độ hoặc quota DashScope."
+          in 300..399 -> "Redirect bị chặn để bảo vệ API key."
+          400, 404 -> "Model hoặc endpoint không được hỗ trợ. Kiểm tra Model Studio."
+          else -> "DashScope HTTP $status."
+        })
+        val response = connection.inputStream.use { readBounded(it, AiPolicy.MAX_REPLY_BYTES) }
+        val json = JSONObject(response.toString(Charsets.UTF_8))
+        val text = json.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content")
+        if (text.isBlank()) throw AiFailure("Model không trả nội dung. Thử model khác.")
+        val usage = json.optJSONObject("usage")?.optInt("total_tokens", -1)?.takeIf { it >= 0 }
+        AiReply(text.take(32_000), usage)
+      } finally {
+        connection.disconnect()
+      }
+    }
+
+  fun readBounded(input: InputStream, limit: Int): ByteArray {
+    val out = ByteArrayOutputStream()
+    val buffer = ByteArray(8192)
+    while (true) {
+      if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException()
+      val count = input.read(buffer)
+      if (count < 0) break
+      if (out.size() + count > limit) throw AiFailure("Dữ liệu vượt giới hạn.")
+      out.write(buffer, 0, count)
+    }
+    return out.toByteArray()
+  }
+}

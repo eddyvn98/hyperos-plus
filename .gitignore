@@ -32,3 +32,10 @@ docs/*.png
 !docs/r01b-below-status-100.png
 !docs/r01b-camera-100.png
 !docs/r01c-previewing-camera.png
+
+# Local AI credentials and release signing material
+*.jks
+*.keystore
+.env
+.env.*
+secrets.properties
