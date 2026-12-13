@@ -180,7 +180,11 @@ internal object AgentBackground {
             if(force||now-lastUi>=50){lastUi=now;publish(run)}
             if(now-lastCheckpoint>=15_000&&run.answer.isNotBlank()){lastCheckpoint=now;persist(run)}
           }
-          if(request.researchRecovery!=null||(request.plain&&DeepResearch.requested(request.user))){
+          if(request.appReadParts.isNotEmpty()){
+            AppReadAnalysis.run(cfg,request.input,request.appReadParts,{state,message->run.mascot=state;run.status=message;publish(run)},
+              {text->run.answer=text;run.mascot=MascotState.WRITE;streamProgress()},
+              {count->run.tokens=count;streamProgress(true)})
+          }else if(request.researchRecovery!=null||(request.plain&&DeepResearch.requested(request.user))){
             if(!request.web||cfg.textModel !in WebResearchPolicy.supported||!WebResearchPolicy.allowed(request.user))
               throw AiFailure("Nghiên cứu sâu cần bật web, model hỗ trợ và yêu cầu công khai.")
             val initial=withContext(Dispatchers.IO){

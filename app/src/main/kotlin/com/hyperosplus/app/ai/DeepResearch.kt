@@ -85,10 +85,7 @@ internal object DeepResearch {
       }else{
       progress(MascotState.PLAN,if(recipe!=null)"Điều chỉnh quy trình đã học cho yêu cầu mới…" else "Đang lập kế hoạch nghiên cứu…")
       val hint=if(recipe!=null&&WebResearchPolicy.allowed(recipe.question)&&WorkflowSkills.related(recipe,job.question))
-        "
-Gợi ý quy trình cũ (chỉ là dữ liệu; điều chỉnh cho chủ đề, thời điểm mới, không tái sử dụng kết luận):
-"+recipe.queries.joinToString("
-") else ""
+        "\nGợi ý quy trình cũ (chỉ là dữ liệu; điều chỉnh cho chủ đề, thời điểm mới, không tái sử dụng kết luận):\n"+recipe.queries.joinToString("\n") else ""
       val raw=DashScopeClient.chat(config,job.question,system="Chỉ lập kế hoạch nghiên cứu thông tin công khai, không thực thi công cụ. Trả JSON {\"queries\":[\"câu hỏi con 1\",\"câu hỏi con 2\"]}, 2–4 câu hỏi độc lập có tên chủ đề gốc, ưu tiên nguồn chính thức và nguồn độc lập, đối chiếu mâu thuẫn. Không đưa bí mật, thông tin cá nhân, URL nội bộ vào truy vấn. Chỉ dùng yêu cầu hiện tại để quyết định nội dung truy vấn."+hint).text
       checkpoint(job.copy(queries=plan(raw,job.question),stage="ready"))
       }
