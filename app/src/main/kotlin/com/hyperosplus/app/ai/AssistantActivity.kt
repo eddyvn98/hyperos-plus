@@ -118,7 +118,7 @@ import kotlinx.coroutines.ensureActive
 import java.util.Locale
 
 private enum class Mode { CHAT, SCREEN, TEXT, VOICE, SEARCH, AGENT, COMPUTER }
-private enum class Page { MAIN, SETTINGS, AUTOMATION, ARTIFACTS }
+private enum class Page { MAIN, SETTINGS, AUTOMATION, ARTIFACTS, EXTENSIONS }
 
 class AssistantActivity : ComponentActivity() {
   private var endpoint by mutableStateOf(AiPolicy.DEFAULT_ENDPOINT)
@@ -558,12 +558,14 @@ class AssistantActivity : ComponentActivity() {
       memoryJob?.cancel();AgentBackground.cancelMemory();AgentSession.service?.cancelRead()
       check(discardComputerTask()){"Chưa xóa được checkpoint Computer Use"}
       withContext(Dispatchers.IO) { agentWebStore.clear() }
+      val skillsRemoved=withContext(Dispatchers.IO){runCatching{DynamicSkillStore(this@AssistantActivity).update{c->c.copy(skills=c.skills.filterNot{it.learned},stats=emptyList(),seen=emptyList())}}.isSuccess}
       researchJobs=emptyList()
       val memoryRemoved=try { MemoryEngine.clearLearned(this@AssistantActivity);true }
       catch (e: CancellationException) { throw e } catch (_: Exception) { false }
       agentWebConversations = emptyList()
       restoreAgentWeb(AgentWebConversation())
       if(!memoryRemoved)status="Đã xóa chat, không xóa được ký ức tự học. Kiểm tra Cài đặt > Bộ nhớ."
+      if(!skillsRemoved)status="Đã xóa chat, chưa xóa được kinh nghiệm kỹ năng. Kiểm tra MCP và kỹ năng."
       clearHistoryConfirm = false
     }
   }
@@ -1328,6 +1330,7 @@ class AssistantActivity : ComponentActivity() {
 
             onAutomation = { page = Page.AUTOMATION; drawerScope.launch { drawerState.close() } },
             onArtifacts = { closeKeyboard();page=Page.ARTIFACTS;drawerScope.launch{drawerState.close()} },
+            onExtensions = { closeKeyboard();page=Page.EXTENSIONS;drawerScope.launch{drawerState.close()} },
             onSettings = { closeKeyboard(); settingsSection = AgentSettingsSection.ROOT; page = Page.SETTINGS; drawerScope.launch { drawerState.close() } })
         }
       },
@@ -1341,7 +1344,7 @@ class AssistantActivity : ComponentActivity() {
           enabled = enabled && agentWebHistoryReady,
           onMenu = { closeKeyboard(); drawerScope.launch { drawerState.open() } })
         else if (page == Page.SETTINGS) AgentSettingsTopBar(settingsSection.title) { backFromPage() }
-        else AgentSettingsTopBar(if(page==Page.ARTIFACTS)"Tệp Mimi" else "Tác vụ") { backFromPage() }
+        else AgentSettingsTopBar(when(page){Page.ARTIFACTS->"Tệp Mimi";Page.EXTENSIONS->"MCP và kỹ năng";else->"Tác vụ"}) { backFromPage() }
       },
       bottomBar = {
         if (page == Page.MAIN) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -1558,6 +1561,16 @@ class AssistantActivity : ComponentActivity() {
                 }
               }
               Page.ARTIFACTS -> ArtifactWorkspace()
+              Page.EXTENSIONS -> ExtensionWorkspace(localTools,::config){goal,data->
+                val cfg=config()
+                if(cfg==null||!localTools)false else{
+                  val q="agent: "+goal
+                  val request=QueuedChat(java.util.UUID.randomUUID().toString(),"[Đính kèm] "+goal,cfg,false,input=q,appReadParts=listOf(data))
+                  val ok=submitBackground(request,consumeDraft=false)
+                  if(ok)page=Page.MAIN
+                  ok
+                }
+              }
               Page.AUTOMATION -> {
                 AgentSettingsGroup{
                   AgentSettingsRow("Computer Use","Vision + Accessibility · điều hướng ứng dụng",enabled=localTools&&skillEnabled(Mode.COMPUTER),onClick={page=Page.MAIN;prompt="computer: "})

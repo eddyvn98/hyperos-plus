@@ -12,7 +12,9 @@ internal object GraphToolRegistry{
     Tool("search","Tìm web",2,false,"arg là chuỗi rỗng, tìm công khai bằng chính yêu cầu hiện tại."),
     Tool("browser","Duyệt nhiều trang",3,false,"arg là URL đã được người dùng cung cấp; đọc tối đa 3 trang cùng host."),
     Tool("skill","Kỹ năng",2,false,"arg là một trong ANALYSIS, WRITING, DEBUG, PLAN, COMPARE."),
-    Tool("device","Nội dung ứng dụng đã duyệt",2,false,"arg rỗng; chỉ dùng dữ liệu người dùng vừa duyệt, không điều khiển thêm ứng dụng."),
+    Tool("device","Dữ liệu đã duyệt",2,false,"arg rỗng; chỉ dùng dữ liệu người dùng vừa duyệt, không điều khiển thêm ứng dụng."),
+    Tool("team","Nhóm chuyên gia",3,false,"arg là 2–3 vai trò khác nhau, phân cách dấu phẩy: ANALYST,RESEARCHER,WRITER,ENGINEER,REVIEWER. Chỉ phân tích dữ liệu hiện có."),
+    Tool("dynamic","Kỹ năng đã duyệt",3,false,"arg là mã kỹ năng@phiên bản trong danh sách được cấp."),
     Tool("finish","Hoàn thành",0,false,"arg là kế hoạch tổng hợp ngắn, tối đa 1200 ký tự.")
   )
   fun definition(id:String)=tools.firstOrNull{it.id==id}
@@ -22,6 +24,8 @@ internal object GraphToolRegistry{
     "search"->scope.search
     "memory"->!scope.device
     "device"->scope.device
+    "team"->!scope.device
+    "dynamic"->!scope.device&&scope.skills.isNotEmpty()
     else->definition(id)!=null
   }
   fun permitted(a:AgentGraph.Action,scope:AgentGraph.Scope):Boolean{
@@ -31,13 +35,15 @@ internal object GraphToolRegistry{
       "search","device"->a.arg.isEmpty()
       "page","browser"->a.arg in scope.urls
       "skill"->GeneralSkill.entries.any{it.name==a.arg}
+      "team"->a.arg.split(",").let{roles->roles.size in 2..3&&roles.distinct().size==roles.size&&roles.all{r->Specialist.entries.any{it.name==r}}}
+      "dynamic"->scope.skills.any{it.ref==a.arg}
       "calculate"->try{a.arg.length<=4000&&LocalCalculator.parse(JSONObject(a.arg)).inputs.isNotEmpty()}catch(_:Exception){false}
       "finish"->a.arg.length in 1..1200
       else->false
     }
   }
   fun describe(scope:AgentGraph.Scope)=tools.filter{available(it.id,scope)}.joinToString("\n"){
-    it.id+" (ngân sách "+it.cost+"): "+it.description+(if(it.id in setOf("page","browser"))" URL: "+scope.urls.joinToString(", ") else "")
+    it.id+" (ngân sách "+it.cost+"): "+it.description+(if(it.id in setOf("page","browser"))" URL: "+scope.urls.joinToString(", ") else "")+(if(it.id=="dynamic")"\n"+scope.skills.joinToString("\n"){s->s.ref+" · "+s.title+" · "+s.roles.joinToString(","){r->r.name}} else "")
   }
   fun budget(effort:String,question:String):Int=when(effort){
     "max"->8

@@ -177,6 +177,7 @@ internal object AgentBackground {
           val cfg=request.config
           val memoryRevision=MemoryEngine.revision(ctx)
           var usedWeb=false
+          var skillOutcomes:List<Pair<String,Boolean>> = emptyList()
           var lastUi=0L;var lastCheckpoint=SystemClock.elapsedRealtime()
           suspend fun streamProgress(force:Boolean=false){
             val now=SystemClock.elapsedRealtime()
@@ -271,6 +272,7 @@ internal object AgentBackground {
             if(artifact.kind==CreativeKind.VIDEO)completedVideo=artifact
           }else if(request.plain&&AgentGraph.requested(request.user)){
             val saved=withContext(Dispatchers.IO){db.graphNotes(request.id,run.owner)}
+            val catalog=withContext(Dispatchers.IO){runCatching{DynamicSkillStore(ctx).load()}.getOrDefault(SkillCatalog())}
             val meter=GraphMeter.restore(saved)
             val cached=saved.isNotBlank()&&!org.json.JSONObject(saved).isNull("finalAnswer")
             if(!cached&&GraphPlanners.isKoog(request.user))GraphPlanners.select(request.user)
@@ -282,7 +284,7 @@ internal object AgentBackground {
                 {state,message->run.mascot=state;run.status=message;publish(run)},
                 {text->run.answer=text;run.mascot=MascotState.WRITE;streamProgress()},
                 {count->run.tokens=count;streamProgress(true)},
-                onTrace={trace->run.graphTrace=trace;publish(run)})
+                onTrace={trace->run.graphTrace=trace;publish(run)},catalog=catalog,onLearning={skillOutcomes=it})
             }
           }else{
             val webQuery=if(request.plain)SessionContext.publicFollowUp(request.user,run.history)else request.user
@@ -335,6 +337,10 @@ internal object AgentBackground {
           run.current=null;run.mascot=MascotState.DONE
           run.status=""
           persist(run)
+          if(skillOutcomes.isNotEmpty())withContext(Dispatchers.IO){
+            try{DynamicSkillStore(ctx).update{c->if(c.learning)DynamicSkills.record(c,request.id,request.user,skillOutcomes) else c}}
+            catch(e:CancellationException){throw e}catch(_:Exception){/* learning is optional; answer already saved */}
+          }
           val completed=run.history;val digest=run.digest
           run.digest=withContext(Dispatchers.Default){SessionContext.afterCompleted(completed,digest)}
           if(run.digest!=digest)persist(run)

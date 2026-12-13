@@ -251,6 +251,7 @@ internal fun AgentWebSidebar(
   searchHistory: suspend (String) -> Set<String> = { emptySet() },
   runningIds:Set<String> = emptySet(),
   onArtifacts:(()->Unit)?=null,
+  onExtensions:(()->Unit)?=null,
 ) {
   var query by remember { mutableStateOf("") }
   var searching by remember { mutableStateOf(false) }
@@ -262,6 +263,7 @@ internal fun AgentWebSidebar(
   Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
     SidebarAction(Icons.Default.Schedule, "Tác vụ", onAutomation)
     onArtifacts?.let{SidebarAction(Icons.Default.AttachFile, "Tệp Mimi", it)}
+    onExtensions?.let{SidebarAction(Icons.Default.Settings, "MCP và kỹ năng", it)}
     if (searching) OutlinedTextField(query, { query = it.take(100) }, singleLine = true,
       placeholder = { Text("Tìm hội thoại") }, leadingIcon = { Icon(Icons.Default.Search, null) },
       shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
