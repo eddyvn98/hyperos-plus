@@ -3,7 +3,7 @@
 Separate feature branch based on independently accepted Round 01C, not the unverified
 Island RC01 stack. Application ID: com.hyperosplus.quicktools. It installs alongside
 the original com.hyperosplus.app. No Island components or Island permissions are
-registered in this APK. Historical Island source remains for reference only.
+registered in this APK. Island production and test sources are removed from this branch; they remain in the original Git history and Island branches.
 
 - Pin up to eight launchable apps, search and reorder favorites.
 - Add a Quick Settings tile through Android's official user-approved dialog or manually.

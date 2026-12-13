@@ -5,9 +5,8 @@ com.hyperosplus.quicktools, version 0.1.0-quicktools01. Do not merge main or
 replace/uninstall the user's existing Island APK without permission.
 
 Build: ./gradlew lintDebug testDebugUnitTest assembleDebug
-Expected JVM tests: 42 including historical 38 and four new policy tests.
-Historical Island instrumentation is not applicable because those components are
-intentionally absent from this manifest. Do not run them as Quick Tools acceptance.
+Expected JVM tests: 4 Quick Tools policy tests. Historical Island source/tests are
+removed from this branch and remain in the original Island branches.
 
 Q01 Install alongside original; launcher opens Tools, no permission prompts or FGS.
 Q02 Edit/search apps, add/remove, limit 8, reorder, process restart preserves favorites.
@@ -24,4 +23,4 @@ Tile is exported only with system BIND_QUICK_SETTINGS_TILE protection.
 Q09 Reboot (only with user consent), test tile persistence and favorites; no auto-start.
 Q10 Test without USB. Report MIUI tile restrictions as BLOCKED, do not bypass.
 Record actual build/test counts, device behavior, APK hash and commit. No private app
-lists or screenshots without user approval. Existing Island code is dormant in this variant.
+lists or screenshots without user approval. No Island code is compiled in this variant.
