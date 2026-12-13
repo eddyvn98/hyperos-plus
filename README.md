@@ -6,7 +6,7 @@ Source prototype v0.2.0-ai-alpha01. Separate app ID com.hyperosplus.ai; previous
 - Android share/process-text targets, selected screenshots and UTF-8 text documents, manual clipboard paste, local app and document search.
 - Foreground microphone capture, max 30 seconds, explicit transcription upload and editable transcript.
 - Local Vietnamese offline TTS if installed.
-- Phone Agent proposes allowlisted actions: open launcher app or fixed Settings page, approximate one-shot reminder, dialer, SMS draft, calendar draft, browser search. Each action requires separate visible confirmation. No UI injection, root, Accessibility, auto send or remote command execution.
+- Phone Agent proposes allowlisted actions: open launcher app or fixed Settings page, approximate local reminders (up to eight, optional 24-hour recurrence or battery threshold checked at due time), dialer, SMS draft, calendar draft, browser search. Each action requires separate visible confirmation. No UI injection, root, Accessibility, auto send or remote command execution.
 - Optional user-added QS tile and Android Assistant role (OEM dependent; ignores system assist context).
 - One-shot screen capture with fresh MediaProjection system consent, visible cancelable foreground service, 5-second countdown, 10-second deadline, preview before upload. No secure-content bypass.
 - No Island overlay, PC Connect or Desktop Mode.

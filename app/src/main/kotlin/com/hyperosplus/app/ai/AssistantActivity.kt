@@ -98,6 +98,8 @@ class AssistantActivity : ComponentActivity() {
   private var roleHeld by mutableStateOf(false)
   private lateinit var vault: CredentialVault
   private var credentialSaved by mutableStateOf(false)
+  private var reminders by mutableStateOf<List<ReminderRule>>(emptyList())
+  private var replaceTextAllowed by mutableStateOf(false)
   private var capturePending by mutableStateOf(false)
 
   private val roleRequest = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -167,6 +169,7 @@ class AssistantActivity : ComponentActivity() {
   override fun onResume() {
     super.onResume()
     apps = runCatching { AppCatalog.list(this) }.getOrDefault(emptyList())
+    reminders = Reminders.list(this)
     roleHeld = runCatching { getSystemService(RoleManager::class.java).isRoleHeld(RoleManager.ROLE_ASSISTANT) }.getOrDefault(false)
   }
 
@@ -221,6 +224,8 @@ class AssistantActivity : ComponentActivity() {
     source = ""
     prompt = ""
     history = emptyList()
+    replaceTextAllowed = incoming.action == Intent.ACTION_PROCESS_TEXT &&
+      !incoming.getBooleanExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, true)
     if (incoming.action == Intent.ACTION_PROCESS_TEXT) {
       mode = Mode.TEXT
       source = incoming.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()?.take(AiPolicy.MAX_TEXT).orEmpty()
@@ -471,7 +476,9 @@ class AssistantActivity : ComponentActivity() {
       }
       is PhoneAction.Remind -> {
         if (!Reminders.allowed(this)) { notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS); return }
-        Reminders.schedule(this, action.minutes, action.label)
+        Reminders.schedule(this, action.minutes, action.label, action.daily, action.batteryBelow).also {
+          reminders = Reminders.list(this)
+        }
       }
       is PhoneAction.Dial -> openIntent(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", action.number, null)))
       is PhoneAction.DraftSms -> openIntent(Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", action.number, null))
@@ -610,8 +617,26 @@ class AssistantActivity : ComponentActivity() {
         }
         if (mode == Mode.AGENT) {
           Text("AI đề xuất mở ứng dụng/cài đặt, nhắc việc, bản nháp SMS/lịch, mở trình gọi hoặc tìm web. Bạn xác nhận từng thao tác; không tự gọi, gửi hay lưu lịch.")
-          OutlinedButton(enabled = enabled, onClick = { Reminders.cancel(this@AssistantActivity); status = "Đã hủy nhắc việc đang chờ." },
-            modifier = Modifier.fillMaxWidth()) { Text("Hủy nhắc việc đang chờ") }
+          Text("Automation · ${reminders.size}/8 quy tắc", style = MaterialTheme.typography.titleMedium)
+          OutlinedButton(enabled = enabled, onClick = { reminders = Reminders.list(this@AssistantActivity) },
+            modifier = Modifier.fillMaxWidth()) { Text("Làm mới danh sách nhắc") }
+          reminders.forEach { rule ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              Column(Modifier.weight(1f)) {
+                Text(rule.label)
+                val minutesLeft = ((rule.due - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0) + 59_999L) / 60_000L
+                Text("Khoảng ${minutesLeft} phút" + (if (rule.daily) " · mỗi 24h" else "") +
+                  (rule.batteryBelow?.let { " · nếu pin dưới $it%" } ?: ""),
+                  style = MaterialTheme.typography.bodySmall)
+              }
+              OutlinedButton(enabled = enabled, onClick = {
+                val ok = Reminders.cancel(this@AssistantActivity, rule.id)
+                reminders = Reminders.list(this@AssistantActivity)
+                status = if (ok) "Đã hủy quy tắc." else "Không hủy được quy tắc."
+              }) { Text("Hủy") }
+            }
+          }
+          Text("Ví dụ: Nhắc uống nước sau 10 phút mỗi ngày; sau 30 phút nhắc sạc nếu pin dưới 20%. Kiểm tra điều kiện khi đến hạn, không giám sát nền liên tục.")
         }
         OutlinedTextField(prompt, { prompt = it.take(AiPolicy.MAX_TEXT) }, label = { Text("Yêu cầu của bạn") }, minLines = 2, maxLines = 6,
           enabled = enabled, modifier = Modifier.fillMaxWidth())
@@ -627,7 +652,19 @@ class AssistantActivity : ComponentActivity() {
           SelectionContainer { Text(answer) }
           Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { copy(answer) }, modifier = Modifier.weight(1f)) { Text("Sao chép") }
-            OutlinedButton(onClick = ::speak, modifier = Modifier.weight(1f)) { Text("Đọc aloud") }
+            OutlinedButton(onClick = ::speak, modifier = Modifier.weight(1f)) { Text("Đọc to") }
+          }
+        }
+        if (answer.isNotBlank()) {
+          OutlinedButton(onClick = {
+            openIntent(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
+              .putExtra(Intent.EXTRA_TEXT, answer), "Chia sẻ kết quả"))
+          }, modifier = Modifier.fillMaxWidth()) { Text("Chia sẻ kết quả") }
+          if (replaceTextAllowed && mode == Mode.TEXT) {
+            OutlinedButton(onClick = {
+              setResult(RESULT_OK, Intent().putExtra(Intent.EXTRA_PROCESS_TEXT, answer))
+              finish()
+            }, modifier = Modifier.fillMaxWidth()) { Text("Thay thế văn bản đã chọn") }
           }
         }
         tokens?.let { Text("Token báo cáo bởi API: $it", style = MaterialTheme.typography.bodySmall) }
@@ -635,7 +672,7 @@ class AssistantActivity : ComponentActivity() {
           history = emptyList(); prompt = ""; source = ""; image = null; audio = null; answer = ""; proposal = null
           selectedApp = null; appMatches = emptyList(); tokens = null; status = "Đã xóa dữ liệu phiên."
         }, modifier = Modifier.fillMaxWidth()) { Text("Xóa dữ liệu phiên") }
-        Text("Nhắc việc gần đúng, tối đa 24 giờ, chỉ một nhắc đang chờ. Không tự khởi động, không theo dõi clipboard/microphone nền, không đọc dữ liệu ứng dụng khác.", style = MaterialTheme.typography.bodySmall)
+        Text("Tối đa 8 nhắc việc gần đúng; không duy trì sau reboot. Nhãn và lịch nhắc lưu cục bộ. Không tự khởi động, không theo dõi clipboard/microphone nền, không đọc dữ liệu ứng dụng khác.", style = MaterialTheme.typography.bodySmall)
       }
     }
     proposal?.let { action ->
@@ -656,7 +693,10 @@ class AssistantActivity : ComponentActivity() {
                 }
               }
               is PhoneAction.OpenSettings -> Text("Mở trang cài đặt: ${action.page}. Không tự thay đổi thiết lập.")
-              is PhoneAction.Remind -> Text("Nhắc sau khoảng ${action.minutes} phút: ${action.label}. Thay thế nhắc việc đang chờ.")
+              is PhoneAction.Remind -> Text("Nhắc sau khoảng ${action.minutes} phút: ${action.label}." +
+                (if (action.daily) " Lặp khoảng 24 giờ sau mỗi lần chạy." else "") +
+                (action.batteryBelow?.let { " Chỉ nhắc nếu pin dưới $it% tại thời điểm đến hạn." } ?: "") +
+                " Nhãn nhắc được lưu cục bộ cho đến khi chạy/hủy; Android có thể trì hoãn.")
               is PhoneAction.Dial -> Text("Mở trình gọi điện với số ${action.number}. Bạn tự bấm gọi.")
               is PhoneAction.DraftSms -> Text("Mở bản nháp SMS tới ${action.number}:\n${action.message}\nBạn tự gửi.")
               is PhoneAction.CalendarDraft -> Text("Mở bản nháp lịch: ${action.title}\n${action.start} – ${action.end}\nBạn tự lưu.")

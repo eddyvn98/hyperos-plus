@@ -37,7 +37,7 @@ internal object AppCatalog {
 internal sealed interface PhoneAction {
   data class OpenApp(val name: String) : PhoneAction
   data class OpenSettings(val page: String) : PhoneAction
-  data class Remind(val minutes: Int, val label: String) : PhoneAction
+  data class Remind(val minutes: Int, val label: String, val daily: Boolean = false, val batteryBelow: Int? = null) : PhoneAction
   data class Dial(val number: String) : PhoneAction
   data class DraftSms(val number: String, val message: String) : PhoneAction
   data class CalendarDraft(val title: String, val start: String, val end: String) : PhoneAction
@@ -48,7 +48,7 @@ internal sealed interface PhoneAction {
 /** Model output is untrusted. Strict shape, fixed verbs; never run model-generated intents. */
 internal object ActionParser {
   const val SYSTEM = """Bạn là bộ lập kế hoạch thao tác điện thoại. Chỉ trả một JSON object thuần, không Markdown.
-Các dạng hợp lệ: {"action":"open_app","name":"tên app"} hoặc {"action":"open_settings","page":"wifi|bluetooth|display|sound|battery|apps"} hoặc {"action":"remind","minutes":10,"label":"nội dung"} hoặc {"action":"dial","number":"số điện thoại"} hoặc {"action":"draft_sms","number":"số điện thoại","message":"nội dung"} hoặc {"action":"calendar","title":"tiêu đề","start":"ISO 8601 có offset","end":"ISO 8601 có offset"} hoặc {"action":"web_search","query":"cụm từ"} hoặc {"action":"answer","text":"câu trả lời"}. Chỉ dùng số điện thoại hoặc thời gian rõ ràng do người dùng cung cấp; nếu thiếu thì hỏi lại.
+Các dạng hợp lệ: {"action":"open_app","name":"tên app"} hoặc {"action":"open_settings","page":"wifi|bluetooth|display|sound|battery|apps"} hoặc {"action":"remind","minutes":10,"label":"nội dung"} hoặc {"action":"remind_daily","minutes":10,"label":"nội dung"} (mỗi khoảng 24 giờ sau lần chạy) hoặc {"action":"remind_if_battery_below","minutes":10,"label":"nội dung","batteryBelow":20} (kiểm tra pin một lần lúc đến hạn, không giám sát liên tục) hoặc {"action":"dial","number":"số điện thoại"} hoặc {"action":"draft_sms","number":"số điện thoại","message":"nội dung"} hoặc {"action":"calendar","title":"tiêu đề","start":"ISO 8601 có offset","end":"ISO 8601 có offset"} hoặc {"action":"web_search","query":"cụm từ"} hoặc {"action":"answer","text":"câu trả lời"}. Chỉ dùng số điện thoại hoặc thời gian rõ ràng do người dùng cung cấp; nếu thiếu thì hỏi lại.
 Chỉ đề xuất một thao tác. Chỉ mở bản nháp trong app gọi/SMS/lịch, không tự gọi hoặc gửi. Không thanh toán, bấm UI, đọc dữ liệu ứng dụng, chạy shell hay thay đổi cài đặt trực tiếp. Nếu yêu cầu không phù hợp, dùng answer. Người dùng phải xác nhận thao tác."""
   fun parse(raw: String): PhoneAction? = try {
     if (raw.length > 8000) null else {
@@ -67,6 +67,20 @@ Chỉ đề xuất một thao tác. Chỉ mở bản nháp trong app gọi/SMS/l
             val label = str("label", 160)
             if (minutes != null && label != null && AiPolicy.validReminder(minutes, label)) PhoneAction.Remind(minutes, label) else null
           } else null
+          "remind_daily" -> if (keys == setOf("action", "minutes", "label")) {
+            val minutes = obj.opt("minutes") as? Int
+            val label = str("label", 160)
+            if (minutes != null && label != null && AiPolicy.validReminder(minutes, label))
+              PhoneAction.Remind(minutes, label, daily = true) else null
+          } else null
+          "remind_if_battery_below" -> if (keys == setOf("action", "minutes", "label", "batteryBelow")) {
+            val minutes = obj.opt("minutes") as? Int
+            val label = str("label", 160)
+            val threshold = obj.opt("batteryBelow") as? Int
+            if (minutes != null && label != null && threshold != null && threshold in 1..100 &&
+              AiPolicy.validReminder(minutes, label))
+              PhoneAction.Remind(minutes, label, batteryBelow = threshold) else null
+          } else null
           "dial" -> if (keys == setOf("action", "number")) {
             str("number", 24)?.takeIf(AiPolicy::validPhone)?.let { PhoneAction.Dial(it) }
           } else null
@@ -84,7 +98,7 @@ Chỉ đề xuất một thao tác. Chỉ mở bản nháp trong app gọi/SMS/l
           } else null
           "web_search" -> if (keys == setOf("action", "query")) str("query", 300)?.let { PhoneAction.WebSearch(it) } else null
           "answer" -> if (keys == setOf("action", "text")) (obj.opt("text") as? String)
-            ?.takeIf { it.isNotBlank() && it.length <= 6000 }?.let(PhoneAction::Answer) else null
+            ?.takeIf { it.isNotBlank() && it.length <= 6000 }?.let { PhoneAction.Answer(it) } else null
           else -> null
         }
       }
