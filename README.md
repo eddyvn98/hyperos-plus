@@ -7,7 +7,9 @@ Source prototype v0.2.0-ai-alpha01. Separate app ID com.hyperosplus.ai; previous
 - Foreground microphone capture, max 30 seconds, explicit transcription upload and editable transcript.
 - Local Vietnamese offline TTS if installed.
 - Phone Agent proposes allowlisted actions: open launcher app, open fixed Settings page, approximate one-shot reminder. Each action requires separate visible confirmation. No UI injection, root, Accessibility, auto send or remote command execution.
-- Optional user-added QS tile; no Island overlay, PC Connect or Desktop Mode.
+- Optional user-added QS tile and Android Assistant role (OEM dependent; ignores system assist context).
+- One-shot screen capture with fresh MediaProjection system consent, visible cancelable foreground service, 5-second countdown, 10-second deadline, preview before upload. No secure-content bypass.
+- No Island overlay, PC Connect or Desktop Mode.
 
 Configure own Singapore API key and endpoint in app; key is RAM-only and never checked in. Content goes to Alibaba Cloud on explicit send; charges and provider data handling apply. No cloud upload on import or local search. No app list sent to AI.
 

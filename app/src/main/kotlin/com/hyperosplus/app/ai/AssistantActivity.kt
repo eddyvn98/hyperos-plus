@@ -2,6 +2,17 @@ package com.hyperosplus.app.ai
 
 import android.Manifest
 import android.app.StatusBarManager
+import android.app.role.RoleManager
+import android.media.projection.MediaProjectionManager
+import android.graphics.BitmapFactory
+import android.view.WindowManager
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.Lifecycle
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
@@ -83,7 +94,25 @@ class AssistantActivity : ComponentActivity() {
   private var voiceJob: Job? = null
   private var tts: TextToSpeech? = null
   private var ttsReady by mutableStateOf(false)
+  private var captureRunning by mutableStateOf(false)
+  private var roleHeld by mutableStateOf(false)
+  private var capturePending by mutableStateOf(false)
 
+  private val roleRequest = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+    roleHeld = getSystemService(RoleManager::class.java).isRoleHeld(RoleManager.ROLE_ASSISTANT)
+    status = if (roleHeld) "Đã chọn HyperOS AI làm trợ lý." else "Vai trò trợ lý không được cấp."
+  }
+  private val projectionRequest = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+    capturePending = false
+    val consent = result.data
+    if (result.resultCode == RESULT_OK && consent != null) {
+      try {
+        ScreenCaptureService.start(this, consent)
+        captureRunning = true
+        status = "Chuyển tới màn hình cần chụp trong 5 giây. Sau đó mở lại HyperOS AI."
+      } catch (_: RuntimeException) { status = "ROM không cho khởi động chụp màn hình." }
+    } else status = "Đã hủy cấp quyền chụp màn hình."
+  }
   private val imagePicker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
     if (uri != null) importImage(uri)
   }
@@ -95,13 +124,31 @@ class AssistantActivity : ComponentActivity() {
     else status = "Chưa có quyền microphone. Bấm ghi âm để thử lại."
   }
   private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-    status = if (granted) "Đã cấp quyền. Xác nhận lại đề xuất nhắc việc." else "Không thể đặt nhắc việc khi chưa có quyền thông báo."
+    status = if (granted) "Đã cấp quyền. Bấm lại thao tác cần thực hiện." else "Chụp màn hình và nhắc việc cần quyền thông báo."
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     // A fresh process never reloads a key, chat, attachment or agent proposal.
+    // Do not expose the API-key editor, user prompts or AI result in recents/screenshots.
+    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
     enableEdgeToEdge()
+    lifecycleScope.launch {
+      repeatOnLifecycle(Lifecycle.State.STARTED) {
+        launch { ScreenCaptureState.running.collect { captureRunning = it } }
+        launch { ScreenCaptureState.result.collect { result ->
+          if (result != null && ScreenCaptureState.result.compareAndSet(result, null)) {
+            if (result.jpeg != null) {
+              image = result.jpeg
+              mode = Mode.SCREEN
+              answer = ""
+              proposal = null
+            }
+            status = result.message
+          }
+        } }
+      }
+    }
     setContent {
       HyperOSPlusTheme {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { Screen() }
@@ -113,6 +160,7 @@ class AssistantActivity : ComponentActivity() {
   override fun onResume() {
     super.onResume()
     apps = runCatching { AppCatalog.list(this) }.getOrDefault(emptyList())
+    roleHeld = runCatching { getSystemService(RoleManager::class.java).isRoleHeld(RoleManager.ROLE_ASSISTANT) }.getOrDefault(false)
   }
 
   override fun onNewIntent(intent: Intent) {
@@ -149,6 +197,11 @@ class AssistantActivity : ComponentActivity() {
   }
 
   private fun handleShare(incoming: Intent?) {
+    if (incoming?.action == Intent.ACTION_ASSIST) {
+      // The system may attach context; deliberately ignore all extras and never upload them.
+      status = "Trợ lý đã mở. Nhập yêu cầu hoặc chủ động chọn dữ liệu."
+      return
+    }
     if (incoming == null || incoming.action !in setOf(Intent.ACTION_SEND, Intent.ACTION_PROCESS_TEXT)) return
     work?.cancel()
     work = null
@@ -351,6 +404,37 @@ class AssistantActivity : ComponentActivity() {
     } catch (_: RuntimeException) { status = "Không đọc được clipboard." }
   }
 
+  private fun requestAssistantRole() {
+    try {
+      val manager = getSystemService(RoleManager::class.java)
+      if (!manager.isRoleAvailable(RoleManager.ROLE_ASSISTANT)) {
+        status = "ROM không cung cấp vai trò trợ lý."
+        return
+      }
+      if (manager.isRoleHeld(RoleManager.ROLE_ASSISTANT)) {
+        status = "HyperOS AI đã là trợ lý mặc định."
+        return
+      }
+      roleRequest.launch(manager.createRequestRoleIntent(RoleManager.ROLE_ASSISTANT))
+    } catch (_: RuntimeException) { status = "ROM không hỗ trợ chọn trợ lý bằng API này." }
+  }
+
+  private fun requestScreenCapture() {
+    if (capturePending || captureRunning || busy || recording) return
+    if (!Reminders.allowed(this)) {
+      status = "Cần quyền thông báo để hiển thị trạng thái chia sẻ màn hình."
+      notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+      return
+    }
+    try {
+      capturePending = true
+      projectionRequest.launch(getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent())
+    } catch (_: RuntimeException) {
+      capturePending = false
+      status = "Không mở được hộp thoại chụp màn hình."
+    }
+  }
+
   private fun addTile() {
     try {
       getSystemService(StatusBarManager::class.java).requestAddTileService(
@@ -391,7 +475,7 @@ class AssistantActivity : ComponentActivity() {
 
   @Composable
   private fun Screen() {
-    val enabled = !busy && !recording
+    val enabled = !busy && !recording && !captureRunning && !capturePending
     Scaffold { padding ->
       Column(
         Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState())
@@ -406,6 +490,9 @@ class AssistantActivity : ComponentActivity() {
             Text(if (configOpen) "Ẩn cấu hình" else "Cấu hình AI")
           }
           OutlinedButton(enabled = enabled, onClick = ::addTile, modifier = Modifier.weight(1f)) { Text("Thêm QS tile") }
+        }
+        OutlinedButton(enabled = enabled, onClick = ::requestAssistantRole, modifier = Modifier.fillMaxWidth()) {
+          Text(if (roleHeld) "Đã chọn trợ lý mặc định" else "Chọn làm trợ lý Android")
         }
         if (configOpen) {
           Text("Singapore · API key chỉ giữ trong RAM phiên hiện tại. Dữ liệu được gửi tới Alibaba Cloud Model Studio, có thể tính phí.")
@@ -430,7 +517,18 @@ class AssistantActivity : ComponentActivity() {
             OutlinedButton(enabled = enabled, onClick = { imagePicker.launch("image/*") }, modifier = Modifier.weight(1f)) { Text("Chọn ảnh") }
             OutlinedButton(enabled = enabled && image != null, onClick = { image = null }, modifier = Modifier.weight(1f)) { Text("Bỏ ảnh") }
           }
-          image?.let { Text("Ảnh đã chọn · ${it.size / 1024} KB") }
+          OutlinedButton(enabled = enabled, onClick = ::requestScreenCapture, modifier = Modifier.fillMaxWidth()) {
+            Text("Chụp một ảnh sau 5 giây (Android)")
+          }
+          if (captureRunning) OutlinedButton(onClick = {
+            stopService(Intent(this@AssistantActivity, ScreenCaptureService::class.java))
+          }, modifier = Modifier.fillMaxWidth()) { Text("Dừng chụp") }
+          image?.let { bytes ->
+            Text("Ảnh đã chọn · ${bytes.size / 1024} KB · chưa gửi AI")
+            val preview = remember(bytes) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }
+            if (preview != null) Image(preview, contentDescription = "Ảnh sẽ gửi nếu xác nhận",
+              modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp), contentScale = ContentScale.Fit)
+          }
         }
         if (mode == Mode.TEXT || mode == Mode.SEARCH) {
           Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
