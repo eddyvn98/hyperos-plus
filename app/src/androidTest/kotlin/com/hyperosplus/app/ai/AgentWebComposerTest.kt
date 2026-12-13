@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import com.hyperosplus.app.ui.theme.HyperOSPlusTheme
@@ -77,4 +78,25 @@ class AgentWebComposerTest {
     compose.onNodeWithContentDescription("Voice input").assertDoesNotExist()
   }
 
+  @Test fun assistantContentUsesEntireChatWidth() {
+    compose.setContent {
+      HyperOSPlusTheme {
+        Box(Modifier.fillMaxWidth().then(Modifier.testTag("response-host"))) {
+          androidx.compose.foundation.layout.Column {
+            AgentWebMessageList(emptyList(), "Synthetic question", "A full-width answer",
+              false, {}, {}, mascotState = MascotState.IDLE)
+          }
+        }
+      }
+    }
+    fun bounds(tag: String) = compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot
+    val host = bounds("response-host")
+    val response = bounds("agent-assistant-response")
+    val content = bounds("agent-assistant-content")
+    assertEquals(host.left, response.left, 1f)
+    assertEquals(host.right, response.right, 1f)
+    assertEquals(response.left, content.left, 1f)
+    assertEquals(response.right, content.right, 1f)
+    compose.onNodeWithText("A full-width answer").assertExists()
+  }
 }

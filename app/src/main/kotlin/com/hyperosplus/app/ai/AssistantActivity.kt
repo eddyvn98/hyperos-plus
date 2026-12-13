@@ -1290,7 +1290,7 @@ class AssistantActivity : ComponentActivity() {
           if (emptyChat && visibleMascot==MascotState.IDLE) Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
             AgentWebEmptyState()
           } else Column(
-            Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(horizontal = 20.dp, vertical = 16.dp),
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(horizontal = 12.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
           ) {
             if(!busy&&!chatRunning)ownTasks.forEach{task->TaskJournalRow(task,enabled)}

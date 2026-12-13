@@ -111,16 +111,18 @@ private fun AgentWebAssistantMessage(
   text: String, onCopy: (String) -> Unit, regenerate: (() -> Unit)?,
   onFollowUp:((String)->Unit)?=null,onExport:((String)->Unit)?=null,streaming:Boolean=false,
 ) {
-  Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-    AgentMascot(MascotState.IDLE,36.dp,animated=false)
-    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+  // The live mascot belongs to the status row, not to every historical answer.
+  // Keep the entire content width available to Markdown, tables and rich blocks.
+  Column(Modifier.fillMaxWidth().padding(top = 4.dp).testTag("agent-assistant-response"),
+    verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Box(Modifier.fillMaxWidth().testTag("agent-assistant-content")) {
       AgentWebMarkdown(text,onFollowUp=onFollowUp,streaming=streaming)
-      Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
-        IconButton(onClick = { onCopy(RichResponse.plain(text)) }) { Icon(Icons.Default.ContentCopy, "Copy response", Modifier.size(18.dp)) }
-        onExport?.let{save->IconButton(onClick={save(RichResponse.plain(text))}){Icon(Icons.Default.Share,"Xuất phản hồi",Modifier.size(18.dp))}}
-        regenerate?.let {
-          IconButton(onClick = it) { Icon(Icons.Default.Refresh, "Regenerate response", Modifier.size(19.dp)) }
-        }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
+      IconButton(onClick = { onCopy(RichResponse.plain(text)) }) { Icon(Icons.Default.ContentCopy, "Copy response", Modifier.size(18.dp)) }
+      onExport?.let{save->IconButton(onClick={save(RichResponse.plain(text))}){Icon(Icons.Default.Share,"Xuất phản hồi",Modifier.size(18.dp))}}
+      regenerate?.let {
+        IconButton(onClick = it) { Icon(Icons.Default.Refresh, "Regenerate response", Modifier.size(19.dp)) }
       }
     }
   }
