@@ -1,10 +1,6 @@
 package com.hyperosplus.app.ai
 
-import android.accessibilityservice.AccessibilityServiceInfo
-import android.graphics.Rect
-import android.os.Bundle
 import android.os.SystemClock
-import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,12 +11,18 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getAllSemanticsNodes
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.AnnotatedString
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.test.platform.app.InstrumentationRegistry
 import com.hyperosplus.app.ui.theme.HyperOSPlusTheme
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -31,87 +33,83 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Actual Android accessibility actions against a synthetic debug host.
- * No ComposeTestRule, Espresso idle resource, ADB keyboard input, or production chat. */
+/** Inspect the actual Compose semantics tree on the activity main thread.
+ * No ComposeTestRule, Espresso idling resource, UiAutomation or Android accessibility service.
+ * Semantic actions exercise Compose callbacks, not physical touch or the real IME. */
 @RunWith(AndroidJUnit4::class)
 @OptIn(ExperimentalComposeUiApi::class)
 class AgentWebComposerTest {
-  private val instrumentation get()=InstrumentationRegistry.getInstrumentation()
-  private val ui get()=instrumentation.getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
-  private val appPackage get()=instrumentation.targetContext.packageName
-
-  private fun withHost(content:@Composable ()->Unit,check:(ActivityScenario<MimiComposeTestActivity>)->Unit){
-    val automation=ui
-    val old=automation.serviceInfo
-    val oldFlags=old.flags
-    old.flags=oldFlags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
-    automation.serviceInfo=old
-    try{
-      ActivityScenario.launch(MimiComposeTestActivity::class.java).use{scenario->
-        val composed=CountDownLatch(1)
-        scenario.onActivity{activity->
-          activity.setContent{
-            HyperOSPlusTheme{
-              Box(Modifier.fillMaxSize().mimiSafeInsets().semantics{testTagsAsResourceId=true}){
-                content()
-                SideEffect{composed.countDown()}
+  private class Host(
+    val scenario:ActivityScenario<MimiComposeTestActivity>,
+    val root:ViewRootForTest
+  ){
+    fun <T:Any> read(block:()->T):T{
+      var result:T?=null
+      scenario.onActivity{result=block()}
+      return checkNotNull(result)
+    }
+    private fun nodes(merged:Boolean)=root.semanticsOwner.getAllSemanticsNodes(mergingEnabled=merged)
+    private fun tag(name:String)=nodes(false).firstOrNull{it.config.getOrNull(SemanticsProperties.TestTag)==name}
+    private fun text(name:String,merged:Boolean)=nodes(merged).firstOrNull{
+      it.config.getOrNull(SemanticsProperties.Text)?.any{value->value.text==name}==true
+    }
+    fun await(label:String,condition:()->Boolean){
+      val deadline=SystemClock.elapsedRealtime()+8000
+      while(SystemClock.elapsedRealtime()<deadline){
+        if(condition())return
+        SystemClock.sleep(80)
+      }
+      fail("Timed out: "+label)
+    }
+    fun awaitTag(name:String){await(name){read{tag(name)?.boundsInRoot?.let{it.width>0&&it.height>0}==true}}}
+    fun enabled(name:String):Boolean=read{!checkNotNull(tag(name)).config.contains(SemanticsProperties.Disabled)}
+    fun bounds(name:String):Rect=read{checkNotNull(tag(name)).boundsInRoot}
+    fun hasText(name:String):Boolean=read{text(name,false)!=null}
+    fun hasDescription(name:String):Boolean=read{nodes(false).any{
+      it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(name)==true
+    }}
+    private fun click(node:SemanticsNode){
+      assertFalse("Node disabled",node.config.contains(SemanticsProperties.Disabled))
+      val action=checkNotNull(node.config.getOrNull(SemanticsActions.OnClick)?.action){"No semantic click action"}
+      assertTrue("Semantic click rejected",action())
+    }
+    fun clickTag(name:String){read{click(checkNotNull(tag(name)));true}}
+    fun clickText(name:String){
+      await(name){read{text(name,true)!=null}}
+      read{click(checkNotNull(text(name,true)));true}
+    }
+    fun setText(name:String,value:String){
+      read{
+        val node=checkNotNull(tag(name))
+        val action=checkNotNull(node.config.getOrNull(SemanticsActions.SetText)?.action){"No semantic text action"}
+        assertTrue("Semantic text rejected",action(AnnotatedString(value)))
+        true
+      }
+    }
+  }
+  private fun withHost(content:@Composable ()->Unit,check:(Host)->Unit){
+    ActivityScenario.launch(MimiComposeTestActivity::class.java).use{scenario->
+      val composed=CountDownLatch(1)
+      val owner=AtomicReference<ViewRootForTest?>()
+      scenario.onActivity{activity->
+        activity.setContent{
+          HyperOSPlusTheme{
+            val view=LocalView.current
+            Box(Modifier.fillMaxSize().mimiSafeInsets()){
+              content()
+              SideEffect{
+                owner.set(view as? ViewRootForTest)
+                composed.countDown()
               }
             }
           }
         }
-        assertTrue("Initial composition timed out",composed.await(10,TimeUnit.SECONDS))
-        check(scenario)
       }
-    }finally{
-      old.flags=oldFlags
-      automation.serviceInfo=old
+      assertTrue("Initial composition timed out",composed.await(10,TimeUnit.SECONDS))
+      val root=checkNotNull(owner.get()){"Compose view does not expose ViewRootForTest"}
+      check(Host(scenario,root))
     }
   }
-
-  private fun find(predicate:(AccessibilityNodeInfo)->Boolean):AccessibilityNodeInfo?{
-    val root=ui.rootInActiveWindow?:return null
-    if(root.packageName?.toString()!=appPackage)return null
-    val queue=ArrayDeque<AccessibilityNodeInfo>()
-    queue.add(root)
-    var seen=0
-    while(queue.isNotEmpty()&&seen++<1500){
-      val node=queue.removeFirst()
-      if(node.packageName?.toString()==appPackage&&predicate(node))return node
-      for(i in 0 until node.childCount)node.getChild(i)?.let(queue::add)
-    }
-    return null
-  }
-  private fun await(label:String,condition:()->Boolean){
-    val end=SystemClock.elapsedRealtime()+8000
-    while(SystemClock.elapsedRealtime()<end){
-      if(condition())return
-      SystemClock.sleep(80)
-    }
-    fail("Timed out: "+label)
-  }
-  private fun node(label:String,predicate:(AccessibilityNodeInfo)->Boolean):AccessibilityNodeInfo{
-    var hit:AccessibilityNodeInfo?=null
-    await(label){hit=find(predicate);hit!=null}
-    return checkNotNull(hit)
-  }
-  private fun byTag(tag:String)=node(tag){it.viewIdResourceName==tag||it.viewIdResourceName==appPackage+":id/"+tag}
-  private fun byText(text:String)=node(text){it.text?.toString()==text}
-  private fun byDescription(text:String)=node(text){it.contentDescription?.toString()==text}
-  private fun click(node:AccessibilityNodeInfo){
-    var current:AccessibilityNodeInfo?=node
-    repeat(4){
-      val target=current?:return@repeat
-      if(target.isEnabled&&target.isClickable&&target.performAction(AccessibilityNodeInfo.ACTION_CLICK))return
-      current=target.parent
-    }
-    fail("No enabled clickable node: "+node.text)
-  }
-  private fun setText(node:AccessibilityNodeInfo,text:String){
-    val args=Bundle().apply{putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,text)}
-    assertTrue("Semantic text input failed",node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,args))
-  }
-  private fun bounds(node:AccessibilityNodeInfo)=Rect().also{node.getBoundsInScreen(it)}
-  private fun horizontal(tag:String)=bounds(byTag(tag)).let{it.left to it.right}
 
   @Test(timeout=60_000) fun controlsStayInPlaceWhenDraftAndRunningChange(){
     val draft=mutableStateOf("")
@@ -121,49 +119,51 @@ class AgentWebComposerTest {
     withHost({
       AgentWebComposer(draft.value,"qwen4-max","medium",!busy.value,!busy.value,busy.value,
         "",null,{draft.value=it},{},{},{},{},{sent.incrementAndGet()},{stopped.incrementAndGet()})
-    }){scenario->
+    }){host->
       val tags=listOf("agent-model","agent-effort","agent-mic","agent-send")
-      val initial=tags.map(::horizontal)
-      assertFalse(byTag("agent-send").isEnabled)
-      setText(byTag("agent-input"),"Synthetic")
-      await("Send enabled"){byTag("agent-send").isEnabled}
-      click(byTag("agent-send"))
-      await("Sent callback"){sent.get()==1}
-      assertEquals(initial,tags.map(::horizontal))
-      scenario.onActivity{busy.value=true}
-      await("Mic disabled"){!byTag("agent-mic").isEnabled}
-      assertTrue(byTag("agent-send").isEnabled)
-      click(byTag("agent-send"))
-      await("Stopped callback"){stopped.get()==1}
-      assertEquals(initial,tags.map(::horizontal))
+      tags.forEach(host::awaitTag)
+      host.awaitTag("agent-input")
+      fun horizontal()=tags.map{host.bounds(it).let{r->r.left to r.right}}
+      val initial=horizontal()
+      assertFalse(host.enabled("agent-send"))
+      host.setText("agent-input","Synthetic")
+      host.await("Draft updated"){host.read{draft.value=="Synthetic"}}
+      host.await("Send enabled"){host.enabled("agent-send")}
+      host.clickTag("agent-send")
+      host.await("Sent callback"){sent.get()==1}
+      assertEquals(initial,horizontal())
+      host.scenario.onActivity{busy.value=true}
+      host.await("Mic disabled"){!host.enabled("agent-mic")}
+      assertTrue(host.enabled("agent-send"))
+      host.clickTag("agent-send")
+      host.await("Stopped callback"){stopped.get()==1}
+      assertEquals(initial,horizontal())
     }
   }
 
   @Test(timeout=60_000) fun settingsHomeOpensOnlySelectedSection(){
     val selected=AtomicReference(AgentSettingsSection.ROOT)
-    withHost({AgentSettingsHome("qwen4-max","medium","system",false,2){selected.set(it)}}){
-      click(byText("Kết nối DashScope"))
-      await("Connection selected"){selected.get()==AgentSettingsSection.CONNECTION}
-      click(byText("Bảo mật và quyền"))
-      await("Security selected"){selected.get()==AgentSettingsSection.SECURITY}
+    withHost({AgentSettingsHome("qwen4-max","medium","system",false,2){selected.set(it)}}){host->
+      host.clickText("Kết nối DashScope")
+      host.await("Connection selected"){selected.get()==AgentSettingsSection.CONNECTION}
+      host.clickText("Bảo mật và quyền")
+      host.await("Security selected"){selected.get()==AgentSettingsSection.SECURITY}
     }
   }
-
   @Test(timeout=60_000) fun compactSettingsValueOpensSelection(){
     val opened=AtomicBoolean()
-    withHost({AgentSettingValue("Giao diện","Hệ thống",onClick={opened.set(true)})}){
-      click(byText("Giao diện"))
-      await("Setting opened"){opened.get()}
+    withHost({AgentSettingValue("Giao diện","Hệ thống",onClick={opened.set(true)})}){host->
+      host.clickText("Giao diện")
+      host.await("Setting opened"){opened.get()}
     }
   }
-
   @Test(timeout=60_000) fun headerDoesNotDuplicateVoiceControl(){
-    withHost({AgentWebTopBar("New chat",true){}}){
-      assertNotNull(byDescription("Open chats"))
-      assertNull(find{it.contentDescription?.toString()=="Voice input"})
+    withHost({AgentWebTopBar("New chat",true){}}){host->
+      host.await("Open chats"){host.hasDescription("Open chats")}
+      assertFalse(host.hasDescription("Voice input"))
+      assertFalse(host.hasDescription("Nhập giọng nói"))
     }
   }
-
   @Test(timeout=60_000) fun assistantContentUsesEntireChatWidth(){
     withHost({
       Box(Modifier.fillMaxWidth().testTag("response-host")){
@@ -172,16 +172,17 @@ class AgentWebComposerTest {
             false,{},{},mascotState=MascotState.IDLE)
         }
       }
-    }){
-      assertNotNull(byText("A full-width answer"))
-      val host=bounds(byTag("response-host"))
-      val response=bounds(byTag("agent-assistant-response"))
-      val content=bounds(byTag("agent-assistant-content"))
-      assertTrue(host.width()>0)
-      assertEquals(host.left.toFloat(),response.left.toFloat(),1f)
-      assertEquals(host.right.toFloat(),response.right.toFloat(),1f)
-      assertEquals(response.left.toFloat(),content.left.toFloat(),1f)
-      assertEquals(response.right.toFloat(),content.right.toFloat(),1f)
+    }){host->
+      listOf("response-host","agent-assistant-response","agent-assistant-content").forEach(host::awaitTag)
+      assertTrue(host.hasText("A full-width answer"))
+      val outer=host.bounds("response-host")
+      val response=host.bounds("agent-assistant-response")
+      val content=host.bounds("agent-assistant-content")
+      assertTrue(outer.width>0)
+      assertEquals(outer.left,response.left,1f)
+      assertEquals(outer.right,response.right,1f)
+      assertEquals(response.left,content.left,1f)
+      assertEquals(response.right,content.right,1f)
     }
   }
 }
