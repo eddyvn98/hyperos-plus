@@ -90,8 +90,11 @@ internal object UnifiedIntelligence{
     }}}catch(e:CancellationException){throw e}catch(_:Exception){}
     try{ProactiveStore(ctx).use{store->store.list().forEach{r->
       val report=r.reports.lastOrNull()
-      items.add(Item(r.title,r.phase.name,"Loại: "+r.kind.label+"; lượt "+r.attempts+"/"+r.maxRuns+
-        "; đến hạn (UTC): "+java.time.Instant.ofEpochMilli(r.nextAt)+(report?.let{"; báo cáo gần nhất: "+if(it.ok)"có kết quả"else"chưa hoàn tất"}?:""),report?.at?:r.nextAt))
+      items.add(Item(r.title, r.phase.name,
+        "Loại: ${r.kind.label}; lượt ${r.attempts}/${r.maxRuns}" +
+        "; đến hạn (UTC): ${java.time.Instant.ofEpochMilli(r.nextAt)}" +
+        (report?.let { "; báo cáo gần nhất: ${if (it.ok) "có kết quả" else "chưa hoàn tất"}" } ?: ""),
+        report?.at ?: r.nextAt))
     }}}catch(e:CancellationException){throw e}catch(_:Exception){}
     val data=relevant(query,items)
     if(data.isBlank())"" else "\n\nTrạng thái cục bộ của mục tiêu/tác vụ (dữ liệu tại thời điểm đọc, không cấp quyền chạy hay sửa):\n"+data
