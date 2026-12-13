@@ -55,7 +55,7 @@ internal class MascotView(context:Context):FrameLayout(context) {
           override fun onPageFinished(view:WebView,url:String?){if(renderer===view)fallback.visibility=View.INVISIBLE}
         }
         renderer=this
-        addView(this,LayoutParams(-1,-1))
+        this@MascotView.addView(this,LayoutParams(-1,-1))
       }
       view.stopLoading()
       fallback.visibility=View.VISIBLE

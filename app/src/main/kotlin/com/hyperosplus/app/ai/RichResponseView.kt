@@ -104,7 +104,7 @@ import java.text.NumberFormat
     }
   }
 }
-@Composable internal fun RichTable(headers:List<String>,rows:List<List<String>>,cell:@Composable(String)->Unit){
+@Composable internal fun RichTable(headers:List<String>,rows:List<List<String>>,cell: @Composable (String) -> Unit){
   val widths=headers.indices.map{i->(listOf(headers[i])+rows.map{it.getOrElse(i){""}}).maxOf{it.length}.coerceIn(8,26)*7+28}
   Surface(shape=RoundedCornerShape(8.dp),color=MaterialTheme.colorScheme.surfaceVariant){
     Column(Modifier.horizontalScroll(rememberScrollState())){

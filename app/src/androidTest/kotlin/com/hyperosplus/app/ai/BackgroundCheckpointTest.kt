@@ -1,7 +1,5 @@
 package com.hyperosplus.app.ai
 
-import android.content.Context
-import android.content.ContextWrapper
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.runBlocking
@@ -14,8 +12,7 @@ import java.util.UUID
 class BackgroundCheckpointTest {
   @Test fun workingCheckpointPreservesRawHistoryAndPinnedMetadata()=runBlocking {
     val instrumentation=InstrumentationRegistry.getInstrumentation()
-    val context=object:ContextWrapper(instrumentation.context){override fun getApplicationContext():Context=this}
-    check(context.packageName!=instrumentation.targetContext.packageName)
+    val context=IsolatedTestContext(instrumentation.targetContext)
     val store=AgentWebHistoryStore(context)
     val id=UUID.randomUUID().toString()
     val old=AgentWebConversation(id=id,title="Original",turns=listOf(ChatTurn("old question","old answer")))
@@ -26,6 +23,6 @@ class BackgroundCheckpointTest {
       val actual=checkNotNull(store.get(id))
       assertEquals(old.turns,actual.turns);assertEquals("Renamed",actual.title);assertTrue(actual.pinned)
       assertEquals("partial",actual.activeAnswer);assertEquals(listOf("follow-up"),actual.queued)
-    }finally{store.remove(id);store.close()}
+    }finally{store.remove(id);store.close();context.clean()}
   }
 }

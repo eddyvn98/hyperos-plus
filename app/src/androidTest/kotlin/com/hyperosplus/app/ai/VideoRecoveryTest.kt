@@ -1,7 +1,5 @@
 package com.hyperosplus.app.ai
 
-import android.content.Context
-import android.content.ContextWrapper
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.util.UUID
@@ -13,8 +11,7 @@ import org.junit.runner.RunWith
 class VideoRecoveryTest {
  @Test fun persistsTaskAndUnknownSubmissionSeparately(){
    val instrumentation=InstrumentationRegistry.getInstrumentation()
-   val context=object:ContextWrapper(instrumentation.context){override fun getApplicationContext():Context=this}
-   check(context.packageName!=instrumentation.targetContext.packageName)
+   val context=IsolatedTestContext(instrumentation.targetContext)
    val id=UUID.randomUUID().toString()
    val job=VideoJob(id,"test-owner","tạo video","https://dashscope-intl.aliyuncs.com",0)
    try{
@@ -26,7 +23,7 @@ class VideoRecoveryTest {
      assertTrue(sent.canQuery)
      VideoRecovery.save(context,sent.copy(terminal="FAILED"))
      assertFalse(VideoRecovery.list(context).first{it.id==id}.canQuery)
-   }finally{VideoRecovery.forget(context,id)}
+   }finally{VideoRecovery.forget(context,id);context.clean()}
    assertFalse(VideoRecovery.list(context).any{it.id==id})
  }
 }

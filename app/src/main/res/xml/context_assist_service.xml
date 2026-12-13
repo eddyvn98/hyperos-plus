@@ -1,5 +1,4 @@
 <voice-interaction-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:sessionService="com.hyperosplus.app.assist.ContextSessionService"
     android:recognitionService="com.hyperosplus.app.assist.ContextRecognitionService"
-    android:supportsAssist="true"
-    android:supportsLaunchFromKeyguard="false"/>
+    android:supportsAssist="true"/>

@@ -70,7 +70,7 @@ internal class ContextSession(private val ctx: Context) : VoiceInteractionSessio
       orientation = LinearLayout.VERTICAL
       setPadding(dp(18), dp(12), dp(18), dp(18))
     }
-    scroll.addView(panel, ScrollView.LayoutParams(-1, -2))
+    scroll.addView(panel, FrameLayout.LayoutParams(-1, -2))
     val height = minOf(dp(400), (ctx.resources.displayMetrics.heightPixels * 0.55f).toInt())
     root.addView(scroll, FrameLayout.LayoutParams(-1, height, Gravity.BOTTOM))
     render()

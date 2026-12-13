@@ -1,7 +1,5 @@
 package com.hyperosplus.app.ai
 
-import android.content.Context
-import android.content.ContextWrapper
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.runBlocking
@@ -14,18 +12,10 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class AgentWebHistoryStoreTest {
-  // Test APK storage only. Never delete a real user conversation database.
   private val instrumentation=InstrumentationRegistry.getInstrumentation()
-  private val context=object:ContextWrapper(instrumentation.context){
-    override fun getApplicationContext():Context=this
-  }
+  private val context=IsolatedTestContext(instrumentation.targetContext)
 
-  @Before @After fun clean() {
-    check(context.packageName!=instrumentation.targetContext.packageName){"Refusing to touch production storage"}
-    context.deleteFile("agentweb_history.json")
-    context.deleteFile("agentweb_history.json.bak")
-    context.deleteDatabase("agent_sessions.db")
-  }
+  @Before @After fun clean() { context.clean() }
 
   @Test fun recallAcrossSessionsAndDeletion() = runBlocking {
     val store=AgentWebHistoryStore(context)
