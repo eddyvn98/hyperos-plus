@@ -3,6 +3,7 @@ package com.hyperosplus.app.ai
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -80,6 +81,21 @@ internal fun AgentSettingsChoice(label: String, selected: Boolean, onClick: () -
       verticalAlignment = Alignment.CenterVertically) {
       Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
       if (selected) Icon(Icons.Default.Check, "Selected") else Spacer(Modifier.size(24.dp))
+    }
+  }
+}
+
+@Composable
+internal fun AgentSettingsTopBar(title: String, onBack: () -> Unit) {
+  Surface(color = MaterialTheme.colorScheme.background) {
+    Column {
+      Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Quay lại") }
+        Text(title, Modifier.weight(1f).padding(start = 8.dp),
+          style = MaterialTheme.typography.titleLarge)
+      }
+      HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     }
   }
 }

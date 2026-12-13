@@ -546,6 +546,7 @@ class AssistantActivity : ComponentActivity() {
     if (AiPolicy.endpoint(value.endpoint) == null || !AiPolicy.validKey(value.key) ||
       !AiPolicy.validModel(value.textModel) || !AiPolicy.validModel(value.visionModel)) {
       status = "Nhập API key, endpoint Singapore và tên model hợp lệ."
+      settingsSection = AgentSettingsSection.CONNECTION
       page = Page.SETTINGS
       return null
     }
@@ -899,7 +900,8 @@ class AssistantActivity : ComponentActivity() {
         if (page == Page.MAIN && mode == Mode.CHAT) AgentWebTopBar(
           title = agentWebConversations.find { it.id == activeConversationId }?.title ?: "New chat",
           voiceEnabled = skillEnabled(Mode.VOICE), enabled = enabled && agentWebHistoryReady,
-          onMenu = { closeKeyboard(); drawerScope.launch { drawerState.open() } }, onVoice = { switchMode(Mode.VOICE) })
+          onMenu = { closeKeyboard(); drawerScope.launch { drawerState.open() } }, onVoice = { closeKeyboard(); switchMode(Mode.VOICE) })
+        else if (page == Page.SETTINGS) AgentSettingsTopBar(settingsSection.title) { backFromPage() }
         else Surface(color = MaterialTheme.colorScheme.background) {
           Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
             Row(
@@ -922,9 +924,9 @@ class AssistantActivity : ComponentActivity() {
                 if (page == Page.MAIN) Text(if (mode == Mode.COMPUTER) "Mobile Agent" else mode.title,
                   style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
               }
-              if (page != Page.SETTINGS) TextButton(onClick = {
+              TextButton(onClick = {
                 closeKeyboard(); settingsSection = AgentSettingsSection.ROOT; page = Page.SETTINGS
-              }) { Text("Cài đặt") } else Spacer(Modifier.width(72.dp))
+              }) { Text("Cài đặt") }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
           }

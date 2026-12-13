@@ -15,6 +15,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
@@ -138,10 +140,16 @@ internal fun AgentWebComposer(
   onModel: (String) -> Unit, onEffort: (String) -> Unit,
   onTools: () -> Unit, onMic: () -> Unit, onSend: () -> Unit, onStop: () -> Unit,
 ) {
+  val focus = LocalFocusManager.current
+  val keyboard = LocalSoftwareKeyboardController.current
   var modelMenu by remember { mutableStateOf(false) }
   var effortMenu by remember { mutableStateOf(false) }
   Surface(modifier = Modifier.fillMaxWidth().testTag("agent-composer"), color = MaterialTheme.colorScheme.background) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)) {
+        if (status.isNotBlank() || tokens != null) Text(
+          listOfNotNull(status.ifBlank { null }, tokens?.let { "$it token" }).joinToString(" · "),
+          Modifier.padding(start = 12.dp, end = 12.dp, bottom = 4.dp), maxLines = 2,
+          style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
       Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant), shadowElevation = 2.dp) {
         Column(Modifier.fillMaxWidth().padding(6.dp)) {
@@ -158,7 +166,7 @@ internal fun AgentWebComposer(
             IconButton(enabled = enabled, onClick = onTools, modifier = Modifier.size(48.dp)) {
               Icon(Icons.Default.Add, "Add tools")
             }
-            TextButton(enabled = enabled, onClick = { modelMenu = true },
+            TextButton(enabled = enabled, onClick = { focus.clearFocus(); keyboard?.hide(); modelMenu = true },
               modifier = Modifier.weight(1.45f).heightIn(min = 48.dp).testTag("agent-model"),
               contentPadding = PaddingValues(horizontal = 2.dp)) {
               Text(model, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -166,7 +174,7 @@ internal fun AgentWebComposer(
               Icon(Icons.Default.ArrowDropDown, "Choose model", Modifier.size(16.dp))
             }
             TextButton(enabled = enabled && AgentModelPolicy.effortLevels(model).isNotEmpty(),
-              onClick = { effortMenu = true }, modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("agent-effort"),
+              onClick = { focus.clearFocus(); keyboard?.hide(); effortMenu = true }, modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("agent-effort"),
               contentPadding = PaddingValues(horizontal = 2.dp)) {
               Text(effort, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.labelLarge)
@@ -191,10 +199,7 @@ internal fun AgentWebComposer(
             }
           }
         }
-        if (status.isNotBlank() || tokens != null) Text(
-          listOfNotNull(status.ifBlank { null }, tokens?.let { "$it token" }).joinToString(" · "),
-          Modifier.padding(start = 12.dp, end = 12.dp, bottom = 4.dp), maxLines = 2,
-          style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+
       }
     }
     if (modelMenu) AgentSelectionSheet("Mô hình", AgentModelPolicy.options.map { it.id }, model,

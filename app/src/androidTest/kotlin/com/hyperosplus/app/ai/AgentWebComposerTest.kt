@@ -28,17 +28,20 @@ class AgentWebComposerTest {
       }
     }
     val tags = listOf("agent-model", "agent-effort", "agent-mic", "agent-send")
-    val initial = tags.map { compose.onNodeWithTag(it).fetchSemanticsNode().boundsInRoot }
+    fun horizontalBounds() = tags.map { tag ->
+      compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot.let { it.left to it.right }
+    }
+    val initial = horizontalBounds()
     compose.onNodeWithTag("agent-send").assertIsNotEnabled()
     compose.onNodeWithTag("agent-input").performTextInput("Synthetic")
     compose.onNodeWithTag("agent-send").assertIsEnabled().performClick()
     compose.runOnIdle { assertEquals(1, sent) }
-    assertEquals(initial, tags.map { compose.onNodeWithTag(it).fetchSemanticsNode().boundsInRoot })
+    assertEquals(initial, horizontalBounds())
     compose.runOnIdle { busy.value = true }
     compose.onNodeWithTag("agent-mic").assertIsNotEnabled()
     compose.onNodeWithTag("agent-send").assertIsEnabled().performClick()
     compose.runOnIdle { assertEquals(1, stopped) }
-    assertEquals(initial, tags.map { compose.onNodeWithTag(it).fetchSemanticsNode().boundsInRoot })
+    assertEquals(initial, horizontalBounds())
   }
 
   @Test fun settingsHomeOpensOnlySelectedSection() {
