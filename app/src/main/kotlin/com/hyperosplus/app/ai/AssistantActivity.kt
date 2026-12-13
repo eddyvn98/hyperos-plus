@@ -396,7 +396,6 @@ class AssistantActivity : ComponentActivity() {
   private fun loadAgentWebHistory(incomingShare: Boolean) {
     lifecycleScope.launch {
       try {
-        historyMutex.withLock{
         val loaded = withContext(Dispatchers.IO) { agentWebStore.list() }
         val requested=(pendingResultChat ?: intent.takeIf{it.action==TaskNotifications.OPEN_CHAT}?.getStringExtra(TaskNotifications.OWNER))
         pendingResultChat=null
@@ -408,9 +407,8 @@ class AssistantActivity : ComponentActivity() {
         val shared=pendingShare ?: intent.takeIf { incomingShare }
         pendingShare=null
         if(shared!=null) importShare(shared)
-        }
       }catch(e:CancellationException){throw e}
-      catch(_:Exception){historyError="Không đọc được lịch sử. Dữ liệu cũ được giữ nguyên; hãy mở lại ứng dụng.";status=historyError}
+      catch(_:Exception){historyError="Không đọc được lịch sử. Dữ liệu cũ được giữ nguyên; hãy mở lại ứng dụng.";agentWebHistoryReady = true;status=historyError}
     }
   }
 
