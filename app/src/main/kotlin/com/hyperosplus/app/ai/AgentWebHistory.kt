@@ -26,6 +26,7 @@ internal data class AgentWebConversation(
   val activeUser: String = "",
   val activeAnswer: String = "",
   val digest:SessionDigest=SessionDigest(),
+  val queued:List<String> = emptyList(),
 )
 
 internal object AgentWebHistoryCodec {
@@ -84,10 +85,10 @@ internal class AgentWebHistoryStore(context: Context) {
   private val ctx=context.applicationContext
   private val helper=Database(ctx)
   private companion object { val mutex=Mutex() }
-  private class Database(ctx:Context):SQLiteOpenHelper(ctx,"agent_sessions.db",null,2){
+  private class Database(ctx:Context):SQLiteOpenHelper(ctx,"agent_sessions.db",null,3){
     override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
     override fun onCreate(db:SQLiteDatabase){
-      db.execSQL("CREATE TABLE sessions(id TEXT PRIMARY KEY,title TEXT NOT NULL,locked INTEGER NOT NULL,pinned INTEGER NOT NULL,updated INTEGER NOT NULL,draft TEXT NOT NULL,active_user TEXT NOT NULL,active_answer TEXT NOT NULL,digest_through INTEGER NOT NULL,digest_text TEXT NOT NULL)")
+      db.execSQL("CREATE TABLE sessions(id TEXT PRIMARY KEY,title TEXT NOT NULL,locked INTEGER NOT NULL,pinned INTEGER NOT NULL,updated INTEGER NOT NULL,draft TEXT NOT NULL,active_user TEXT NOT NULL,active_answer TEXT NOT NULL,digest_through INTEGER NOT NULL,digest_text TEXT NOT NULL,queued_text TEXT NOT NULL DEFAULT '[]')")
       db.execSQL("CREATE TABLE turns(session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,position INTEGER NOT NULL,user_text TEXT NOT NULL,assistant_text TEXT NOT NULL,web_query TEXT NOT NULL,PRIMARY KEY(session_id,position))")
       db.execSQL("CREATE TABLE meta(name TEXT PRIMARY KEY,value TEXT NOT NULL)")
       db.execSQL("CREATE INDEX sessions_updated ON sessions(pinned,updated)")
@@ -95,9 +96,9 @@ internal class AgentWebHistoryStore(context: Context) {
     }
     private fun createRecall(db:SQLiteDatabase){db.execSQL("CREATE VIRTUAL TABLE recall_index USING fts4(session_id,position,terms,tokenize=unicode61)")}
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-      require(oldVersion==1&&newVersion==2)
-      createRecall(db)
-      db.rawQuery("SELECT session_id,position,user_text,assistant_text FROM turns",null).use{c->while(c.moveToNext())index(db,c.getString(0),c.getInt(1),ChatTurn(c.getString(2),c.getString(3)))}
+      require(oldVersion in 1..2&&newVersion==3)
+      if(oldVersion==1){createRecall(db);db.rawQuery("SELECT session_id,position,user_text,assistant_text FROM turns",null).use{c->while(c.moveToNext())index(db,c.getString(0),c.getInt(1),ChatTurn(c.getString(2),c.getString(3)))}}
+      db.execSQL("ALTER TABLE sessions ADD COLUMN queued_text TEXT NOT NULL DEFAULT '[]'")
     }
     companion object{
       fun index(db:SQLiteDatabase,id:String,position:Int,turn:ChatTurn){
@@ -128,8 +129,8 @@ internal class AgentWebHistoryStore(context: Context) {
       buildList{while(c.moveToNext())add(AgentWebConversation(id=c.getString(0),title=c.getString(1),titleLocked=c.getInt(2)!=0,pinned=c.getInt(3)!=0,updatedAt=c.getLong(4)))}
     }
   private fun get(db:SQLiteDatabase,id:String):AgentWebConversation? {
-    val base=db.rawQuery("SELECT id,title,locked,pinned,updated,draft,active_user,active_answer,digest_through,digest_text FROM sessions WHERE id=?",arrayOf(id)).use{c->
-      if(!c.moveToFirst())null else AgentWebConversation(id=c.getString(0),title=c.getString(1),titleLocked=c.getInt(2)!=0,pinned=c.getInt(3)!=0,updatedAt=c.getLong(4),draft=c.getString(5),activeUser=c.getString(6),activeAnswer=c.getString(7),digest=SessionDigest(c.getInt(8),c.getString(9)))
+    val base=db.rawQuery("SELECT id,title,locked,pinned,updated,draft,active_user,active_answer,digest_through,digest_text,queued_text FROM sessions WHERE id=?",arrayOf(id)).use{c->
+      if(!c.moveToFirst())null else AgentWebConversation(id=c.getString(0),title=c.getString(1),titleLocked=c.getInt(2)!=0,pinned=c.getInt(3)!=0,updatedAt=c.getLong(4),draft=c.getString(5),activeUser=c.getString(6),activeAnswer=c.getString(7),digest=SessionDigest(c.getInt(8),c.getString(9)),queued=JSONArray(c.getString(10)).let{q->(0 until q.length()).map{q.getString(it)}})
     }?:return null
     val turns=db.rawQuery("SELECT user_text,assistant_text,web_query FROM turns WHERE session_id=? ORDER BY position",arrayOf(id)).use{c->
       buildList{while(c.moveToNext())add(ChatTurn(c.getString(0),c.getString(1),c.getString(2)))}
@@ -147,7 +148,7 @@ internal class AgentWebHistoryStore(context: Context) {
       put("id",item.id);put("title",if(previous?.titleLocked==true)previous.title else item.title)
       put("locked",if(previous?.titleLocked?:item.titleLocked)1 else 0);put("pinned",if(previous?.pinned?:item.pinned)1 else 0)
       put("updated",item.updatedAt);put("draft",item.draft);put("active_user",item.activeUser);put("active_answer",item.activeAnswer)
-      put("digest_through",digest.through);put("digest_text",digest.text)
+      put("digest_through",digest.through);put("digest_text",digest.text);put("queued_text",JSONArray(item.queued).toString())
     }
     if(previous==null)db.insertOrThrow("sessions",null,values) else db.update("sessions",values,"id=?",arrayOf(item.id))
     if(prefix<old.size){

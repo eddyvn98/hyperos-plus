@@ -15,9 +15,10 @@ internal class ConversationRun(val owner:String,initial:AgentWebConversation){
   var tokens:Int?=null
   var mascot=MascotState.RECEIVE
   var stopped=false
+  var finishing=false
   fun snapshot(base:AgentWebConversation):AgentWebConversation{
     val title=if(base.titleLocked)base.title else (history.firstOrNull()?.user?:user).replace(Regex("\\s+")," ").trim().take(64).ifBlank{"New chat"}
-    return base.copy(title=title,updatedAt=System.currentTimeMillis(),draft=draft,turns=history,activeUser=user,activeAnswer=answer,digest=digest)
+    return base.copy(title=title,updatedAt=System.currentTimeMillis(),draft=draft,turns=history,activeUser=user,activeAnswer=answer,digest=digest,queued=pending.map{it.user})
   }
 }
 internal object ConversationQueue {
