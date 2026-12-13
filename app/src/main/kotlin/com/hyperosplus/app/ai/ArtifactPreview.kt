@@ -15,19 +15,30 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.*
 import java.io.File
 
 /** Local verified artifact only. Playback is opt-in; never autoplays remote URLs. */
 @Composable internal fun LocalVideoPreview(file:File){
   var play by remember(file){mutableStateOf(false)}
-  if(!play)OutlinedButton(onClick={play=true},modifier=Modifier.fillMaxWidth()){Text("Phát video")}
+  var playbackError by remember(file){mutableStateOf(false)}
+  val owner=LocalLifecycleOwner.current
+  DisposableEffect(owner,file){
+    val observer=LifecycleEventObserver{_,event->if(event==Lifecycle.Event.ON_PAUSE||event==Lifecycle.Event.ON_STOP)play=false}
+    owner.lifecycle.addObserver(observer)
+    onDispose{owner.lifecycle.removeObserver(observer)}
+  }
+  if(playbackError)Text("Không phát được video này.",color=MaterialTheme.colorScheme.error)
+  if(!play)OutlinedButton(onClick={playbackError=false;play=true},modifier=Modifier.fillMaxWidth()){Text("Phát video")}
   else AndroidView(factory={ctx->VideoView(ctx).apply{
     setVideoPath(file.absolutePath)
     setMediaController(MediaController(ctx).also{it.setAnchorView(this)})
     setOnPreparedListener{start()}
     setOnCompletionListener{play=false}
-    setOnErrorListener{_,_,_->play=false;true}
+    setOnErrorListener{_,_,_->playbackError=true;play=false;true}
   }},modifier=Modifier.fillMaxWidth().height(220.dp),onRelease={it.stopPlayback()})
 }
 @Composable internal fun ArtifactPreview(artifact:LocalArtifact){

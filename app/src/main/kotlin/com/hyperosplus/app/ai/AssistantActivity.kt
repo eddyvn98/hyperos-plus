@@ -416,7 +416,8 @@ class AssistantActivity : ComponentActivity() {
     answer = conversation.activeAnswer
     prompt = if(conversationRuns.containsKey(conversation.id))conversation.draft else ConversationQueue.restoredDraft(conversation.draft,conversation.queued)
     tokens = null
-    status = ""
+    status = if(conversation.id !in conversationRuns && conversation.activeUser.isNotBlank() && !ConversationQueue.completed(conversation.activeUser,conversation.activeAnswer,conversation.turns)) "Yêu cầu trước chưa có phản hồi hoàn chỉnh. Có thể gửi lại khi cần." else ""
+    if(conversation.queued.isNotEmpty()&&conversation.id !in conversationRuns)status="Đã khôi phục yêu cầu chờ vào ô nhập. Chưa tự gửi lại."
     proposal = null
     pendingPlan = emptyList()
     conversationRuns[conversation.id]?.let{run->prompt=run.draft;publishRun(run)}
@@ -618,6 +619,7 @@ class AssistantActivity : ComponentActivity() {
           val completed=history;val oldDigest=sessionDigest
           sessionDigest=withContext(Dispatchers.Default){SessionContext.afterCompleted(completed,oldDigest)}
         }
+        if(terminal!=null)saveAgentWebNow()
       }
       catch (error: CancellationException) { throw error }
       catch (error: AiFailure) { if (work === coroutineContext[Job]) { status = error.message ?: "Yêu cầu thất bại.";if(notifyResult)terminal=TaskNotifications.Kind.FAILED } }
@@ -694,6 +696,7 @@ class AssistantActivity : ComponentActivity() {
   private fun send(instruction: String = prompt) {
     if (busy || recording || captureRunning || capturePending || AgentSession.running.value || historyChanging || !agentWebHistoryReady) return
     val user = instruction.trim()
+    if(user.length>AiPolicy.MAX_TEXT){status="Yêu cầu vượt dung lượng nhập hiện tại. Tách thành các lượt; nội dung vẫn trong ô nhập.";return}
     if(attachmentLabel.isNotBlank()&&image==null&&source.isBlank()&&documents.isEmpty()){status="Tệp chưa đọc được. Bỏ đính kèm hoặc chọn lại.";return}
     val hasAttachment=image!=null||source.isNotBlank()||documents.isNotEmpty()
     val deviceOrMedia=ChatIntent.capture(user)||ChatIntent.localSearch(user)||ChatIntent.videoQuery(user)!=null||ChatIntent.nativeAction(user)||MediaPolicy.fromPrompt(user)!=null||CreativeArtifacts.route(user,image!=null)!=null||AppReadPolicy.targets(user).isNotEmpty()
@@ -714,6 +717,8 @@ class AssistantActivity : ComponentActivity() {
     if(!hasAttachment && skillEnabled(Mode.COMPUTER)) ChatIntent.videoQuery(user)?.let { computerQuery=it;requestComputerTask();return }
     val cfg = config() ?: return
     CreativeArtifacts.route(user,image!=null)?.let{request->
+      if(!request.kind.document&&(source.isNotBlank()||documents.isNotEmpty())){status="Công cụ tạo ảnh/video chưa nhận tài liệu văn bản đính kèm. Hãy dùng chat để đọc tài liệu trước.";return}
+      if(request.kind.document&&documents.isNotEmpty()&&includedDocs.isEmpty()){status="Chọn tài liệu sẽ dùng trước khi tạo tệp.";return}
       if(request.prompt.isBlank()){status="Mô tả ảnh hoặc video muốn tạo.";return}
       creativePending=request;return
     }
@@ -907,7 +912,7 @@ class AssistantActivity : ComponentActivity() {
     historyMutex.withLock{
       if(conversationRuns[run.owner]!==run)return@withLock
       if(activeConversationId==run.owner)run.draft=prompt
-      val base=withContext(Dispatchers.IO){agentWebStore.get(run.owner)}?:AgentWebConversation(id=run.owner)
+      val base=agentWebConversations.firstOrNull{it.id==run.owner}?:AgentWebConversation(id=run.owner)
       val snap=run.snapshot(base)
       agentWebConversations=withContext(Dispatchers.IO){agentWebStore.upsert(snap)}
       if(activeConversationId==run.owner)lastSavedSession=snap
@@ -1180,7 +1185,9 @@ class AssistantActivity : ComponentActivity() {
     LaunchedEffect(scroll.isScrollInProgress){if(scroll.isScrollInProgress)stickToBottom=scroll.maxValue-scroll.value<160 else if(scroll.maxValue-scroll.value<160)stickToBottom=true}
     LaunchedEffect(activeConversationId,lastUser){stickToBottom=true; if(page==Page.MAIN)scroll.scrollTo(scroll.maxValue)}
     LaunchedEffect(answer.length,page){if(page==Page.MAIN&&stickToBottom&&!scroll.isScrollInProgress)scroll.scrollTo(scroll.maxValue)}
-    LaunchedEffect(activeConversationId, history, lastUser, answer, prompt, agentWebHistoryReady, historyChanging) {
+    // Parallel results are committed by their owner; do not debounce-save each streamed delta.
+    val savedAnswerKey=if(chatRunning)"" else answer
+    LaunchedEffect(activeConversationId, history, lastUser, savedAnswerKey, prompt, agentWebHistoryReady, historyChanging) {
       if (agentWebHistoryReady && !historyChanging) {
         delay(650)
         persistAgentWeb()
@@ -1276,7 +1283,7 @@ class AssistantActivity : ComponentActivity() {
               if(history.size>visibleTurns)TextButton(onClick={visibleTurns+=40}){Text("Xem thêm tin nhắn trước")}
               AgentWebMessageList(history.takeLast(visibleTurns), lastUser, answer, busy||chatRunning,
                 onCopy = ::copy, onRegenerate = ::regenerateAgentWeb,mascotState=visibleMascot,
-                onFollowUp={q->prompt=q},onExport={text->exportResponse(text)},
+                onFollowUp={q->prompt=if(prompt.isBlank())q else prompt.trimEnd()+"\n"+q},onExport={text->exportResponse(text)},
                 canRegenerate=attachmentLabel.isBlank()&&!lastUser.startsWith("[Đính kèm]")&&!ChatIntent.nativeAction(lastUser)&&MediaPolicy.linkIn(lastUser)==null&&CreativeArtifacts.route(lastUser,false)==null&&AppReadPolicy.targets(lastUser).isEmpty())
               if(pendingPlan.isNotEmpty()) AgentSettingsGroup {
                 Text("Kế hoạch · "+pendingPlan.size+" bước",modifier=Modifier.padding(14.dp),style=MaterialTheme.typography.titleMedium)
@@ -1461,16 +1468,20 @@ class AssistantActivity : ComponentActivity() {
       if(searchQuery.isNotBlank()){apps.filter{it.label.contains(searchQuery,true)}.take(12).forEach{app->TextButton(onClick={showLocalSearch=false;selectedApp=app;appMatches=listOf(app);proposal=PhoneAction.OpenApp(app.label)}){Text(app.label)}};documents.forEach{doc->val hits=doc.body.lineSequence().filter{it.contains(searchQuery,true)}.take(3).toList();if(hits.isNotEmpty()){Text(doc.title);Text(hits.joinToString("\n"){it.take(300)})}}}
     }},confirmButton={TextButton(onClick={showLocalSearch=false;if(documents.isNotEmpty()){attachmentLabel="Tài liệu đã chọn";attachmentPreview=true}}){Text("Xong")}})
     creativePending?.let{request->AlertDialog(onDismissRequest={creativePending=null},title={Text("Tạo "+request.kind.label.lowercase()+"?")},
-      text={Text(when{request.kind.document->"Agent soạn nội dung dựa trên hội thoại rồi tạo tệp "+request.kind.extension+" trên máy.";request.kind==CreativeKind.VIDEO->"Wan tạo video 5 giây, 720p, 16:9. Tác vụ có thể tính phí và không hủy được phía máy chủ sau khi gửi.";else->"Qwen Image tạo 1 ảnh"+(if(request.edit)", dùng ảnh đính kèm." else ".")+" Có thể tính phí API."})},
+      text={Text(when{request.kind.document->"Agent soạn nội dung dựa trên hội thoại"+(if(image!=null||source.isNotBlank()||documents.isNotEmpty())" và tệp đính kèm gửi tới DashScope" else "")+", rồi tạo tệp "+request.kind.extension+" trên máy.";request.kind==CreativeKind.VIDEO->"Wan tạo video 5 giây, 720p, 16:9. Tác vụ có thể tính phí và không hủy được phía máy chủ sau khi gửi.";else->"Qwen Image tạo 1 ảnh"+(if(request.edit)", dùng ảnh đính kèm." else ".")+" Có thể tính phí API."})},
       confirmButton={TextButton(onClick={
-        val cfg=config();val input=image;val requestText=prompt.ifBlank{request.prompt};val prior=history;val owner=activeConversationId;creativePending=null
+        val cfg=config();val input=image;val requestText=prompt.ifBlank{request.prompt};val prior=history;val digest=sessionDigest;val owner=activeConversationId
+        val attachedText=if(documents.isEmpty())source else documents.mapIndexedNotNull{index,doc->if(index in includedDocs)"Tài liệu: "+doc.title+"\n"+doc.body else null}.joinToString("\n\n")
+        if(request.kind.document&&request.prompt.length+attachedText.length+100>AiPolicy.MAX_TEXT){status="Tệp quá lớn cho lượt tạo tài liệu. Nội dung đính kèm vẫn được giữ.";creativePending=null;return@TextButton}
+        creativePending=null
         if(cfg!=null&&!busy&&!parallelBusy()){
-          lastUser=requestText;answer="";prompt="";tokens=null;clearAttachment()
+          lastUser=requestText;answer="";prompt="";tokens=null
           startWork(notifyResult=true,initialMascot=MascotState.WORK){
             val recall=if(request.kind.document)withContext(Dispatchers.IO){try{agentWebStore.recall(owner,request.prompt,prior)}catch(e:CancellationException){throw e}catch(_:Exception){""}}else ""
-            val artifact=CreativeArtifacts.generate(this@AssistantActivity,cfg,request,input,prior,recall){status=it}
+            val artifact=CreativeArtifacts.generate(this@AssistantActivity,cfg,request,input,prior,recall,attachedText,digest){status=it}
             answer="Đã tạo "+artifact.kind.label.lowercase()+".\n\n"+CreativeArtifacts.marker(artifact)
             history=history+ChatTurn(lastUser,answer)
+            clearAttachment()
           }
         }
       }){Text("Tạo")}},dismissButton={TextButton(onClick={creativePending=null}){Text("Hủy")}})}

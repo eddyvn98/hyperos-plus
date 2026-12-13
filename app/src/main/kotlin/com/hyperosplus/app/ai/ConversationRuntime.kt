@@ -22,6 +22,7 @@ internal class ConversationRun(val owner:String,initial:AgentWebConversation){
   }
 }
 internal object ConversationQueue {
+  fun completed(user:String,answer:String,history:List<ChatTurn>):Boolean=answer.isNotBlank()&&history.lastOrNull()?.let{it.user==user&&it.assistant==answer}==true
   fun restoredDraft(draft:String,pending:List<String>):String =
     (pending+listOf(draft)).filter{it.isNotBlank()}.joinToString("\n\n")
 }

@@ -174,10 +174,13 @@ internal object DashScopeClient {
         })
         val response = connection.inputStream.use { readBounded(it, AiPolicy.MAX_REPLY_BYTES) }
         val json = JSONObject(response.toString(Charsets.UTF_8))
-        val text = json.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content")
+        val choice=json.getJSONArray("choices").getJSONObject(0)
+        val reason=choice.opt("finish_reason") as? String
+        if(!reason.isNullOrBlank()&&reason!="stop")throw AiFailure("Phản hồi chưa hoàn tất ("+reason+").")
+        val text = choice.getJSONObject("message").optString("content")
         if (text.isBlank()) throw AiFailure("Model không trả nội dung. Thử model khác.")
         val usage = json.optJSONObject("usage")?.optInt("total_tokens", -1)?.takeIf { it >= 0 }
-        AiReply(text.take(32_000), usage)
+        AiReply(text, usage)
       } finally {
         connection.disconnect()
       }

@@ -14,6 +14,7 @@ internal sealed interface StreamUpdate {
 internal class SseReader(private val input: InputStream) {
   private var total = 0
   private var events = 0
+  private var finishReason:String?=null
   private val pending = ArrayDeque<StreamUpdate>()
   private fun line(): String? {
     val buffer = ByteArrayOutputStream()
@@ -33,10 +34,16 @@ internal class SseReader(private val input: InputStream) {
       if (!raw.startsWith("data:")) continue
       require(++events <= 20_000)
       val data = raw.substringAfter(':').trim()
-      if (data == "[DONE]") return StreamUpdate.Done
+      if (data == "[DONE]") {
+        if(finishReason!=null&&finishReason!="stop")throw AiFailure("Phản hồi chưa hoàn tất ("+finishReason+"). Nội dung đang hiển thị có thể thiếu.")
+        return StreamUpdate.Done
+      }
       val obj = JSONObject(data)
       if (obj.has("error")) throw AiFailure("API streaming trả lỗi.")
-      val delta = obj.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta")
+      val choice=obj.optJSONArray("choices")?.optJSONObject(0)
+      val reason=choice?.opt("finish_reason") as? String
+      if(!reason.isNullOrBlank())finishReason=reason
+      val delta = choice?.optJSONObject("delta")
         ?.opt("content") as? String
       val tokens = obj.optJSONObject("usage")?.optInt("total_tokens", -1)?.takeIf { it >= 0 }
       if (!delta.isNullOrEmpty()) pending.add(StreamUpdate.Delta(delta))
