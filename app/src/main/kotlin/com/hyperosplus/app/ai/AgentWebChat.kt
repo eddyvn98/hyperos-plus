@@ -67,6 +67,8 @@ internal fun AgentWebMessageList(
   history: List<ChatTurn>, lastUser: String, answer: String, busy: Boolean,
   onCopy: (String) -> Unit, onRegenerate: () -> Unit, canRegenerate:Boolean=true,
   mascotState:MascotState=MascotState.IDLE,
+  onFollowUp:((String)->Unit)?=null,
+  onExport:((String)->Unit)?=null,
 ) {
   val latestCompleted = answer.isNotBlank() && history.lastOrNull()?.assistant == answer &&
     history.lastOrNull()?.user == lastUser
@@ -83,7 +85,8 @@ internal fun AgentWebMessageList(
     }
   }
   if (answer.isNotBlank()) {
-    AgentWebAssistantMessage(answer, onCopy, regenerate = if (busy || !canRegenerate) null else onRegenerate)
+    AgentWebAssistantMessage(answer, onCopy, regenerate = if (busy || !canRegenerate) null else onRegenerate,
+      onFollowUp=if(busy)null else onFollowUp,onExport=if(busy)null else onExport,streaming=busy)
   }
 }
 
@@ -106,13 +109,15 @@ private fun AgentWebUserBubble(text: String) {
 @Composable
 private fun AgentWebAssistantMessage(
   text: String, onCopy: (String) -> Unit, regenerate: (() -> Unit)?,
+  onFollowUp:((String)->Unit)?=null,onExport:((String)->Unit)?=null,streaming:Boolean=false,
 ) {
   Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
     AgentMascot(MascotState.IDLE,36.dp,animated=false)
     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-      AgentWebMarkdown(text)
+      AgentWebMarkdown(text,onFollowUp=onFollowUp,streaming=streaming)
       Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
-        IconButton(onClick = { onCopy(text) }) { Icon(Icons.Default.ContentCopy, "Copy response", Modifier.size(18.dp)) }
+        IconButton(onClick = { onCopy(RichResponse.plain(text)) }) { Icon(Icons.Default.ContentCopy, "Copy response", Modifier.size(18.dp)) }
+        onExport?.let{save->IconButton(onClick={save(RichResponse.plain(text))}){Icon(Icons.Default.Share,"Xuất phản hồi",Modifier.size(18.dp))}}
         regenerate?.let {
           IconButton(onClick = it) { Icon(Icons.Default.Refresh, "Regenerate response", Modifier.size(19.dp)) }
         }
@@ -332,11 +337,14 @@ private sealed interface MarkdownBlock {
   data class Bullet(val text: String, val number: String? = null) : MarkdownBlock
   data class Quote(val text: String) : MarkdownBlock
   data class Code(val text: String) : MarkdownBlock
+  data class Table(val headers:List<String>,val rows:List<List<String>>):MarkdownBlock
+  data class Rich(val data:RichBlock):MarkdownBlock
+  data object Rule:MarkdownBlock
 }
 
 @Composable
-internal fun AgentWebMarkdown(text: String) {
-  val blocks = remember(text) { parseAgentWebMarkdown(text) }
+internal fun AgentWebMarkdown(text: String,onFollowUp:((String)->Unit)?=null,streaming:Boolean=false) {
+  val blocks = remember(text,streaming) { parseAgentWebMarkdown(text,streaming) }
   SelectionContainer {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
       blocks.forEach { block ->
@@ -361,6 +369,9 @@ internal fun AgentWebMarkdown(text: String) {
             Box(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) { MarkdownInline(block.text, fontStyle = FontStyle.Italic) }
           }
           is MarkdownBlock.Paragraph -> MarkdownInline(block.text)
+          is MarkdownBlock.Table -> RichTable(block.headers,block.rows){MarkdownInline(it,style=MaterialTheme.typography.bodySmall)}
+          is MarkdownBlock.Rich -> RichResponseView(block.data,onFollowUp)
+          MarkdownBlock.Rule -> HorizontalDivider()
         }
       }
     }
@@ -388,7 +399,7 @@ private fun MarkdownInline(
           token.startsWith("[") -> {
             val parts = AGENTWEB_LINK.matchEntire(token)
             val url = parts?.groups?.get(2)?.value
-            if (url != null) withLink(LinkAnnotation.Url(url)) {
+            if (url != null && RichResponse.linksafe(url)) withLink(LinkAnnotation.Url(url)) {
               withStyle(SpanStyle(color = linkColor, textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline)) {
                 append(parts.groups[1]?.value.orEmpty())
               }
@@ -402,7 +413,7 @@ private fun MarkdownInline(
       appendInline(text.substring(cursor), fontWeight, fontStyle)
     }
   }
-  Text(content, style = style, fontSize = 16.sp, lineHeight = 26.sp)
+  Text(content, style = style)
 }
 
 private fun AnnotatedString.Builder.appendInline(text: String, weight: FontWeight?, style: FontStyle?) {
@@ -412,26 +423,41 @@ private fun AnnotatedString.Builder.appendInline(text: String, weight: FontWeigh
 private val AGENTWEB_INLINE = Regex("(\\*\\*[^*]+\\*\\*|\\*[^*\\n]+\\*|`[^`\\n]+`|\\[[^]\\n]+]\\(https://[^)\\s]+\\))")
 private val AGENTWEB_LINK = Regex("\\[([^]]+)]\\((https://[^)\\s]+)\\)")
 
-private fun parseAgentWebMarkdown(text: String): List<MarkdownBlock> {
+private fun parseAgentWebMarkdown(text: String,streaming:Boolean=false): List<MarkdownBlock> {
   val result = mutableListOf<MarkdownBlock>()
   val lines = text.replace("\r\n", "\n").split("\n")
   var index = 0
   while (index < lines.size) {
     val line = lines[index]
     if (line.trimStart().startsWith("```")) {
+      val language=line.trim().removePrefix("```").trim()
       val code = StringBuilder()
       index++
       while (index < lines.size && !lines[index].trimStart().startsWith("```")) {
         if (code.isNotEmpty()) code.append('\n')
         code.append(lines[index]); index++
       }
-      if (index < lines.size) index++
-      result.add(MarkdownBlock.Code(code.toString()))
+      val closed=index<lines.size
+      if(closed)index++
+      if(language=="ong-ui"){
+        if(closed){val block=RichResponse.parse(code.toString());if(block!=null)result.add(MarkdownBlock.Rich(block))else result.add(MarkdownBlock.Code(code.toString()))}
+        else if(!streaming)result.add(MarkdownBlock.Code(code.toString()))
+      }else result.add(MarkdownBlock.Code(code.toString()))
       continue
     }
     val content = line.trim()
+    fun cells(value:String)=value.trim().trim('|').split('|').map{it.trim()}
+    if(content.contains("|")&&index+1<lines.size){
+      val headers=cells(content);val delimiter=cells(lines[index+1])
+      if(headers.size in 2..12&&delimiter.size==headers.size&&delimiter.all{Regex("^:?-{3,}:?$").matches(it)}){
+        index+=2;val rows=mutableListOf<List<String>>()
+        while(index<lines.size&&lines[index].contains("|")&&cells(lines[index]).size==headers.size&&rows.size<200){rows.add(cells(lines[index]));index++}
+        result.add(MarkdownBlock.Table(headers,rows));continue
+      }
+    }
     when {
       content.isEmpty() -> Unit
+      content in setOf("---","***","___")->result.add(MarkdownBlock.Rule)
       content.startsWith("### ") -> result.add(MarkdownBlock.Heading(3, content.drop(4)))
       content.startsWith("## ") -> result.add(MarkdownBlock.Heading(2, content.drop(3)))
       content.startsWith("# ") -> result.add(MarkdownBlock.Heading(1, content.drop(2)))
