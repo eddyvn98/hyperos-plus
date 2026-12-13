@@ -85,7 +85,7 @@ internal class AgentWebHistoryStore(context: Context) {
   private val ctx=context.applicationContext
   private val helper=Database(ctx)
   private companion object { val mutex=Mutex() }
-  private class Database(ctx:Context):SQLiteOpenHelper(ctx,"agent_sessions.db",null,3){
+  private class Database(ctx:Context):SQLiteOpenHelper(ctx,"agent_sessions.db",null,4){
     override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
     override fun onCreate(db:SQLiteDatabase){
       db.execSQL("CREATE TABLE sessions(id TEXT PRIMARY KEY,title TEXT NOT NULL,locked INTEGER NOT NULL,pinned INTEGER NOT NULL,updated INTEGER NOT NULL,draft TEXT NOT NULL,active_user TEXT NOT NULL,active_answer TEXT NOT NULL,digest_through INTEGER NOT NULL,digest_text TEXT NOT NULL,queued_text TEXT NOT NULL DEFAULT '[]')")
@@ -93,12 +93,15 @@ internal class AgentWebHistoryStore(context: Context) {
       db.execSQL("CREATE TABLE meta(name TEXT PRIMARY KEY,value TEXT NOT NULL)")
       db.execSQL("CREATE INDEX sessions_updated ON sessions(pinned,updated)")
       createRecall(db)
+      createResearch(db)
     }
+    private fun createResearch(db:SQLiteDatabase){db.execSQL("CREATE TABLE research_jobs(id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,question TEXT NOT NULL,model TEXT NOT NULL,stage TEXT NOT NULL,done INTEGER NOT NULL,total INTEGER NOT NULL,updated INTEGER NOT NULL,payload TEXT NOT NULL)")}
     private fun createRecall(db:SQLiteDatabase){db.execSQL("CREATE VIRTUAL TABLE recall_index USING fts4(session_id,position,terms,tokenize=unicode61)")}
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-      require(oldVersion in 1..2&&newVersion==3)
+      require(oldVersion in 1..3&&newVersion==4)
       if(oldVersion==1){createRecall(db);db.rawQuery("SELECT session_id,position,user_text,assistant_text FROM turns",null).use{c->while(c.moveToNext())index(db,c.getString(0),c.getInt(1),ChatTurn(c.getString(2),c.getString(3)))}}
-      db.execSQL("ALTER TABLE sessions ADD COLUMN queued_text TEXT NOT NULL DEFAULT '[]'")
+      if(oldVersion<3)db.execSQL("ALTER TABLE sessions ADD COLUMN queued_text TEXT NOT NULL DEFAULT '[]'")
+      createResearch(db)
     }
     companion object{
       fun index(db:SQLiteDatabase,id:String,position:Int,turn:ChatTurn){
@@ -164,6 +167,23 @@ internal class AgentWebHistoryStore(context: Context) {
     }
   }
   suspend fun list():List<AgentWebConversation> = mutex.withLock{summaries(db())}
+  suspend fun saveResearch(job:ResearchJob)=mutex.withLock{
+    val db=db()
+    db.insertWithOnConflict("research_jobs",null,ContentValues().apply{
+      put("id",job.id);put("owner",job.owner);put("question",job.question);put("model",job.model);put("stage",job.stage)
+      put("done",job.findings.size);put("total",job.queries.size);put("updated",job.updated);put("payload",DeepResearch.encode(job))
+    },SQLiteDatabase.CONFLICT_REPLACE).also{check(it!=-1L)}
+    Unit
+  }
+  suspend fun research(id:String):ResearchJob?=mutex.withLock{
+    db().rawQuery("SELECT payload FROM research_jobs WHERE id=?",arrayOf(id)).use{c->if(c.moveToFirst())DeepResearch.decode(c.getString(0)) else null}
+  }
+  suspend fun researchJobs():List<ResearchSummary> = mutex.withLock{
+    db().rawQuery("SELECT id,owner,question,model,stage,done,total FROM research_jobs ORDER BY updated DESC",null).use{c->
+      buildList{while(c.moveToNext())add(ResearchSummary(c.getString(0),c.getString(1),c.getString(2),c.getString(3),c.getString(4),c.getInt(5),c.getInt(6)))}
+    }
+  }
+  suspend fun forgetResearch(id:String)=mutex.withLock{db().delete("research_jobs","id=?",arrayOf(id));Unit}
   suspend fun get(id:String):AgentWebConversation? = mutex.withLock{get(db(),id)}
   suspend fun load():List<AgentWebConversation> = mutex.withLock{val db=db();summaries(db).mapNotNull{get(db,it.id)}}
   suspend fun search(query:String):Set<String> = mutex.withLock{

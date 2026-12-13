@@ -170,6 +170,7 @@ internal object AgentBackground {
         try{
           currentCoroutineContext().ensureActive()
           var completedVideo:LocalArtifact?=null
+          var completedResearch:ResearchJob?=null
           val cfg=request.config
           val memoryRevision=MemoryEngine.revision(ctx)
           var usedWeb=false
@@ -179,7 +180,24 @@ internal object AgentBackground {
             if(force||now-lastUi>=50){lastUi=now;publish(run)}
             if(now-lastCheckpoint>=15_000&&run.answer.isNotBlank()){lastCheckpoint=now;persist(run)}
           }
-          if(request.creative!=null||request.recovery!=null){
+          if(request.researchRecovery!=null||(request.plain&&DeepResearch.requested(request.user))){
+            if(!request.web||cfg.textModel !in WebResearchPolicy.supported||!WebResearchPolicy.allowed(request.user))
+              throw AiFailure("Nghiên cứu sâu cần bật web, model hỗ trợ và yêu cầu công khai.")
+            val initial=withContext(Dispatchers.IO){
+              if(request.researchRecovery!=null){
+                db.research(request.researchRecovery)?.takeIf{it.owner==run.owner&&it.question==request.user}
+                  ?:throw AiFailure("Không tìm thấy nghiên cứu cần khôi phục.")
+              }else{
+                if(db.researchJobs().any{it.owner==run.owner&&it.question==request.user})
+                  throw AiFailure("Nghiên cứu này đang có tiến độ đã lưu. Mở Tác vụ để tiếp tục.")
+                ResearchJob(request.id,run.owner,request.user,checkNotNull(AiPolicy.endpoint(cfg.endpoint)),cfg.textModel)
+              }
+            }
+            if(initial.endpoint!=AiPolicy.endpoint(cfg.endpoint)||initial.model!=cfg.textModel)throw AiFailure("Hãy chọn lại endpoint và model "+initial.model+" đã dùng để nghiên cứu.")
+            val saved=DeepResearch.run(db,cfg,initial,{state,message->run.mascot=state;run.status=message;publish(run)},
+              {text->run.answer=text;run.mascot=MascotState.WRITE;streamProgress()})
+            completedResearch=saved;run.answer=saved.report;usedWeb=true
+          }else if(request.creative!=null||request.recovery!=null){
             run.mascot=MascotState.WORK;publish(run)
             val artifact=if(request.recovery!=null){
               CreativeArtifacts.recoverVideo(ctx,cfg,request.recovery){run.status=it;publish(run)}
@@ -226,10 +244,15 @@ internal object AgentBackground {
             }
           }
           check(run.answer.isNotBlank())
-          if(completedVideo==null||run.history.none{it.assistant.contains(CreativeArtifacts.marker(completedVideo!!))}){
+          val duplicate=when{
+            completedResearch!=null->run.history.lastOrNull{it.user==request.user&&it.assistant==completedResearch!!.report}
+            completedVideo!=null->run.history.lastOrNull{it.assistant.contains(CreativeArtifacts.marker(completedVideo!!))}
+            else->null
+          }
+          if(duplicate==null){
             run.history=run.history+ChatTurn(request.user,run.answer,if(usedWeb)request.user else "")
           }else{
-            val saved=run.history.last();run.user=saved.user;run.answer=saved.assistant
+            run.user=duplicate.user;run.answer=duplicate.assistant
           }
           val completed=run.history;val digest=run.digest
           // Compaction only after a successful response, never while streaming.
@@ -237,6 +260,7 @@ internal object AgentBackground {
           run.current=null;run.mascot=MascotState.DONE
           persist(run)
           completedVideo?.let{artifact->withContext(Dispatchers.IO){runCatching{VideoRecovery.forget(ctx,artifact.id)}}}
+          completedResearch?.let{job->withContext(Dispatchers.IO){runCatching{db.forgetResearch(job.id)}}}
           terminal=TaskNotifications.Kind.CHAT
           if(request.plain&&memoryRevision>=0&&memoryJob?.isActive!=true){
             val learned=if(usedWeb)"" else run.answer

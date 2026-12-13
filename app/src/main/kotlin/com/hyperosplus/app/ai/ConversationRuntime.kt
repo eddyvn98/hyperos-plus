@@ -3,8 +3,8 @@ package com.hyperosplus.app.ai
 import kotlinx.coroutines.Job
 
 internal data class QueuedChat(val id:String,val user:String,val config:AiConfig,val web:Boolean,
-  val input:String=user,val image:ByteArray?=null,val creative:CreativeRequest?=null,val documentText:String="",val recovery:VideoJob?=null){
-  val plain get()=image==null&&input==user&&creative==null&&recovery==null
+  val input:String=user,val image:ByteArray?=null,val creative:CreativeRequest?=null,val documentText:String="",val recovery:VideoJob?=null,val researchRecovery:String?=null){
+  val plain get()=image==null&&input==user&&creative==null&&recovery==null&&researchRecovery==null
 }
 internal class ConversationRun(val owner:String,initial:AgentWebConversation){
   val pending=ArrayDeque<QueuedChat>()
