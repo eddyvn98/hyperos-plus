@@ -35,3 +35,5 @@ Alpha04 calendar addition: local writable Android calendars only, user chooses a
 
 ## Alpha05 context assistant
 Separate opt-in Accessibility Service displays a small contextual button in individually selected Gmail, Outlook, Teams and Zalo. Explicit action reads bounded visible non-editable text locally, previews it, then sends only after the user taps Send. Translation/summary appears in place. No autonomous clicking. Optional READ_MEDIA_IMAGES observes fresh screenshot metadata only while a permitted app is active; notification launches user image picker, never auto-reads or uploads an image. OEM behavior unverified; Google Play distribution not claimed.
+
+Alpha05 account connectors: foreground Google Identity OAuth and Microsoft browser OAuth/PKCE (AppAuth), direct Gmail/Outlook read/reply, Teams work chat read/send and primary/default cloud calendar insert, user confirmation and account display. Requires external provider registration/consent; no client secrets, access tokens RAM-only, no background OAuth polling, no channel messages or Zalo personal account API. See docs/CLOUD_OAUTH_SETUP.md. Not built or tested.

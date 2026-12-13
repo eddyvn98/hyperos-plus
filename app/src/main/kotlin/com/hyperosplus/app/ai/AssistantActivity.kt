@@ -961,6 +961,7 @@ class AssistantActivity : ComponentActivity() {
 
                 HorizontalDivider()
                 Text("Tích hợp Android", style = MaterialTheme.typography.titleLarge)
+                OutlinedButton(enabled = enabled, onClick = { openIntent(Intent(this@AssistantActivity, com.hyperosplus.app.cloud.CloudActivity::class.java)) }, modifier = Modifier.fillMaxWidth()) { Text("Kết nối tài khoản Google / Microsoft") }
                 OutlinedButton(enabled = enabled, onClick = {
                   openIntent(Intent(this@AssistantActivity, com.hyperosplus.app.context.ContextSettingsActivity::class.java))
                 }, modifier = Modifier.fillMaxWidth()) { Text("Trợ lý nổi · chụp màn hình · quyền theo app") }
@@ -985,6 +986,7 @@ class AssistantActivity : ComponentActivity() {
               }
               Page.TOOLS -> {
                 Text("Chọn cách làm việc", style = MaterialTheme.typography.headlineSmall)
+                FilledTonalButton(enabled = enabled, onClick = { openIntent(Intent(this@AssistantActivity, com.hyperosplus.app.cloud.CloudActivity::class.java)) }, modifier = Modifier.fillMaxWidth()) { Text("Gmail · Outlook · Teams · Lịch cloud") }
                 FilledTonalButton(enabled = enabled, onClick = {
                   openIntent(Intent(this@AssistantActivity, com.hyperosplus.app.context.ContextSettingsActivity::class.java))
                 }, modifier = Modifier.fillMaxWidth()) { Text("Trợ lý nổi và ảnh chụp màn hình") }

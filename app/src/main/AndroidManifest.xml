@@ -43,6 +43,7 @@
                 <data android:mimeType="text/plain"/>
             </intent-filter>
         </activity>
+        <activity android:name=".cloud.CloudActivity" android:exported="false"/>
         <activity android:name=".context.ContextSettingsActivity" android:exported="false"/>
         <service android:name=".context.ContextService" android:exported="true"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"

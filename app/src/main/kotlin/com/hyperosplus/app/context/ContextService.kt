@@ -117,7 +117,7 @@ class ContextService : AccessibilityService() {
   private fun unlocked() = getSystemService(PowerManager::class.java).isInteractive &&
     !getSystemService(KeyguardManager::class.java).isKeyguardLocked
   private fun rootTarget(): AccessibilityNodeInfo? {
-    if (!::prefs.isInitialized || !unlocked() || AgentSession.running.value) return null
+    if (!::prefs.isInitialized || prefs.apps().isEmpty() || !unlocked() || AgentSession.running.value) return null
     val root = rootInActiveWindow ?: return null
     if (!ContextPolicy.allowed(root.packageName?.toString(), prefs.apps())) return null
     // Hide over IME, permission prompts, dialogs from other packages, or when root is not active.
@@ -129,7 +129,7 @@ class ContextService : AccessibilityService() {
     if (!::prefs.isInitialized) return
     val root = runCatching { rootTarget() }.getOrNull()
     val pkg = root?.packageName?.toString()
-    if (pkg == null) {
+    if (root == null || pkg == null) {
       hide(); activePkg = null; activeWindow = -1; dismissedPkg = null
       return
     }
@@ -148,7 +148,7 @@ class ContextService : AccessibilityService() {
   private fun close() { dismissedPkg = activePkg; hide() }
   private fun current(pkg: String, window: Int): Boolean = runCatching {
     val root = rootTarget()
-    root?.packageName?.toString() == pkg && root.windowId == window
+    root != null && root.packageName?.toString() == pkg && root.windowId == window
   }.getOrDefault(false)
   private fun base(): LinearLayout = LinearLayout(this).apply {
     orientation = LinearLayout.VERTICAL

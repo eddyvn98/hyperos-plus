@@ -13,6 +13,7 @@ android {
     targetSdk = 33
     versionCode = 5
     versionName = "0.2.0-ai-alpha05"
+    manifestPlaceholders["appAuthRedirectScheme"] = "com.hyperosplus.ai.ms"
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
@@ -51,6 +52,8 @@ dependencies {
 
   // Core Android dependencies
   implementation(libs.androidx.core.ktx)
+  implementation("com.google.android.gms:play-services-auth:21.4.0")
+  implementation("net.openid:appauth:0.11.1")
   implementation(libs.androidx.lifecycle.runtime.ktx)
   implementation(libs.androidx.activity.compose)
   implementation(libs.androidx.datastore.preferences)
