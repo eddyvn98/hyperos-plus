@@ -404,13 +404,10 @@ class AssistantActivity : ComponentActivity() {
       try {
         // Store reads have their own mutex. Never hold the background history mutex
         // during startup; never restore a summary as if its full history were loaded.
-        val loaded=withContext(Dispatchers.IO){agentWebStore.list()}
         val requested=pendingResultChat ?: intent.takeIf{it.action==TaskNotifications.OPEN_CHAT}?.getStringExtra(TaskNotifications.OWNER)
-        val selected=loaded.firstOrNull{it.id==requested} ?: if(incomingShare||!startRecent)null else loaded.maxByOrNull{it.updatedAt}
-        val active=if(selected==null)AgentWebConversation() else
-          withContext(Dispatchers.IO){agentWebStore.get(selected.id)}?:error("Selected history changed")
-        agentWebConversations=loaded
-        restoreAgentWeb(active)
+        val startup=withContext(Dispatchers.IO){agentWebStore.startup(requested,incomingShare,startRecent)}
+        agentWebConversations=startup.conversations
+        restoreAgentWeb(startup.active)
         if(pendingResultChat==requested)pendingResultChat=null
         agentWebHistoryReady=true
       }catch(e:CancellationException){throw e}

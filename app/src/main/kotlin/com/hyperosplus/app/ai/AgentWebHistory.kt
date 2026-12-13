@@ -173,6 +173,17 @@ internal class AgentWebHistoryStore(context: Context) {
     }
   }
   suspend fun list():List<AgentWebConversation> = mutex.withLock{summaries(db())}
+  internal data class Startup(val conversations:List<AgentWebConversation>,val active:AgentWebConversation)
+  /** Read summaries and the selected complete conversation under one store lock.
+   * No writes, and no fallback from a failed full read to a summary. */
+  suspend fun startup(requested:String?,incomingShare:Boolean,startRecent:Boolean):Startup=mutex.withLock{
+    val database=db()
+    val loaded=summaries(database)
+    val selected=loaded.firstOrNull{it.id==requested} ?: if(incomingShare||!startRecent)null else loaded.maxByOrNull{it.updatedAt}
+    val active=if(selected==null)AgentWebConversation() else
+      checkNotNull(get(database,selected.id)){"Selected history changed"}
+    Startup(loaded,active)
+  }
   suspend fun saveResearch(job:ResearchJob)=mutex.withLock{
     val db=db()
     db.insertWithOnConflict("research_jobs",null,ContentValues().apply{
