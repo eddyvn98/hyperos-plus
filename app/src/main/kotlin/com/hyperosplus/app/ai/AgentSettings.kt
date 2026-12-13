@@ -20,6 +20,7 @@ internal enum class AgentSettingsSection(val title: String) {
   CONNECTION("Kết nối DashScope"),
   NOTIFICATIONS("Thông báo"),
   SECURITY("Bảo mật và quyền"),
+  MEMORY("Bộ nhớ"),
   STORAGE("Lưu trữ và riêng tư"),
 }
 
@@ -40,6 +41,9 @@ internal fun AgentSettingsHome(
     SettingsDivider()
     AgentSettingsRow(AgentSettingsSection.SECURITY.title, "", Icons.Default.Security,
       onClick = { onSelect(AgentSettingsSection.SECURITY) })
+    SettingsDivider()
+    AgentSettingsRow(AgentSettingsSection.MEMORY.title, "", Icons.Default.Psychology,
+      onClick = { onSelect(AgentSettingsSection.MEMORY) })
     SettingsDivider()
     AgentSettingsRow(AgentSettingsSection.STORAGE.title, "", Icons.Default.Storage,
       onClick = { onSelect(AgentSettingsSection.STORAGE) })
