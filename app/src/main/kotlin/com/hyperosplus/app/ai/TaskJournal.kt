@@ -17,8 +17,9 @@ internal data class TaskCheckpoint(
       val kind=when{
         r.appReadParts.isNotEmpty()||r.image!=null||r.documentText.isNotBlank()||r.input!=r.user->"attachment"
         r.recovery!=null||r.creative?.kind==CreativeKind.VIDEO->"video"
-        r.researchRecovery!=null||(r.plain&&DeepResearch.requested(r.user))->"research"
         r.plain&&PublicPageBrowser.requested(r.user)->"browser"
+        r.plain&&GeneralSkillEngine.requested(r.user)->"skill"
+        r.researchRecovery!=null||(r.plain&&DeepResearch.requested(r.user))->"research"
         r.creative?.kind?.document==true->"document"
         r.creative?.kind==CreativeKind.IMAGE->"image"
         else->"chat"
