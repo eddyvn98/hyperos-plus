@@ -20,11 +20,13 @@ internal class ConversationRun(val owner:String,initial:AgentWebConversation){
   var stopped=false
   var finishing=false
   var current:QueuedChat?=null
+  var finishedRequestId:String?=null
+  var interrupted:List<TaskCheckpoint> = emptyList()
   var lastSaved:AgentWebConversation?=null
   val metadata=initial.copy(turns=emptyList(),activeUser="",activeAnswer="",draft="",digest=SessionDigest(),queued=emptyList())
   fun snapshot(base:AgentWebConversation):AgentWebConversation{
     val title=if(base.titleLocked)base.title else (history.firstOrNull()?.user?:user).replace(Regex("\\s+")," ").trim().take(64).ifBlank{"New chat"}
-    return base.copy(title=title,updatedAt=System.currentTimeMillis(),draft=draft,turns=history,activeUser=user,activeAnswer=answer,digest=digest,queued=pending.map{it.user})
+    return base.copy(title=title,updatedAt=System.currentTimeMillis(),draft=draft,turns=history,activeUser=user,activeAnswer=answer,digest=digest,queued=emptyList())
   }
 }
 internal object ConversationQueue {

@@ -174,7 +174,7 @@ class AssistantActivity : ComponentActivity() {
         publishRun(run)
         if(items!=null)lastSavedSession=run.lastSaved
       }
-      if(finished){refreshVideoJobs();refreshResearchJobs()}
+      if(finished){refreshVideoJobs();refreshResearchJobs();refreshTaskJournal()}
     }
     override fun viewing(owner:String)=lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)&&page==Page.MAIN&&activeConversationId==owner
   }
@@ -356,6 +356,7 @@ class AssistantActivity : ComponentActivity() {
     super.onResume()
     refreshVideoJobs()
     refreshResearchJobs()
+    refreshTaskJournal()
     AgentBackground.retryUnsaved()
     completionAvailable=TaskNotifications.available(this)
     AgentSession.service?.pauseRead("Đã tạm dừng khi bạn mở chat.")
@@ -928,6 +929,39 @@ class AssistantActivity : ComponentActivity() {
     }
   }
 
+  private var taskJournal by mutableStateOf<List<TaskCheckpoint>>(emptyList())
+  private var taskResume by mutableStateOf<TaskCheckpoint?>(null)
+  private var taskDiscard by mutableStateOf<TaskCheckpoint?>(null)
+  private fun refreshTaskJournal(){
+    lifecycleScope.launch{
+      try{taskJournal=withContext(Dispatchers.IO){agentWebStore.taskJournal()}}
+      catch(e:CancellationException){throw e}
+      catch(_:Exception){status="Không đọc được journal tác vụ; dữ liệu vẫn được giữ."}
+    }
+  }
+  @Composable private fun TaskJournalRow(task:TaskCheckpoint,enabled:Boolean){
+    if(conversationRuns.containsKey(task.owner))return
+    AgentSettingsGroup{
+      Column(Modifier.fillMaxWidth().padding(12.dp)){
+        Text("Mimi · "+when(task.kind){
+          "browser"->"Browser";"document"->"Tài liệu";"image"->"Hình ảnh";"skill"->"Kỹ năng";"attachment"->"Đính kèm";"research"->"Nghiên cứu";"video"->"Video";else->"Chat"
+        },style=MaterialTheme.typography.titleSmall)
+        Text(task.question.take(200),style=MaterialTheme.typography.bodyMedium)
+        Text(when{
+          task.kind=="attachment"->"Cần chọn lại dữ liệu đính kèm."
+          task.kind in setOf("video","research")->"Kiểm tra thẻ tiến độ chuyên biệt trước khi gửi mới."
+          task.stage=="queued"->"Đang chờ · chưa xác nhận gửi."
+          else->"Bị gián đoạn · có thể đã phát sinh phí."
+        },style=MaterialTheme.typography.bodySmall)
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End){
+          TextButton(enabled=enabled,onClick={taskDiscard=task}){Text("Bỏ")}
+          if(task.owner!=activeConversationId)TextButton(enabled=enabled,onClick={openResultChat(task.owner)}){Text("Mở chat")}
+          else if(task.canRetry)TextButton(enabled=enabled,onClick={taskResume=task}){Text("Tiếp tục")}
+          else if(task.kind=="attachment")TextButton(enabled=enabled,onClick={prompt=task.question.removePrefix("[Đính kèm] ");status="Chọn lại tệp hoặc nội dung cần đọc."}){Text("Lấy lại yêu cầu")}
+        }
+      }
+    }
+  }
   private var creativePending by mutableStateOf<CreativeRequest?>(null)
   private var researchJobs by mutableStateOf<List<ResearchSummary>>(emptyList())
   private var researchPending by mutableStateOf<ResearchSummary?>(null)
@@ -1249,7 +1283,8 @@ class AssistantActivity : ComponentActivity() {
           if(historyError.isNotBlank())Text(historyError,Modifier.padding(12.dp),color=MaterialTheme.colorScheme.error)
           val ownVideos=videoJobs.filter{it.owner==activeConversationId}
           val ownResearch=researchJobs.filter{it.owner==activeConversationId}
-          val emptyChat = ownResearch.isEmpty()&&ownVideos.isEmpty() && !busy && !chatRunning && !agentRunning && attachmentLabel.isBlank() && pendingPlan.isEmpty() &&
+          val ownTasks=taskJournal.filter{it.owner==activeConversationId}
+          val emptyChat = ownTasks.isEmpty()&&ownResearch.isEmpty()&&ownVideos.isEmpty() && !busy && !chatRunning && !agentRunning && attachmentLabel.isBlank() && pendingPlan.isEmpty() &&
             (mediaTask==null || (mediaTask?.owner!=activeConversationId && mediaTask?.phase!="running")) &&
             (readTask==null || readTask?.owner!=activeConversationId) && lastUser.isBlank() && answer.isBlank() && history.isEmpty()
           if (emptyChat && visibleMascot==MascotState.IDLE) Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -1258,6 +1293,7 @@ class AssistantActivity : ComponentActivity() {
             Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
           ) {
+            if(!busy&&!chatRunning)ownTasks.forEach{task->TaskJournalRow(task,enabled)}
             if(!busy&&!chatRunning)ownResearch.forEach{job->ResearchRecoveryRow(job,enabled)}
             if(!busy&&!chatRunning)ownVideos.forEach{job->VideoRecoveryRow(job,enabled,{recoverVideo(job)},{forgetVideo=job})}
             readTask?.let { task ->
@@ -1445,6 +1481,10 @@ class AssistantActivity : ComponentActivity() {
                     }
                   }
                 }
+                if(taskJournal.isNotEmpty()){
+                  Text("Tác vụ cần khôi phục",style=MaterialTheme.typography.titleMedium)
+                  taskJournal.forEach{task->TaskJournalRow(task,enabled&&!chatRunning)}
+                }
                 if(researchJobs.isNotEmpty()){
                   Text("Nghiên cứu đã lưu tiến độ",style=MaterialTheme.typography.titleMedium)
                   researchJobs.forEach{ResearchRecoveryRow(it,enabled&&!chatRunning)}
@@ -1501,6 +1541,27 @@ class AssistantActivity : ComponentActivity() {
       OutlinedTextField(searchQuery,{searchQuery=it.take(120)},label={Text("Từ khóa")});TextButton(onClick={docsPicker.launch(AttachmentReader.documentTypes)}){Text("Chọn tài liệu")}
       if(searchQuery.isNotBlank()){apps.filter{it.label.contains(searchQuery,true)}.take(12).forEach{app->TextButton(onClick={showLocalSearch=false;selectedApp=app;appMatches=listOf(app);proposal=PhoneAction.OpenApp(app.label)}){Text(app.label)}};documents.forEach{doc->val hits=doc.body.lineSequence().filter{it.contains(searchQuery,true)}.take(3).toList();if(hits.isNotEmpty()){Text(doc.title);Text(hits.joinToString("\n"){it.take(300)})}}}
     }},confirmButton={TextButton(onClick={showLocalSearch=false;if(documents.isNotEmpty()){attachmentLabel="Tài liệu đã chọn";attachmentPreview=true}}){Text("Xong")}})
+    taskResume?.let{task->AlertDialog(onDismissRequest={taskResume=null},title={Text("Tiếp tục tác vụ Mimi?")},
+      text={Text(if(task.stage=="queued")"Gửi yêu cầu đang chờ bằng model đã chọn." else "Có thể cần gọi API lại và phát sinh phí. Mimi không tự gửi lại yêu cầu có trạng thái chưa xác định.")},
+      confirmButton={TextButton(onClick={
+        taskResume=null
+        val cfg=config()
+        if(cfg!=null&&task.owner==activeConversationId&&!parallelBusy()){
+          val request=task.restore(cfg)
+          if(request==null)status="Chọn lại endpoint và model "+task.model+" để tiếp tục."
+          else if(request.web&&!webEnabled)status="Bật web trước khi tiếp tục."
+          else{page=Page.MAIN;submitBackground(request,consumeDraft=false)}
+        }
+      }){Text("Tiếp tục")}},dismissButton={TextButton(onClick={taskResume=null}){Text("Hủy")}})}
+    taskDiscard?.let{task->AlertDialog(onDismissRequest={taskDiscard=null},title={Text("Bỏ yêu cầu đã lưu?")},
+      text={Text("Chỉ xóa nhật ký tác vụ; không hủy hoặc hoàn phí yêu cầu đã gửi.")},
+      confirmButton={TextButton(onClick={
+        taskDiscard=null
+        if(!conversationRuns.containsKey(task.owner))lifecycleScope.launch{
+          try{withContext(Dispatchers.IO){agentWebStore.forgetTask(task.id,task.owner)};refreshTaskJournal()}
+          catch(e:CancellationException){throw e}catch(_:Exception){status="Chưa xóa được nhật ký."}
+        }
+      }){Text("Bỏ")}},dismissButton={TextButton(onClick={taskDiscard=null}){Text("Hủy")}})}
     researchPending?.let{job->AlertDialog(onDismissRequest={researchPending=null},title={Text("Tiếp tục nghiên cứu?")},
       text={Text("Dùng lại "+job.done+" phần đã lưu. Bước bị gián đoạn có thể cần gọi API lại và tính phí. Không tự gửi lại các phần đã hoàn thành.")},
       confirmButton={TextButton(onClick={

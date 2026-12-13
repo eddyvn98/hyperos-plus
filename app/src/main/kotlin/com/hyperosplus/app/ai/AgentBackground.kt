@@ -47,6 +47,7 @@ internal object AgentBackground {
   }
   fun attach(ctx:Context,observer:Observer){
     if(app==null){app=ctx.applicationContext;store=AgentWebHistoryStore(app!!)}
+    runCatching{TaskRecoveryWorker.schedule(ctx)}
     listeners.add(observer)
     retryUnsaved()
   }
@@ -112,6 +113,7 @@ internal object AgentBackground {
   fun submit(ctx:Context,initial:AgentWebConversation,request:QueuedChat):Boolean{
     if(app==null){app=ctx.applicationContext;store=AgentWebHistoryStore(app!!)}
     if(unsaved.containsKey(initial.id))return false
+    if(runs.values.any{it.current?.id==request.id||it.pending.any{q->q.id==request.id}})return false
     if(request.recovery!=null&&runs.values.any{run->run.current?.recovery?.id==request.recovery.id||run.pending.any{it.recovery?.id==request.recovery.id}})return false
     val old=runs[initial.id]
     if(old?.let{it.stopped||it.finishing}==true)return false
@@ -129,13 +131,14 @@ internal object AgentBackground {
     val db=checkNotNull(store)
     val previous=run.lastSaved
     val snap=run.snapshot(previous?:run.metadata)
+    val tasks=run.interrupted+run.pending.map{TaskCheckpoint.of(run.owner,it,"queued")}+
+      listOfNotNull(run.current?.let{TaskCheckpoint.of(run.owner,it,"running")})
+    val finished=run.finishedRequestId
     val items=withContext(Dispatchers.IO){
-      when{
-        previous!=null&&previous==snap.copy(updatedAt=previous.updatedAt)->db.list()
-        previous!=null&&previous.turns===snap.turns&&previous.digest==snap.digest->db.updateWorkingState(snap)
-        else->db.upsert(snap)
-      }
+      db.saveRuntime(snap,previous!=null&&previous.turns===snap.turns&&previous.digest==snap.digest,tasks,finished)
     }
+    run.finishedRequestId=null
+    run.interrupted=emptyList()
     run.lastSaved=snap
     return items
   }
@@ -279,11 +282,13 @@ internal object AgentBackground {
           }else{
             run.user=duplicate.user;run.answer=duplicate.assistant
           }
-          val completed=run.history;val digest=run.digest
-          // Compaction only after a successful response, never while streaming.
-          run.digest=withContext(Dispatchers.Default){SessionContext.afterCompleted(completed,digest)}
+          // Save answer and retire request together before optional compaction.
+          run.finishedRequestId=request.id
           run.current=null;run.mascot=MascotState.DONE
           persist(run)
+          val completed=run.history;val digest=run.digest
+          run.digest=withContext(Dispatchers.Default){SessionContext.afterCompleted(completed,digest)}
+          if(run.digest!=digest)persist(run)
           completedVideo?.let{artifact->withContext(Dispatchers.IO){runCatching{VideoRecovery.forget(ctx,artifact.id)}}}
           completedResearch?.let{job->withContext(Dispatchers.IO){try{db.finishResearch(job)}catch(e:CancellationException){throw e}catch(_:Exception){/* completed checkpoint retained */}}}}
           terminal=TaskNotifications.Kind.CHAT
@@ -300,8 +305,9 @@ internal object AgentBackground {
     finally{
       run.finishing=true;publish(run)
       withContext(NonCancellable){
-        // The in-flight question stays visible as interrupted; unsent follow-ups are restored, not replayed.
-        run.draft=ConversationQueue.restoredDraft(run.draft,run.pending.map{it.user})
+        // Preserve pending work independently, rather than merging unrelated requests into one draft.
+        run.interrupted=run.pending.map{TaskCheckpoint.of(run.owner,it,"queued")}+
+          listOfNotNull(run.current?.let{TaskCheckpoint.of(run.owner,it,"interrupted")})
         run.pending.clear();run.current=null
         historyMutex.withLock{
           var items:List<AgentWebConversation>?=null

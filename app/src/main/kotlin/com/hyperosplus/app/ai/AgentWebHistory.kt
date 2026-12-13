@@ -85,7 +85,7 @@ internal class AgentWebHistoryStore(context: Context) {
   private val ctx=context.applicationContext
   private val helper=Database(ctx)
   private companion object { val mutex=Mutex() }
-  private class Database(ctx:Context):SQLiteOpenHelper(ctx,"agent_sessions.db",null,5){
+  private class Database(ctx:Context):SQLiteOpenHelper(ctx,"agent_sessions.db",null,6){
     override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
     override fun onCreate(db:SQLiteDatabase){
       db.execSQL("CREATE TABLE sessions(id TEXT PRIMARY KEY,title TEXT NOT NULL,locked INTEGER NOT NULL,pinned INTEGER NOT NULL,updated INTEGER NOT NULL,draft TEXT NOT NULL,active_user TEXT NOT NULL,active_answer TEXT NOT NULL,digest_through INTEGER NOT NULL,digest_text TEXT NOT NULL,queued_text TEXT NOT NULL DEFAULT '[]')")
@@ -95,16 +95,19 @@ internal class AgentWebHistoryStore(context: Context) {
       createRecall(db)
       createResearch(db)
       createRecipes(db)
+      createTaskJournal(db)
     }
+    private fun createTaskJournal(db:SQLiteDatabase){db.execSQL("CREATE TABLE task_journal(id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,question TEXT NOT NULL,kind TEXT NOT NULL,stage TEXT NOT NULL,model TEXT NOT NULL,endpoint TEXT NOT NULL,web INTEGER NOT NULL,notified INTEGER NOT NULL DEFAULT 0,notes TEXT NOT NULL DEFAULT '',updated INTEGER NOT NULL)");db.execSQL("CREATE INDEX task_journal_owner ON task_journal(owner,updated)")}
     private fun createRecipes(db:SQLiteDatabase){db.execSQL("CREATE TABLE research_recipes(id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,question TEXT NOT NULL,normalized TEXT NOT NULL,queries TEXT NOT NULL,updated INTEGER NOT NULL)");db.execSQL("CREATE INDEX recipe_question ON research_recipes(normalized)")}
     private fun createResearch(db:SQLiteDatabase){db.execSQL("CREATE TABLE research_jobs(id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,question TEXT NOT NULL,model TEXT NOT NULL,stage TEXT NOT NULL,done INTEGER NOT NULL,total INTEGER NOT NULL,updated INTEGER NOT NULL,payload TEXT NOT NULL)")}
     private fun createRecall(db:SQLiteDatabase){db.execSQL("CREATE VIRTUAL TABLE recall_index USING fts4(session_id,position,terms,tokenize=unicode61)")}
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-      require(oldVersion in 1..4&&newVersion==5)
+      require(oldVersion in 1..5&&newVersion==6)
       if(oldVersion==1){createRecall(db);db.rawQuery("SELECT session_id,position,user_text,assistant_text FROM turns",null).use{c->while(c.moveToNext())index(db,c.getString(0),c.getInt(1),ChatTurn(c.getString(2),c.getString(3)))}}
       if(oldVersion<3)db.execSQL("ALTER TABLE sessions ADD COLUMN queued_text TEXT NOT NULL DEFAULT '[]'")
       if(oldVersion<4)createResearch(db)
-      createRecipes(db)
+      if(oldVersion<5)createRecipes(db)
+      createTaskJournal(db)
     }
     companion object{
       fun index(db:SQLiteDatabase,id:String,position:Int,turn:ChatTurn){
@@ -248,8 +251,34 @@ internal class AgentWebHistoryStore(context: Context) {
     summaries(db)
   }
   suspend fun upsert(item:AgentWebConversation)=mutate{put(it,item)}
+  /** Atomic commit of conversation, pending requests and completed request retirement. */
+  suspend fun saveRuntime(item:AgentWebConversation,workingOnly:Boolean,tasks:List<TaskCheckpoint>,finishedId:String?)=mutate{db->
+    if(workingOnly)working(db,item) else put(db,item)
+    for(task in tasks){
+      require(task.owner==item.id)
+      val values=ContentValues().apply{
+        put("owner",task.owner);put("question",task.question);put("kind",task.kind);put("stage",task.stage)
+        put("model",task.model);put("endpoint",task.endpoint);put("web",if(task.web)1 else 0)
+        put("notified",if(task.notified)1 else 0);put("updated",System.currentTimeMillis())
+      }
+      if(db.update("task_journal",values,"id=? AND owner=?",arrayOf(task.id,task.owner))==0){
+        values.put("id",task.id);db.insertOrThrow("task_journal",null,values)
+      }
+    }
+    finishedId?.let{db.delete("task_journal","id=? AND owner=?",arrayOf(it,item.id))}
+  }
+  suspend fun taskJournal():List<TaskCheckpoint> = mutex.withLock{
+    db().rawQuery("SELECT id,owner,question,kind,stage,model,endpoint,web,notified FROM task_journal ORDER BY updated",null).use{c->
+      buildList{while(c.moveToNext())add(TaskCheckpoint(c.getString(0),c.getString(1),c.getString(2),c.getString(3),c.getString(4),c.getString(5),c.getString(6),c.getInt(7)!=0,c.getInt(8)!=0))}
+    }
+  }
+  suspend fun markTaskNotified(id:String,owner:String)=mutex.withLock{
+    db().update("task_journal",ContentValues().apply{put("notified",1)},"id=? AND owner=?",arrayOf(id,owner));Unit
+  }
+  suspend fun forgetTask(id:String,owner:String)=mutex.withLock{db().delete("task_journal","id=? AND owner=?",arrayOf(id,owner));Unit}
   /** Draft/partial checkpoints need not scan or reindex unchanged historical turns. */
-  suspend fun updateWorkingState(item:AgentWebConversation)=mutate{db->
+  suspend fun updateWorkingState(item:AgentWebConversation)=mutate{db->working(db,item)}
+  private fun working(db:SQLiteDatabase,item:AgentWebConversation){
     val values=ContentValues().apply{
       put("draft",item.draft);put("active_user",item.activeUser);put("active_answer",item.activeAnswer)
       put("updated",item.updatedAt);put("queued_text",JSONArray(item.queued).toString())

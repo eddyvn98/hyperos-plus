@@ -52,6 +52,7 @@ internal object TaskNotifications {
     VIDEO("Đã phân tích video","Bấm để xem báo cáo và tệp kết quả."),
     APP_READ("Đã đọc ứng dụng","Mở chat để xem lại nội dung trước khi gửi AI."),
     SEARCH("Đã tìm video","Bấm để quay lại Agent."),
+    RECOVERY("Mimi · Có tác vụ cần khôi phục","Mở hội thoại để tiếp tục hoặc xem tiến độ."),
     FAILED("Tác vụ chưa hoàn tất","Mở Agent để xem lý do và thử lại.")
   }
 }
