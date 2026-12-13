@@ -24,3 +24,6 @@ A16 verify share result and Process Text replacement only on editable caller aft
 A17 multi-document picker (up to 8 UTF-8 files), search locally, no document upload unless individually selected, reject oversized combined input, clear in-memory collection.
 Remaining: PDF/Office extraction, persistent document indexing, streaming, broader automation triggers and safe intents. FLAG_SECURE is intentional on assistant UI to protect API keys/prompts; use UI hierarchy/test output rather than bypassing screenshot protection. No PC Connect/Desktop Mode. Do not bypass Android/HyperOS restrictions.
 Return build logs, APK hash, exact commit, actual tests, redacted screenshots, and live API test status without credentials.
+
+## Alpha02 additions
+A18 streaming text/vision, usage, cancellation, malformed/oversized SSE, truncated streams; no automatic retry. Non-streaming toggle fallback. A19 switch/new chat, bounded RAM histories, clear; no disk persistence. A20 DOCX paragraphs/tables, XLSX shared/inline strings and cached values; no formula evaluation, macros or external links; bounded ZIP/XML, reject corrupt/oversized files. A21 PDF page picker, render selected page, no upload before Send; invalid/password/oversized PDF, page range, cache cleanup. Not full PDF text extraction. Expected JVM 10 with three new SSE tests. Android-only parsers require actual device tests.

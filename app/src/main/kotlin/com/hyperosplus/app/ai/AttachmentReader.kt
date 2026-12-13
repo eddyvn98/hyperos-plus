@@ -16,7 +16,7 @@ internal object AttachmentReader {
     val result = mutableListOf<LocalDocument>()
     for ((index, uri) in uris.distinct().take(8).withIndex()) {
       kotlinx.coroutines.currentCoroutineContext().ensureActive()
-      val body = text(context, uri)
+      val body = documentText(context, uri)
       val name = context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
         null, null, null)?.use { cursor ->
         if (cursor.moveToFirst()) cursor.getString(0) else null
@@ -39,6 +39,24 @@ internal object AttachmentReader {
       check(bitmap.compress(Bitmap.CompressFormat.JPEG, 88, out))
       out.toByteArray().also { require(it.size <= AiPolicy.MAX_IMAGE_BYTES) }
     } finally { bitmap.recycle() }
+  }
+
+  val documentTypes = arrayOf("text/*", "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+  suspend fun documentText(context: Context, uri: Uri): String = withContext(Dispatchers.IO) {
+    require(uri.scheme == "content")
+    val mime = context.contentResolver.getType(uri)
+    val name = context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+      null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }.orEmpty().lowercase()
+    val excel = mime == documentTypes[2] || name.endsWith(".xlsx")
+    val word = mime == documentTypes[1] || name.endsWith(".docx")
+    if (!excel && !word) text(context, uri) else {
+      val bytes = context.contentResolver.openInputStream(uri)?.use {
+        DashScopeClient.readBounded(it, 8_000_000)
+      } ?: throw AiFailure("Không mở được tài liệu.")
+      OfficeReader.extract(bytes, excel)
+    }
   }
 
   suspend fun text(context: Context, uri: Uri): String = withContext(Dispatchers.IO) {

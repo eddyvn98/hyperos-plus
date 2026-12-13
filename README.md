@@ -15,3 +15,6 @@ Configure own Singapore API key and endpoint in app; key is RAM-only by default,
 
 Build: `./gradlew lintDebug testDebugUnitTest assembleDebug`.
 See docs/AI_ASSISTANT_TEST_PLAN.md. No live API or device tests have been performed by the source author.
+
+## Alpha02
+Streaming chat/vision (SSE with opt-out), in-memory conversations (up to five archived), bounded local DOCX/XLSX text/cached value extraction, selected PDF page via Android PdfRenderer (not full-document OCR). PDF temporary cache is deleted after render. Files are never uploaded automatically. See the extended test plan.

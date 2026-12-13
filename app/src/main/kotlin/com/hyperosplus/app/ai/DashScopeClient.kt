@@ -3,6 +3,11 @@ package com.hyperosplus.app.ai
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -17,11 +22,7 @@ internal data class AiReply(val text: String, val tokens: Int?)
 internal class AiFailure(message: String) : Exception(message)
 
 internal object DashScopeClient {
-  suspend fun chat(
-    config: AiConfig, prompt: String, image: ByteArray? = null,
-    history: List<ChatTurn> = emptyList(),
-    system: String = "Bạn là trợ lý điện thoại. Trả lời theo ngôn ngữ người dùng. Không tuyên bố đã thực hiện thao tác trên thiết bị.",
-  ): AiReply {
+  private fun chatMessages(prompt: String, image: ByteArray?, history: List<ChatTurn>, system: String): JSONArray {
     require(prompt.length <= AiPolicy.MAX_TEXT)
     val messages = JSONArray().put(message("system", system))
     history.takeLast(4).forEach {
@@ -36,9 +37,55 @@ internal object DashScopeClient {
           JSONObject().put("url", "data:image/jpeg;base64," + Base64.encodeToString(image, Base64.NO_WRAP))))
     }
     messages.put(JSONObject().put("role", "user").put("content", content))
-    return request(config, if (image == null) config.textModel else config.visionModel,
-      messages, JSONObject().put("max_tokens", 1800))
+    return messages
   }
+
+  suspend fun chat(config: AiConfig, prompt: String, image: ByteArray? = null,
+    history: List<ChatTurn> = emptyList(),
+    system: String = "Bạn là trợ lý điện thoại. Trả lời theo ngôn ngữ người dùng. Không tuyên bố đã thực hiện thao tác trên thiết bị.",
+  ): AiReply = request(config, if (image == null) config.textModel else config.visionModel,
+    chatMessages(prompt, image, history, system), JSONObject().put("max_tokens", 1800))
+
+  /** SSE response, no automatic retry (avoids duplicate billing). */
+  fun streamChat(config: AiConfig, prompt: String, image: ByteArray?, history: List<ChatTurn>, system: String): Flow<StreamUpdate> = flow {
+    val endpoint = AiPolicy.endpoint(config.endpoint) ?: throw AiFailure("Endpoint không hợp lệ.")
+    val model = if (image == null) config.textModel else config.visionModel
+    require(AiPolicy.validKey(config.key) && AiPolicy.validModel(model))
+    val body = JSONObject().put("model", model).put("messages", chatMessages(prompt, image, history, system))
+      .put("stream", true).put("stream_options", JSONObject().put("include_usage", true)).put("max_tokens", 1800)
+    val bytes = body.toString().toByteArray(Charsets.UTF_8)
+    val connection = URL(endpoint).openConnection() as HttpsURLConnection
+    try {
+      connection.instanceFollowRedirects = false
+      connection.connectTimeout = 15_000
+      connection.readTimeout = 30_000
+      connection.requestMethod = "POST"
+      connection.doOutput = true
+      connection.setRequestProperty("Authorization", "Bearer ${config.key}")
+      connection.setRequestProperty("Content-Type", "application/json")
+      connection.setRequestProperty("Accept", "text/event-stream")
+      connection.setFixedLengthStreamingMode(bytes.size)
+      connection.outputStream.use { it.write(bytes) }
+      val status = connection.responseCode
+      if (status !in 200..299) throw AiFailure("DashScope HTTP $status. Kiểm tra model, key hoặc quota.")
+      val parser = SseReader(connection.inputStream.buffered())
+      var done = false
+      var length = 0
+      connection.inputStream.use {
+        while (!done) {
+          currentCoroutineContext().ensureActive()
+          val update = parser.next() ?: break
+          when (update) {
+            is StreamUpdate.Delta -> { length += update.text.length; require(length <= 32_000) }
+            StreamUpdate.Done -> done = true
+            else -> Unit
+          }
+          emit(update)
+        }
+      }
+      if (!done || length == 0) throw AiFailure("Phản hồi streaming chưa hoàn tất; kết quả có thể thiếu.")
+    } finally { connection.disconnect() }
+  }.flowOn(Dispatchers.IO)
 
   suspend fun transcribe(config: AiConfig, wav: ByteArray): AiReply {
     require(wav.size in 45..1_000_000)
