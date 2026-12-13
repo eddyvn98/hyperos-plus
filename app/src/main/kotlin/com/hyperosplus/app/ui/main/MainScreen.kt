@@ -62,6 +62,9 @@ import com.hyperosplus.app.core.IslandSettings
 import com.hyperosplus.app.core.IslandSettingsStore
 import com.hyperosplus.app.notification.NotificationIslandBridge
 import com.hyperosplus.app.notification.NotificationApps
+import com.hyperosplus.app.recovery.RecoveryStore
+import com.hyperosplus.app.recovery.RecoveryEnvironment
+import com.hyperosplus.app.recovery.RecoveryPreferences
 import com.hyperosplus.app.service.IslandForegroundService
 import com.hyperosplus.app.service.IslandServiceMode
 import com.hyperosplus.app.ui.theme.HyperOSPlusTheme
@@ -73,6 +76,10 @@ fun MainScreen() {
   val context = LocalContext.current
   val appContext = context.applicationContext
   val store = remember(appContext) { IslandSettingsStore(appContext) }
+  val recoveryStore = remember(appContext) { RecoveryStore(appContext) }
+  var recovery by remember { mutableStateOf(recoveryStore.read()) }
+  var recoveryEnvironment by remember { mutableStateOf(RecoveryEnvironment.read(appContext)) }
+  var recoveryError by remember { mutableStateOf(false) }
   val settings by store.settings.collectAsStateWithLifecycle(initialValue = IslandSettings())
   val scope = rememberCoroutineScope()
   val lifecycleOwner = LocalLifecycleOwner.current
@@ -104,6 +111,8 @@ fun MainScreen() {
         hasOverlayPermission = Settings.canDrawOverlays(appContext)
         hasNotificationsPermission = appContext.hasNotificationsPermission()
         hasListenerAccess = NotificationIslandBridge.hasAccess(appContext)
+        recovery = recoveryStore.read()
+        recoveryEnvironment = RecoveryEnvironment.read(appContext)
       }
     }
     lifecycleOwner.lifecycle.addObserver(observer)
@@ -136,6 +145,33 @@ fun MainScreen() {
         onEnabled = { enabled -> scope.launch { store.setMediaEnabled(enabled) } },
         onShow = { IslandForegroundService.showMedia(appContext) },
       )
+      BackgroundCompatibilitySettings(
+        recovery = recovery,
+        environment = recoveryEnvironment,
+        running = isRunning,
+        writeFailed = recoveryError,
+        onRestart = { value ->
+          recoveryError = !recoveryStore.setProcessRecovery(value)
+          recovery = recoveryStore.read()
+          runCatching { IslandForegroundService.refreshRecoveryPolicy(appContext) }
+        },
+        onBoot = { value ->
+          recoveryError = !recoveryStore.setBootRecovery(value)
+          recovery = recoveryStore.read()
+        },
+        onBatterySettings = {
+          runCatching {
+            context.startActivity(android.content.Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+          }.onFailure {
+            context.startActivity(android.content.Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+              Uri.parse("package:${appContext.packageName}")))
+          }
+        },
+        onAppSettings = {
+          context.startActivity(android.content.Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:${appContext.packageName}")))
+        },
+      )
     },
     onGrantOverlay = {
       val intent = android.content.Intent(
@@ -161,7 +197,12 @@ fun MainScreen() {
     onVerticalOffsetChange = { offset ->
       scope.launch { store.setVerticalOffsetDp(offset) }
     },
-    onReset = { scope.launch { store.reset() } },
+    onReset = {
+      recoveryError = !recoveryStore.resetOptions()
+      recovery = recoveryStore.read()
+      runCatching { IslandForegroundService.refreshRecoveryPolicy(appContext) }
+      scope.launch { store.reset() }
+    },
   )
 }
 
@@ -747,5 +788,63 @@ private fun MediaIslandSettings(
       Text("Grant Notification Access above and wait for the listener to connect.",
         style = MaterialTheme.typography.bodySmall)
     }
+  }
+}
+
+@Composable
+private fun BackgroundCompatibilitySettings(
+  recovery: RecoveryPreferences,
+  environment: RecoveryEnvironment,
+  running: Boolean,
+  writeFailed: Boolean,
+  onRestart: (Boolean) -> Unit,
+  onBoot: (Boolean) -> Unit,
+  onBatterySettings: () -> Unit,
+  onAppSettings: () -> Unit,
+) {
+  SettingsSection(
+    title = "Background compatibility",
+    subtitle = "Optional recovery. HyperOS may still stop background apps.",
+  ) {
+    fun label(value: Boolean) = if (value) "Yes" else "No"
+    Text(
+      text = "Service running: ${label(running)}\n" +
+        "Android background restricted: ${label(environment.backgroundRestricted)}\n" +
+        "Battery optimization exemption: ${label(environment.batteryExempt)}",
+      style = MaterialTheme.typography.bodyMedium,
+    )
+    RecoverySwitch("Resume if Android restarts the service", recovery.processRecovery, onRestart)
+    RecoverySwitch("Resume after device reboot", recovery.bootRecovery, onBoot)
+    Text(
+      "Both options require an explicit Start first. Stop disarms recovery. " +
+        "Preview never arms it. Android or HyperOS may refuse recovery. " +
+        "No watchdog or automatic battery-setting changes are used.",
+      style = MaterialTheme.typography.bodySmall,
+    )
+    if (writeFailed) Text("Could not save recovery settings.", color = MaterialTheme.colorScheme.error)
+    OutlinedButton(onClick = onBatterySettings, modifier = Modifier.fillMaxWidth()) {
+      Text("Battery optimization settings")
+    }
+    OutlinedButton(onClick = onAppSettings, modifier = Modifier.fillMaxWidth()) {
+      Text("App settings")
+    }
+    Text(
+      "On HyperOS, review Battery saver and Autostart in system app settings if needed. " +
+        "These are user-controlled settings; Android status does not prove PowerKeeper will keep the app alive.",
+      style = MaterialTheme.typography.bodySmall,
+    )
+  }
+}
+
+@Composable
+private fun RecoverySwitch(label: String, enabled: Boolean, onChange: (Boolean) -> Unit) {
+  Row(
+    modifier = Modifier.fillMaxWidth().toggleable(
+      value = enabled, role = Role.Switch, onValueChange = onChange,
+    ).padding(vertical = 4.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Text(label, modifier = Modifier.weight(1f))
+    Switch(checked = enabled, onCheckedChange = null)
   }
 }

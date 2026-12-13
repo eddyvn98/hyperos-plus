@@ -30,6 +30,10 @@ import com.hyperosplus.app.notification.NotificationApps
 import com.hyperosplus.app.notification.NotificationIslandBridge
 import com.hyperosplus.app.media.MediaSessionMonitor
 import com.hyperosplus.app.media.MediaSnapshot
+import com.hyperosplus.app.recovery.RecoveryStore
+import com.hyperosplus.app.recovery.RecoveryTrigger
+import com.hyperosplus.app.recovery.RecoveryEnvironment
+import com.hyperosplus.app.recovery.RecoveryPolicy
 import com.hyperosplus.app.island.IslandStateMachine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -63,6 +67,7 @@ class IslandForegroundService : Service() {
   private var notificationTicket: IslandEventTicket? = null
   private var notificationPackage: String? = null
   private lateinit var mediaMonitor: MediaSessionMonitor
+  private lateinit var recoveryStore: RecoveryStore
   private var activeTicket: IslandEventTicket? = null
   private var activeKind: ActiveKind? = null
 
@@ -121,6 +126,7 @@ class IslandForegroundService : Service() {
   override fun onCreate() {
     super.onCreate()
     settingsStore = IslandSettingsStore(this)
+    recoveryStore = RecoveryStore(this)
     overlayController = IslandOverlayController(this)
     appOpsManager = getSystemService(AppOpsManager::class.java)
     keyguardManager = getSystemService(KeyguardManager::class.java)
@@ -171,6 +177,28 @@ class IslandForegroundService : Service() {
     }
     when (intent?.action) {
       ACTION_STOP -> stopIsland()
+      ACTION_START -> {
+        // Only an explicit Start arms future recovery.
+        recoveryStore.setArmed(true)
+        enterRunning()
+      }
+      ACTION_BOOT, null -> {
+        val trigger = if (intent == null) RecoveryTrigger.SYSTEM_RESTART else RecoveryTrigger.BOOT
+        if (eventCoordinator.mode == IslandServiceMode.STOPPED) {
+          if (RecoveryPolicy.canRestore(
+              recoveryStore.read(), trigger, RecoveryEnvironment.read(this),
+            )
+          ) {
+            enterRunning()
+          } else {
+            // Do not clear preferences on a temporary OEM restriction.
+            stopSelfResult(startId)
+          }
+        }
+      }
+      ACTION_REFRESH_POLICY -> {
+        if (eventCoordinator.mode == IslandServiceMode.STOPPED) stopSelfResult(startId)
+      }
       ACTION_MEDIA -> {
         if (eventCoordinator.mode != IslandServiceMode.RUNNING) {
           if (eventCoordinator.mode == IslandServiceMode.STOPPED) stopSelfResult(startId)
@@ -190,25 +218,34 @@ class IslandForegroundService : Service() {
         }
       }
       else -> {
-        if (eventCoordinator.mode != IslandServiceMode.RUNNING) {
-          pendingShowJob?.cancel()
-          pendingShowJob = null
-          eventCoordinator.startRunning()
-          activeTicket = null
-          activeKind = null
-          overlayController.dismiss(immediate = true)
-          publishRunningState()
-          NotificationIslandBridge.startSession(
-            onPosted = ::onIslandNotification,
-            onDisconnected = {
-              if (notificationTicket != null) invalidateTransientEvent()
-            },
-          )
-          syncMediaMonitor()
-        }
+        if (eventCoordinator.mode == IslandServiceMode.STOPPED) stopSelfResult(startId)
       }
     }
-    return START_NOT_STICKY
+    return if (
+      eventCoordinator.mode == IslandServiceMode.RUNNING &&
+      RecoveryPolicy.canRestore(
+        recoveryStore.read(), RecoveryTrigger.SYSTEM_RESTART, RecoveryEnvironment.read(this),
+      )
+    ) START_STICKY else START_NOT_STICKY
+  }
+
+  private fun enterRunning() {
+    if (eventCoordinator.mode == IslandServiceMode.RUNNING) return
+    pendingShowJob?.cancel()
+    pendingShowJob = null
+    clearNotificationTracking()
+    eventCoordinator.startRunning()
+    activeTicket = null
+    activeKind = null
+    overlayController.dismiss(immediate = true)
+    publishRunningState()
+    NotificationIslandBridge.startSession(
+      onPosted = ::onIslandNotification,
+      onDisconnected = {
+        if (notificationTicket != null) invalidateTransientEvent()
+      },
+    )
+    syncMediaMonitor()
   }
 
   override fun onDestroy() {
@@ -360,6 +397,7 @@ class IslandForegroundService : Service() {
   }
 
   private fun stopIsland() {
+    recoveryStore.setArmed(false)
     mediaMonitor.stop()
     activeTicket = null
     activeKind = null
@@ -420,6 +458,9 @@ class IslandForegroundService : Service() {
     private const val SETTINGS_WAIT_TIMEOUT_MS = 5_000L
     private const val ACTION_PREVIEW = "com.hyperosplus.app.action.PREVIEW"
     private const val ACTION_STOP = "com.hyperosplus.app.action.STOP"
+    private const val ACTION_START = "com.hyperosplus.app.action.START"
+    private const val ACTION_BOOT = "com.hyperosplus.app.action.BOOT"
+    private const val ACTION_REFRESH_POLICY = "com.hyperosplus.app.action.REFRESH_POLICY"
     private const val ACTION_MEDIA = "com.hyperosplus.app.action.MEDIA"
     private val _isRunning = MutableStateFlow(false)
     val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
@@ -428,7 +469,20 @@ class IslandForegroundService : Service() {
 
     @JvmStatic
     fun start(context: Context) {
-      ContextCompat.startForegroundService(context, Intent(context, IslandForegroundService::class.java))
+      ContextCompat.startForegroundService(context, Intent(context, IslandForegroundService::class.java).setAction(ACTION_START))
+    }
+
+    internal fun restoreAfterBoot(context: Context) {
+      ContextCompat.startForegroundService(
+        context, Intent(context, IslandForegroundService::class.java).setAction(ACTION_BOOT),
+      )
+    }
+
+    internal fun refreshRecoveryPolicy(context: Context) {
+      if (serviceMode.value != IslandServiceMode.RUNNING) return
+      context.startService(
+        Intent(context, IslandForegroundService::class.java).setAction(ACTION_REFRESH_POLICY),
+      )
     }
 
     @JvmStatic
