@@ -153,6 +153,10 @@ class AssistantActivity : ComponentActivity() {
   private var webEnabled by mutableStateOf(false)
   private var autoFastModel by mutableStateOf(false)
   private var scheduleDraft by mutableStateOf("")
+  private var goalDraft by mutableStateOf("")
+  private var goalHandoff by mutableStateOf<GoalHandoff?>(null)
+  private var goalHandoffResult by mutableStateOf<Pair<GoalHandoff,String>?>(null)
+  private var goalSaving by mutableStateOf(false)
   private var mediaPending by mutableStateOf<Pair<String,Boolean>?>(null)
   private var mediaQuestion by mutableStateOf("")
   private var appReadPending by mutableStateOf<Pair<String,List<String>>?>(null)
@@ -374,6 +378,8 @@ class AssistantActivity : ComponentActivity() {
     lifecycleScope.launch(Dispatchers.IO){runCatching{
       if(ProactiveStore(this@AssistantActivity).use{it.list().any{r->r.phase in setOf(ProactivePhase.SCHEDULED,ProactivePhase.RUNNING)||r.pendingAlert.isNotEmpty()}})
         ProactiveWorker.schedule(this@AssistantActivity)
+      if(GoalStore(this@AssistantActivity).use{it.list().any{g->g.ready||g.alert||g.steps.any{s->s.phase==GoalStepPhase.RUNNING}}})
+        GoalWorker.schedule(this@AssistantActivity)
     }}
     AgentBackground.retryUnsaved()
     completionAvailable=TaskNotifications.available(this)
@@ -758,13 +764,19 @@ class AssistantActivity : ComponentActivity() {
     if(user.length>AiPolicy.MAX_TEXT){status="Yêu cầu vượt dung lượng nhập hiện tại. Tách thành các lượt; nội dung vẫn trong ô nhập.";return}
     if(attachmentLabel.isNotBlank()&&image==null&&source.isBlank()&&documents.isEmpty()){status="Tệp chưa đọc được. Bỏ đính kèm hoặc chọn lại.";return}
     val hasAttachment=image!=null||source.isNotBlank()||documents.isNotEmpty()
+    val goalSuggested=!hasAttachment&&GoalPolicy.requested(user)
     val scheduleSuggested=!hasAttachment&&UnifiedRouting.scheduleSuggestion(user)
-    val deviceOrMedia=scheduleSuggested||ComputerPolicy.requested(user)||ChatIntent.capture(user)||ChatIntent.localSearch(user)||ChatIntent.videoQuery(user)!=null||ChatIntent.nativeAction(user)||MediaPolicy.fromPrompt(user)!=null||CreativeArtifacts.route(user,image!=null)!=null||AppReadPolicy.targets(user).isNotEmpty()
+    val deviceOrMedia=goalSuggested||scheduleSuggested||ComputerPolicy.requested(user)||ChatIntent.capture(user)||ChatIntent.localSearch(user)||ChatIntent.videoQuery(user)!=null||ChatIntent.nativeAction(user)||MediaPolicy.fromPrompt(user)!=null||CreativeArtifacts.route(user,image!=null)!=null||AppReadPolicy.targets(user).isNotEmpty()
     if(parallelBusy()){
       if(user.isBlank()||activeRun()?.stopped==true||activeRun()?.finishing==true)return
       if(deviceOrMedia||hasAttachment){status="Yêu cầu dùng công cụ này cần gửi sau khi chat hiện tại kết thúc.";return}
       val cfg=config()?:return
       enqueueChat(user,cfg);return
+    }
+    if(goalSuggested){
+      val objective=GoalPolicy.objective(user)
+      if(!GoalPolicy.validObjective(objective)){status="Nhập mục tiêu hợp lệ, không chứa bí mật.";return}
+      goalDraft=objective;page=Page.AUTOMATION;return
     }
     if(scheduleSuggested){
       scheduleDraft=user;page=Page.AUTOMATION;return
@@ -1521,7 +1533,10 @@ class AssistantActivity : ComponentActivity() {
             }, modifier = Modifier.weight(1f)) { Text("Lưu mã hóa") }
             OutlinedButton(enabled = enabled, onClick = {
               val erased = vault.forget(); key = ""; credentialSaved = !erased
-              lifecycleScope.launch(Dispatchers.IO){runCatching{ProactiveStore(this@AssistantActivity).use{it.pauseAi(System.currentTimeMillis())}}}
+              lifecycleScope.launch(Dispatchers.IO){
+                runCatching{ProactiveStore(this@AssistantActivity).use{it.pauseAi(System.currentTimeMillis())}}
+                runCatching{GoalStore(this@AssistantActivity).use{it.pauseAll()}}
+              }
               status = if (erased) "Đã xóa cấu hình đã lưu." else "Không xác nhận được xóa cấu hình. Kiểm tra dữ liệu ứng dụng."
             }, modifier = Modifier.weight(1f)) { Text("Quên API key") }
           }
@@ -1584,7 +1599,14 @@ class AssistantActivity : ComponentActivity() {
                 }
               }
               Page.ARTIFACTS -> ArtifactWorkspace()
-              Page.EXTENSIONS -> ExtensionWorkspace(localTools,::config){goal,data->
+              Page.EXTENSIONS -> {
+                goalHandoff?.takeIf{it.engine==GoalEngine.MCP}?.let{h->
+                  Text("Bàn giao mục tiêu · "+h.instruction,style=MaterialTheme.typography.bodySmall)
+                  TextButton(onClick={goalHandoff=null}){Text("Bỏ liên kết mục tiêu")}
+                }
+                ExtensionWorkspace(localTools,::config){goal,data->
+                val h=goalHandoff?.takeIf{it.engine==GoalEngine.MCP}
+                if(h!=null){goalHandoffResult=h to data;true}else{
                 val cfg=config()
                 if(cfg==null||!localTools)false else{
                   val q="agent: "+goal
@@ -1593,9 +1615,25 @@ class AssistantActivity : ComponentActivity() {
                   if(ok)page=Page.MAIN
                   ok
                 }
+                }
+                }
               }
               Page.AUTOMATION -> {
                 RuntimeDiagnosticsPanel()
+                goalHandoff?.let{h->
+                  Text("Bàn giao đang chọn · "+h.instruction,style=MaterialTheme.typography.bodySmall)
+                  TextButton(onClick={goalHandoff=null}){Text("Bỏ liên kết")}
+                }
+                GoalWorkspace(localTools,webEnabled,goalDraft,{goalDraft=""},onHandoff={h->
+                  goalHandoff=h
+                  if(h.engine==GoalEngine.MCP){page=Page.EXTENSIONS}else{
+                    page=Page.MAIN;prompt="computer: "+h.instruction;AgentBackground.updateDraft(activeConversationId,prompt)
+                  }
+                },onUse={data->
+                  val next=if(prompt.isBlank())data else prompt+"\n"+data
+                  if(next.length<=AiPolicy.MAX_TEXT){prompt=next;AgentBackground.updateDraft(activeConversationId,prompt);page=Page.MAIN}
+                  else status="Ô chat quá dài; rút ngắn trước khi thêm."
+                })
                 ProactiveWorkspace(localTools,webEnabled,scheduleDraft,{scheduleDraft=""}){goal,data->
                   val cfg=config()
                   if(cfg==null||!localTools)false else{
@@ -1771,13 +1809,34 @@ class AssistantActivity : ComponentActivity() {
           Text("Đây là nhận xét của model và nhật ký thay đổi giao diện, không chứng minh công việc bên ngoài đã hoàn tất. Kiểm tra trước khi gửi AI.")
           SelectionContainer{Text(report)}
         }},confirmButton={TextButton(enabled=localTools&&task.owner==activeConversationId&&ComputerSession.state.value?.id==task.id,onClick={
+          val h=goalHandoff?.takeIf{it.engine==GoalEngine.DEVICE}
+          if(h!=null){goalHandoffResult=h to report;computerReview=null}else{
           val cfg=config()
           if(cfg!=null){
             val query="agent: "+task.goal+"\nTổng hợp kết quả Computer Use đã được tôi duyệt."
             val request=QueuedChat(java.util.UUID.randomUUID().toString(),"[Đính kèm] "+task.goal,cfg,false,input=query,appReadParts=listOf(report))
             if(submitBackground(request,consumeDraft=false)){computerReview=null;discardComputerTask()}
           }
-        }){Text("Gửi Agent Graph")}},dismissButton={TextButton(onClick={computerReview=null}){Text("Đóng")}})
+          }
+        }){Text(if(goalHandoff?.engine==GoalEngine.DEVICE)"Duyệt bàn giao mục tiêu" else "Gửi Agent Graph")}},dismissButton={TextButton(onClick={computerReview=null}){Text("Đóng")}})
+    }
+    goalHandoffResult?.let{(h,data)->
+      AlertDialog(onDismissRequest={if(!goalSaving)goalHandoffResult=null},title={Text("Bàn giao kết quả vào mục tiêu?")},
+        text={Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
+          Text(h.instruction);Text("Dữ liệu này được lưu riêng và có thể gửi đến model trong các bước phụ thuộc. Kiểm tra đúng mục tiêu; nội dung quá dài sẽ được rút gọn.")
+          SelectionContainer{Text(data.take(GoalPolicy.MAX_RESULT-100))}
+          if(goalSaving)LinearProgressIndicator(Modifier.fillMaxWidth())
+        }},confirmButton={TextButton(enabled=!goalSaving&&data.isNotBlank(),onClick={
+          goalSaving=true
+          lifecycleScope.launch{
+            try{
+              val ok=withContext(Dispatchers.IO){GoalStore(this@AssistantActivity).use{it.supply(h.goalId,h.stepId,data.take(GoalPolicy.MAX_RESULT-100))}}
+              if(ok){goalHandoffResult=null;goalHandoff=null;page=Page.AUTOMATION;runCatching{GoalWorker.kick(this@AssistantActivity)};status="Đã bàn giao kết quả."}
+              else status="Bước không còn chờ bàn giao; kiểm tra lại mục tiêu."
+            }catch(e:CancellationException){throw e}catch(_:Exception){status="Chưa lưu được kết quả bàn giao."}
+            finally{goalSaving=false}
+          }
+        }){Text("Lưu và tiếp tục")}},dismissButton={TextButton(enabled=!goalSaving,onClick={goalHandoffResult=null}){Text("Hủy")}})
     }
     if(computerDiscard)AlertDialog(onDismissRequest={computerDiscard=false},title={Text("Bỏ tác vụ Computer Use?")},
       text={Text("Xóa checkpoint thao tác riêng, không xóa hội thoại, dữ liệu ứng dụng hoặc credentials.")},

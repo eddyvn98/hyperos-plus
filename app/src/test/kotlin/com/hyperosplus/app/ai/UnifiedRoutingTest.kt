@@ -35,4 +35,10 @@ class UnifiedRoutingTest{
     assertTrue(UnifiedRouting.scheduleSuggestion("Theo dõi sản phẩm này và báo tôi"))
     assertFalse(UnifiedRouting.scheduleSuggestion("Mỗi ngày uống bao nhiêu nước?")) // informational question
   }
+  @Test fun unicodeReadCommandPreservesUrlCase(){
+    val url="https://example.com/FileABC.pdf?Code=AbC"
+    assertEquals(url,UnifiedRouting.naturalPage("ĐỌC "+url)?.url)
+    assertEquals(url,UnifiedRouting.naturalPage("Đọc "+url)?.url)
+    assertEquals(url,UnifiedRouting.naturalPage("đọc "+url)?.url)
+  }
 }

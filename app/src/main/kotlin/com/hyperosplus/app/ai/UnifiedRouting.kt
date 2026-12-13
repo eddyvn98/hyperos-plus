@@ -1,7 +1,5 @@
 package com.hyperosplus.app.ai
 
-import java.util.Locale
-
 /** Deterministic, zero-extra-model-call route selection shared by executor and task journal. */
 internal enum class AgentRoute(val label:String){
   ATTACHMENT("Dữ liệu đính kèm"),VIDEO("Video"),BROWSER_AGENT("Duyệt nhiều trang"),
@@ -13,7 +11,7 @@ internal object UnifiedRouting{
   private val depth=Regex("\\b(chi tiet|toan dien|nhieu buoc|nhieu nguon|tung buoc|kiem chung|kiem tra|phuong an|chuyen gia|chi phi|rui ro|trade.off|detailed|comprehensive)\\b")
   private val fast=Regex("^(?:xin chao|chao mimi|cam on|thanks|thank you|hello|hi)[.! ]*$")
   private val translate=Regex("^(?:dich (?:sang )?(?:tieng anh|tieng viet|tieng trung)|translate (?:to )?(?:english|vietnamese|chinese))\\s*:")
-  private val webRead=Regex("(?i)^\\s*(?:đọc|tóm tắt|phân tích|kiểm tra nội dung|read|summarize)\\s+(?:trang(?: web)?\\s+)?(https://[^\\s<>\\[\\]()]+)(?:\\s+.*)?$")
+  private val webRead=Regex("(?iu)^\\s*(?:đọc|tóm tắt|phân tích|kiểm tra nội dung|read|summarize)\\s+(?:trang(?: web)?\\s+)?(https://[^\\s<>\\[\\]()]+)(?:\\s+.*)?$")
   private val schedule=Regex("^(?:hay |giup toi )?(?:moi (?:ngay|tuan|thang|gio)|hang (?:ngay|tuan|thang|gio)|theo doi .{1,160} (?:va bao|bao toi|thong bao)|kiem tra .{1,160} (?:moi |hang )|every (?:day|week|hour)|monitor .{1,160} and (?:notify|alert))\\b")
   fun isSimple(text:String):Boolean{
     val q=SessionRecall.normalize(text.trim())
@@ -33,7 +31,7 @@ internal object UnifiedRouting{
   }
   fun naturalPage(text:String):BrowserQuery?{
     if(!WebResearchPolicy.allowed(text)||SessionRecall.explicit(text))return null
-    val m=webRead.matchEntire(text.lowercase(Locale.ROOT))?:return null
+    val m=webRead.matchEntire(text)?:return null
     val url=PublicPageBrowser.validated(m.groupValues[1].trimEnd('.',',',';',':'))?:return null
     return BrowserQuery(url.toString(),text)
   }

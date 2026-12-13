@@ -57,6 +57,8 @@ internal object TaskNotifications {
     COMPUTER("Computer Use · đã kết thúc","Mở chat để kiểm tra nhận xét và nhật ký thao tác."),
     SEARCH("Đã tìm video","Bấm để quay lại Agent."),
     RECOVERY("Mimi · Có tác vụ cần khôi phục","Mở hội thoại để tiếp tục hoặc xem tiến độ."),
+    GOAL_DONE("Mục tiêu đã chạy hết kế hoạch","Mở Tác vụ để xem kết quả và đánh giá."),
+    GOAL_INPUT("Mục tiêu cần bạn kiểm tra","Mở Tác vụ để duyệt bàn giao hoặc tiếp tục."),
     PROACTIVE("Tác vụ theo lịch có kết quả","Mở Tác vụ để xem báo cáo hoặc điều kiện theo dõi."),
     PROACTIVE_FAILED("Tác vụ theo lịch cần kiểm tra","Mở Tác vụ để xem trạng thái trước khi tiếp tục."),
     FAILED("Tác vụ chưa hoàn tất","Mở Agent để xem lý do và thử lại.")
