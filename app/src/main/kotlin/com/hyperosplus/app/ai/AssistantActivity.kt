@@ -1002,7 +1002,7 @@ class AssistantActivity : ComponentActivity() {
                 FilledTonalButton(enabled = enabled, onClick = {
                   openIntent(Intent(this@AssistantActivity, com.hyperosplus.app.inbox.InboxActivity::class.java))
                 }, modifier = Modifier.fillMaxWidth()) { Text("Hộp thư AI · việc cần chú ý") }
-                Mode.entries.forEach { item ->
+                Mode.entries.filter { it != Mode.COMPUTER }.forEach { item ->
                   val description = when (item) {
                     Mode.CHAT -> "Hỏi đáp và trao đổi"
                     Mode.SCREEN -> "Ảnh, PDF và chụp màn hình"

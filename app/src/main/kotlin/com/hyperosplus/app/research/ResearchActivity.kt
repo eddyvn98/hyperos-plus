@@ -37,6 +37,8 @@ class ResearchActivity : ComponentActivity() {
   private var mapQuery by mutableStateOf("")
   private var apps by mutableStateOf<List<AppEntry>>(emptyList())
   private var filter by mutableStateOf("Morphe")
+  private var eventProposals by mutableStateOf<List<com.hyperosplus.app.cloud.EventProposal>>(emptyList())
+  private var chosenEvents by mutableStateOf<Set<Int>>(emptySet())
   private var title by mutableStateOf("")
   private var start by mutableStateOf(OffsetDateTime.now().plusHours(1).withNano(0).toString())
   private var end by mutableStateOf(OffsetDateTime.now().plusHours(2).withNano(0).toString())
@@ -66,13 +68,28 @@ class ResearchActivity : ComponentActivity() {
     if (busy || goal.isBlank()) return
     val config = CredentialVault(this).load() ?: run { status = "Lưu cấu hình DashScope mã hóa trong Cài đặt AI."; return }
     val task = goal.trim(); val inputNotes = notes; val selectedModel = model.trim()
-    result = null; busy = true; status = "Đang nghiên cứu web..."
+    result = null; eventProposals = emptyList(); chosenEvents = emptySet(); busy = true; status = "Đang nghiên cứu web..."
     job = lifecycleScope.launch {
       try {
         result = ResearchClient.search(config, selectedModel, task, inputNotes)
         status = "Đã nhận kết quả cùng danh sách nguồn từ API. Cần đối chiếu giờ, giá và tuyến đường."
       } catch (e: CancellationException) { throw e }
       catch (_: Exception) { status = "Không có kết quả web có nguồn xác minh. Kiểm tra model Responses, endpoint và quyền web search." }
+      finally { busy = false }
+    }
+  }
+  private fun proposeEvents() {
+    val report = result ?: return
+    if (busy) return
+    val config = CredentialVault(this).load() ?: run { status = "Lưu cấu hình DashScope trước."; return }
+    busy = true; eventProposals = emptyList(); chosenEvents = emptySet()
+    job = lifecycleScope.launch {
+      try {
+        val proposed = com.hyperosplus.app.cloud.EventProposals.extract(config, report.text)
+        eventProposals = proposed.orEmpty()
+        status = if (proposed == null) "AI trả lịch không hợp lệ." else if (proposed.isEmpty()) "Chưa có đủ ngày, giờ bắt đầu/kết thúc và múi giờ rõ ràng." else "Đã đề xuất ${proposed.size} sự kiện. Chọn những lịch muốn tạo."
+      } catch (e: CancellationException) { throw e }
+      catch (_: Exception) { status = "Không tạo được đề xuất lịch." }
       finally { busy = false }
     }
   }
@@ -100,6 +117,20 @@ class ResearchActivity : ComponentActivity() {
             TextButton(onClick = { if (ResearchPolicy.validUrl(source.url)) open(Uri.parse(source.url)) }) { Text(source.title + "\n" + source.url, maxLines = 3) }
           }
           Button(enabled = !busy, onClick = { pdfPicker.launch("HyperOS-AI-report.pdf") }) { Text("Xuất PDF kèm nguồn") }
+          OutlinedButton(enabled = !busy, onClick = ::proposeEvents) { Text("AI đề xuất các sự kiện từ lịch trình") }
+          eventProposals.forEachIndexed { index, event ->
+            Row(Modifier.fillMaxWidth()) {
+              Checkbox(checked = index in chosenEvents, enabled = !busy, onCheckedChange = { selected ->
+                chosenEvents = if (selected) chosenEvents + index else chosenEvents - index
+              })
+              Column(Modifier.weight(1f)) { Text(event.title); Text(event.start + " – " + event.end, style = MaterialTheme.typography.bodySmall) }
+            }
+          }
+          if (eventProposals.isNotEmpty()) Button(enabled = !busy && chosenEvents.isNotEmpty(), onClick = {
+            val selected = eventProposals.filterIndexed { index, _ -> index in chosenEvents }
+            startActivity(Intent(this@ResearchActivity, com.hyperosplus.app.cloud.CloudActivity::class.java)
+              .putExtra("event_batch", com.hyperosplus.app.cloud.EventProposals.encode(selected)))
+          }) { Text("Duyệt ${chosenEvents.size} sự kiện trên lịch cloud") }
         }
         HorizontalDivider()
         Text("Kiểm tra địa điểm", style = MaterialTheme.typography.titleLarge)

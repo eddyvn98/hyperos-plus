@@ -51,6 +51,8 @@ class CloudActivity : ComponentActivity() {
   private var draft by mutableStateOf("")
   private var summary by mutableStateOf("")
   private var confirm by mutableStateOf("")
+  private var eventBatch by mutableStateOf<List<EventProposal>>(emptyList())
+  private var batchAttempted by mutableStateOf(false)
   private var title by mutableStateOf("")
   private var start by mutableStateOf(OffsetDateTime.now().plusHours(1).withNano(0).toString())
   private var end by mutableStateOf(OffsetDateTime.now().plusHours(2).withNano(0).toString())
@@ -91,6 +93,7 @@ class CloudActivity : ComponentActivity() {
     super.onCreate(savedInstanceState)
     window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
     enableEdgeToEdge()
+    eventBatch = intent.getStringExtra("event_batch")?.let(EventProposals::parse).orEmpty()
     title = intent.getStringExtra("title").orEmpty().take(200)
     intent.getStringExtra("start")?.take(40)?.let { start = it }
     intent.getStringExtra("end")?.take(40)?.let { end = it }
@@ -153,7 +156,7 @@ class CloudActivity : ComponentActivity() {
       try {
         val account = CloudClient.identity(value)
         credential = CloudCredential(value.provider, value.token, account)
-        page = if (teamsSession) "teams" else if (title.isNotBlank()) "calendar" else "mail"
+        page = if (teamsSession) "teams" else if (title.isNotBlank() || eventBatch.isNotEmpty()) "calendar" else "mail"
         status = "Đã kết nối $account. Chọn tác vụ để tải dữ liệu."
       } catch (e: CancellationException) { throw e }
       catch (_: Exception) { clear(); status = "Không xác minh được tài khoản hoặc thiếu quyền." }
@@ -183,15 +186,47 @@ class CloudActivity : ComponentActivity() {
       if (reply) draft = answer.text.take(4000) else summary = answer.text.take(2000)
     }
   }
+  private fun proposeCalendar() {
+    val text = mail?.let { "Subject: ${it.subject}\n${it.body}" } ?: chat?.text ?: return
+    val config = CredentialVault(this).load() ?: run { status = "Lưu cấu hình DashScope trước."; return }
+    runTask {
+      val proposal = EventProposals.extract(config, text)
+      if (proposal == null || proposal.isEmpty()) status = "Chưa đủ ngày, giờ hoặc múi giờ rõ ràng để đề xuất lịch."
+      else if (teamsSession) {
+        startActivity(Intent(this@CloudActivity, CloudActivity::class.java).putExtra("event_batch", EventProposals.encode(proposal)))
+      } else {
+        eventBatch = proposal; batchAttempted = false; page = "calendar"
+        status = "Kiểm tra các sự kiện AI đề xuất trước khi tạo."
+      }
+    }
+  }
+
   private fun send() {
     val action = confirm; confirm = ""
     val m = mail; val c = chat; val row = chatRow; val text = draft
     val eventTitle = title; val eventStart = start; val eventEnd = end
+    val batch = eventBatch.toList()
     runTask { account ->
       when (action) {
         "mail" -> if (m != null) { CloudClient.reply(account, m, text); draft = ""; mail = null; status = "API đã chấp nhận trả lời; chưa xác minh người nhận đã đọc." }
         "teams" -> if (c != null && row != null) { CloudClient.sendChat(account, row, c, text); draft = ""; chat = null; status = "Graph đã chấp nhận gửi tin nhắn." }
         "calendar" -> { CloudClient.calendar(account, eventTitle, eventStart, eventEnd); title = ""; status = "API đã tạo sự kiện trên lịch tài khoản." }
+        "batch" -> {
+          if (batchAttempted || batch.isEmpty()) return@runTask
+          batchAttempted = true
+          var completed = 0
+          try {
+            for (event in batch) {
+              CloudClient.calendar(account, event.title, event.start, event.end)
+              completed++
+              status = "Đã tạo $completed/${batch.size} sự kiện."
+            }
+            eventBatch = emptyList()
+          } catch (e: CancellationException) { throw e }
+          catch (_: Exception) {
+            status = "Đã xác nhận $completed/${batch.size} sự kiện. Bước tiếp theo có thể đã được API nhận. Dừng, kiểm tra lịch trước khi thử lại; không tự gửi lại."
+          }
+        }
       }
     }
   }
@@ -247,6 +282,17 @@ class CloudActivity : ComponentActivity() {
           }
           if (page == "calendar") {
             Text("Tạo sự kiện trên lịch mặc định của tài khoản, không mời người khác.")
+            if (eventBatch.isNotEmpty()) {
+              Text("Sự kiện đề xuất · ${eventBatch.size}", style = MaterialTheme.typography.titleMedium)
+              eventBatch.forEachIndexed { index, event ->
+                Row(Modifier.fillMaxWidth()) {
+                  Column(Modifier.weight(1f)) { Text(event.title); Text(event.start + " – " + event.end, style = MaterialTheme.typography.bodySmall) }
+                  TextButton(enabled = !busy && !batchAttempted, onClick = { eventBatch = eventBatch.filterIndexed { i, _ -> i != index } }) { Text("Bỏ") }
+                }
+              }
+              Button(enabled = !busy && !batchAttempted, onClick = { confirm = "batch" }) { Text("Tạo ${eventBatch.size} sự kiện đã duyệt") }
+              if (batchAttempted) Text("Đã thử gửi nhóm sự kiện. Kiểm tra lịch trước khi tạo lại.")
+            }
             OutlinedTextField(title, { title = it.take(200) }, enabled = !busy, label = { Text("Tiêu đề") }, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(start, { start = it.take(40) }, enabled = !busy, label = { Text("Bắt đầu ISO 8601") }, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(end, { end = it.take(40) }, enabled = !busy, label = { Text("Kết thúc ISO 8601") }, modifier = Modifier.fillMaxWidth())
@@ -259,17 +305,19 @@ class CloudActivity : ComponentActivity() {
       }
     }
     if (confirm.isNotBlank() && account != null) AlertDialog(onDismissRequest = { confirm = "" },
-      title = { Text(if (confirm == "calendar") "Xác nhận tạo lịch" else "Xác nhận gửi") },
+      title = { Text(if (confirm in setOf("calendar", "batch")) "Xác nhận tạo lịch" else "Xác nhận gửi") },
       text = { Text(account.account + "\n" + when (confirm) {
         "mail" -> "${mail?.recipient}\n${mail?.subject}\n\n$draft"
         "teams" -> "${chat?.target}\n\n$draft"
+        "batch" -> eventBatch.joinToString("\n\n") { it.title + "\n" + it.start + " – " + it.end }
         else -> "$title\n$start – $end"
       }) },
-      confirmButton = { TextButton(enabled = !busy, onClick = ::send) { Text(if (confirm == "calendar") "Tạo" else "Gửi") } },
+      confirmButton = { TextButton(enabled = !busy, onClick = ::send) { Text(if (confirm in setOf("calendar", "batch")) "Tạo" else "Gửi") } },
       dismissButton = { TextButton(onClick = { confirm = "" }) { Text("Hủy") } })
   }
   @Composable private fun DraftEditor(enabled: Boolean, canSend: Boolean, target: String) {
     OutlinedButton(enabled = enabled, onClick = { generate(false) }) { Text("Tóm tắt qua DashScope") }
+    OutlinedButton(enabled = enabled, onClick = ::proposeCalendar) { Text("Đề xuất lịch từ nội dung") }
     if (summary.isNotBlank()) SelectionContainer { Text(summary) }
     OutlinedTextField(instruction, { instruction = it.take(300) }, enabled = enabled, label = { Text("Ngôn ngữ / yêu cầu trả lời") }, modifier = Modifier.fillMaxWidth())
     Button(enabled = enabled, onClick = { generate(true) }) { Text("Tạo nháp qua DashScope") }
