@@ -36,8 +36,11 @@ internal object AiPolicy {
   fun validPhone(number: String) = Regex("\\+?[0-9]{3,18}").matches(number)
 
   fun validCalendar(start: String, end: String): Boolean = try {
-    val from = java.time.OffsetDateTime.parse(start).toInstant()
-    val to = java.time.OffsetDateTime.parse(end).toInstant()
+    val parsedStart = java.time.OffsetDateTime.parse(start)
+    val parsedEnd = java.time.OffsetDateTime.parse(end)
+    require(parsedStart.year in 2000..2100 && parsedEnd.year in 2000..2100)
+    val from = parsedStart.toInstant()
+    val to = parsedEnd.toInstant()
     val minutes = java.time.Duration.between(from, to).toMinutes()
     to > from && minutes in 1..10080
   } catch (_: Exception) { false }

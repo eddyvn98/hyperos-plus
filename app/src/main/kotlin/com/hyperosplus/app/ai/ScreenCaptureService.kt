@@ -151,7 +151,7 @@ class ScreenCaptureService : Service() {
   private fun cleanup() {
     handler.removeCallbacksAndMessages(null)
     if (registered) { runCatching { unregisterReceiver(receiver) }; registered = false }
-    reader?.setOnImageAvailableListener(null, null)
+    runCatching { reader?.setOnImageAvailableListener(null, null) }
     runCatching { display?.release() }; display = null
     runCatching { reader?.close() }; reader = null
     val current = projection

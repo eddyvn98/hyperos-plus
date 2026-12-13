@@ -1,7 +1,7 @@
 # AI Assistant alpha01 — local validation
 
 Baseline Quick Tools 9d1b8d19d689f1b5c9714895cd09fcc00f8c2df8; separate application ID com.hyperosplus.ai.
-Install alongside previous apps; do not uninstall or change security settings. Build lintDebug testDebugUnitTest assembleDebug. Expected JVM 10 (4 prior favorites + 3 AI policy tests + 3 parser tests), actual count required.
+Install alongside previous apps; do not uninstall or change security settings. Build lintDebug testDebugUnitTest assembleDebug. Expected JVM 11 (4 prior favorites + 3 AI policy tests + 4 parser tests), actual count required.
 
 A01 launch and setup, no key in source/manifest/logs/prefs/backup; restart requires key again unless explicitly saved encrypted. Test save/reload/forget; inspect prefs for ciphertext, not plaintext. Legacy and workspace-specific official Singapore HTTPS only, no redirects. Use user's key locally; never include it in report.
 A02 text chat in Vietnamese, four-turn memory, clear, cancel, invalid key, 429, offline, timeout, malformed response, model unavailable. Verify real endpoint/model with user's workspace.
@@ -21,5 +21,6 @@ A13 MediaProjection: allow/deny, switch to synthetic screen within countdown, ve
 A14 Assistant role: role availability, consent, gesture activation if supported, cancel, replace/revoke via Android settings. Ignore all system assist extras. No claim of always-on hotword or privileged access.
 A15 test dialer, SMS and calendar drafts and browser search using synthetic values. No automatic call/send/save. Reject USSD and arbitrary intents; confirm cancel and missing handlers.
 A16 verify share result and Process Text replacement only on editable caller after explicit tap. Test read-only caller and cancel.
-Remaining: richer SAF document indexing, streaming, broader automation triggers and safe intents. FLAG_SECURE is intentional on assistant UI to protect API keys/prompts; use UI hierarchy/test output rather than bypassing screenshot protection. No PC Connect/Desktop Mode. Do not bypass Android/HyperOS restrictions.
+A17 multi-document picker (up to 8 UTF-8 files), search locally, no document upload unless individually selected, reject oversized combined input, clear in-memory collection.
+Remaining: PDF/Office extraction, persistent document indexing, streaming, broader automation triggers and safe intents. FLAG_SECURE is intentional on assistant UI to protect API keys/prompts; use UI hierarchy/test output rather than bypassing screenshot protection. No PC Connect/Desktop Mode. Do not bypass Android/HyperOS restrictions.
 Return build logs, APK hash, exact commit, actual tests, redacted screenshots, and live API test status without credentials.

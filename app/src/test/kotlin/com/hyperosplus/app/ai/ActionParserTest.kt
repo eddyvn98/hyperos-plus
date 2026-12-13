@@ -23,6 +23,13 @@ class ActionParserTest {
     ).forEach { assertNull(ActionParser.parse(it)) }
   }
 
+  @Test fun dailyAndBatteryRulesAreBounded() {
+    assertEquals(PhoneAction.Remind(10, "Test", daily = true),
+      ActionParser.parse("""{"action":"remind_daily","minutes":10,"label":"Test"}"""))
+    assertEquals(PhoneAction.Remind(10, "Test", batteryBelow = 20),
+      ActionParser.parse("""{"action":"remind_if_battery_below","minutes":10,"label":"Test","batteryBelow":20}"""))
+    assertNull(ActionParser.parse("""{"action":"remind_if_battery_below","minutes":10,"label":"Test","batteryBelow":101}"""))
+  }
   @Test fun calendarRequiresOffsetsAndBoundedDuration() {
     assertTrue(AiPolicy.validCalendar("2027-01-01T10:00:00+07:00", "2027-01-01T11:00:00+07:00"))
     assertFalse(AiPolicy.validCalendar("2027-01-01T10:00:00", "2027-01-01T11:00:00"))
