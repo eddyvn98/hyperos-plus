@@ -393,6 +393,7 @@ class AssistantActivity : ComponentActivity() {
   private fun loadAgentWebHistory(incomingShare: Boolean) {
     lifecycleScope.launch {
       try {
+        historyMutex.withLock{
         val loaded = withContext(Dispatchers.IO) { agentWebStore.list() }
         val requested=(pendingResultChat ?: intent.takeIf{it.action==TaskNotifications.OPEN_CHAT}?.getStringExtra(TaskNotifications.OWNER))
         pendingResultChat=null
@@ -404,6 +405,7 @@ class AssistantActivity : ComponentActivity() {
         val shared=pendingShare ?: intent.takeIf { incomingShare }
         pendingShare=null
         if(shared!=null) importShare(shared)
+        }
       }catch(e:CancellationException){throw e}
       catch(_:Exception){historyError="Không đọc được lịch sử. Dữ liệu cũ được giữ nguyên; hãy mở lại ứng dụng.";status=historyError}
     }
@@ -709,6 +711,7 @@ class AssistantActivity : ComponentActivity() {
   private fun send(instruction: String = prompt) {
     if (busy || recording || captureRunning || capturePending || AgentSession.running.value || historyChanging || !agentWebHistoryReady) return
     val user = instruction.trim()
+    if(pendingPlan.isNotEmpty()){status="Hoàn thành hoặc hủy kế hoạch đang chờ xác nhận trước.";return}
     if(user.length>AiPolicy.MAX_TEXT){status="Yêu cầu vượt dung lượng nhập hiện tại. Tách thành các lượt; nội dung vẫn trong ô nhập.";return}
     if(attachmentLabel.isNotBlank()&&image==null&&source.isBlank()&&documents.isEmpty()){status="Tệp chưa đọc được. Bỏ đính kèm hoặc chọn lại.";return}
     val hasAttachment=image!=null||source.isNotBlank()||documents.isNotEmpty()
@@ -861,11 +864,11 @@ class AssistantActivity : ComponentActivity() {
   private fun enqueueChat(user:String,cfg:AiConfig){
     submitBackground(QueuedChat(java.util.UUID.randomUUID().toString(),user,cfg,webEnabled))
   }
-  private fun submitBackground(request:QueuedChat):Boolean{
+  private fun submitBackground(request:QueuedChat,consumeDraft:Boolean=true):Boolean{
     if(!agentWebHistoryReady||historyChanging||busy||recording||captureRunning||capturePending||AgentSession.running.value)return false
     val original=prompt
-    prompt=""
-    val accepted=AgentBackground.submit(this,agentWebSnapshot().copy(draft=""),request)
+    if(consumeDraft)prompt=""
+    val accepted=AgentBackground.submit(this,agentWebSnapshot(),request)
     if(!accepted){prompt=original;status="Android chưa cho phép khởi động Agent hoặc hội thoại đang dừng. Thử lại.";return false}
     if((activeRun()?.pending?.size?:0)>1)status="Đã xếp hàng yêu cầu."
     return true
@@ -934,7 +937,7 @@ class AssistantActivity : ComponentActivity() {
     }
     val cfg=config()?:return
     page=Page.MAIN
-    submitBackground(QueuedChat(java.util.UUID.randomUUID().toString(),job.question,cfg,false,recovery=job))
+    submitBackground(QueuedChat(java.util.UUID.randomUUID().toString(),job.question,cfg,false,recovery=job),consumeDraft=false)
   }
   private var pendingExport:String?=null
   private val responseExport=registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")){uri->

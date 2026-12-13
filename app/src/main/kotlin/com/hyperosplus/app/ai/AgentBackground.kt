@@ -8,6 +8,8 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.IBinder
+import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -48,6 +50,7 @@ internal object AgentBackground {
   fun detach(observer:Observer){listeners.remove(observer)}
   private fun publish(run:ConversationRun,items:List<AgentWebConversation>?=null,finished:Boolean=false){
     revision++
+    service?.pulse()
     listeners.toList().forEach{listener->runCatching{listener.changed(run,items,finished)}}
   }
   fun updateDraft(owner:String,draft:String){runs[owner]?.draft=draft}
@@ -93,19 +96,25 @@ internal object AgentBackground {
     if(old?.let{it.stopped||it.finishing}==true)return false
     val gate=foreground(app!!)?:return false
     val run=old?:ConversationRun(initial.id,initial).also{runs[initial.id]=it}
-    run.pending.addLast(request);run.draft=""
+    run.pending.addLast(request);run.draft=initial.draft
     publish(run)
     if(old!=null){scope.launch{try{persist(run)}catch(_:Exception){run.status="Chưa lưu được yêu cầu chờ.";publish(run)}};return true}
-    run.job=scope.launch{execute(run,gate)}
+    run.job=scope.launch(start=CoroutineStart.UNDISPATCHED){execute(run,gate)}
     updateService()
     return true
   }
   /** All writes for a running session use the same lock as history switching/deletion. */
   suspend fun saveLocked(run:ConversationRun):List<AgentWebConversation>{
     val db=checkNotNull(store)
-    val base=run.lastSaved?:AgentWebConversation(id=run.owner)
-    val snap=run.snapshot(base)
-    val items=withContext(Dispatchers.IO){db.upsert(snap)}
+    val previous=run.lastSaved
+    val snap=run.snapshot(previous?:run.metadata)
+    val items=withContext(Dispatchers.IO){
+      when{
+        previous!=null&&previous==snap.copy(updatedAt=previous.updatedAt)->db.list()
+        previous!=null&&previous.turns===snap.turns&&previous.digest==snap.digest->db.updateWorkingState(snap)
+        else->db.upsert(snap)
+      }
+    }
     run.lastSaved=snap
     return items
   }
@@ -123,11 +132,14 @@ internal object AgentBackground {
   private suspend fun execute(run:ConversationRun,gate:CompletableDeferred<Unit>){
     val ctx=checkNotNull(app);val db=checkNotNull(store)
     var terminal:TaskNotifications.Kind?=null
-    var requestId=""
+    var requestId=run.pending.firstOrNull()?.id.orEmpty()
     try{
       // Save queued text before starting any network calls. No keys are persisted.
       persist(run)
-      try{withTimeout(12_000L){gate.await()}}catch(e:TimeoutCancellationException){throw AiFailure("Dịch vụ nền chưa khởi động. Yêu cầu được giữ lại để gửi sau.")}
+      try{withTimeout(12_000L){gate.await()}}catch(e:TimeoutCancellationException){
+        if(starting===gate){starting=null;gate.completeExceptionally(AiFailure("Dịch vụ nền không phản hồi."))}
+        throw AiFailure("Dịch vụ nền chưa khởi động. Yêu cầu được giữ lại để gửi sau.")
+      }
       while(run.pending.isNotEmpty()&&!run.stopped){
         terminal=null
         val request=run.pending.removeFirst();run.current=request;requestId=request.id
@@ -140,6 +152,12 @@ internal object AgentBackground {
           val cfg=request.config
           val memoryRevision=MemoryEngine.revision(ctx)
           var usedWeb=false
+          var lastUi=0L;var lastCheckpoint=SystemClock.elapsedRealtime()
+          suspend fun streamProgress(force:Boolean=false){
+            val now=SystemClock.elapsedRealtime()
+            if(force||now-lastUi>=50){lastUi=now;publish(run)}
+            if(now-lastCheckpoint>=15_000&&run.answer.isNotBlank()){lastCheckpoint=now;persist(run)}
+          }
           if(request.creative!=null||request.recovery!=null){
             run.mascot=MascotState.WORK;publish(run)
             val artifact=if(request.recovery!=null){
@@ -170,7 +188,7 @@ internal object AgentBackground {
                     }
                     run.answer=output.toString()
                   }
-                };publish(run)
+                };streamProgress(u !is WebUpdate.Text)
               }
             }else{
               run.mascot=MascotState.THINK;run.status=if(wantsWeb)"Không tra cứu web trong lượt này." else "";publish(run)
@@ -182,7 +200,7 @@ internal object AgentBackground {
                   is StreamUpdate.Delta->{output.append(u.text);run.answer=output.toString();run.mascot=MascotState.WRITE}
                   is StreamUpdate.Usage->run.tokens=u.tokens
                   StreamUpdate.Done->Unit
-                };publish(run)
+                };streamProgress(u !is StreamUpdate.Delta)
               }
             }
           }
@@ -197,7 +215,7 @@ internal object AgentBackground {
           run.digest=withContext(Dispatchers.Default){SessionContext.afterCompleted(completed,digest)}
           run.current=null;run.mascot=MascotState.DONE
           persist(run)
-          completedVideo?.let{artifact->withContext(Dispatchers.IO){VideoRecovery.forget(ctx,artifact.id)}}
+          completedVideo?.let{artifact->withContext(Dispatchers.IO){runCatching{VideoRecovery.forget(ctx,artifact.id)}}}
           terminal=TaskNotifications.Kind.CHAT
           if(request.plain&&memoryRevision>=0&&memoryJob?.isActive!=true){
             val learned=if(usedWeb)"" else run.answer
@@ -234,6 +252,19 @@ internal object AgentBackground {
 /** Same process, non-exported, no automatic restart or boot trigger. */
 internal class AgentBackgroundService:Service(){
   private val manager get()=getSystemService(NotificationManager::class.java)
+  private var wake:PowerManager.WakeLock?=null
+  private var lastWake=0L
+  /** Only hold CPU while explicit work exists. Renewable, bounded lease; no battery-policy bypass. */
+  fun pulse(){
+    if(AgentBackground.count()==0)return
+    val now=SystemClock.elapsedRealtime()
+    if(wake?.isHeld==true&&now-lastWake<10*60_000L)return
+    runCatching{
+      val lock=wake?:getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"HyperOSAI:agent").apply{setReferenceCounted(false)}.also{wake=it}
+      lock.acquire(30*60_000L);lastWake=now
+    }
+  }
+  private fun releaseWake(){runCatching{if(wake?.isHeld==true)wake?.release()};wake=null}
   override fun onBind(intent:Intent?):IBinder?=null
   override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
     manager.createNotificationChannel(NotificationChannel(CHANNEL,"Agent đang xử lý",NotificationManager.IMPORTANCE_LOW))
@@ -257,8 +288,8 @@ internal class AgentBackgroundService:Service(){
       .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
       .addAction(0,"Dừng tất cả",stop).build()
   }
-  fun updateCount(count:Int){runCatching{manager.notify(ID,notification(count))}}
-  fun finishWhenIdle(){stopForeground(STOP_FOREGROUND_REMOVE);stopSelf()}
-  override fun onDestroy(){AgentBackground.destroyed(this);super.onDestroy()}
+  fun updateCount(count:Int){pulse();runCatching{manager.notify(ID,notification(count))}}
+  fun finishWhenIdle(){releaseWake();stopForeground(STOP_FOREGROUND_REMOVE);stopSelf()}
+  override fun onDestroy(){releaseWake();AgentBackground.destroyed(this);super.onDestroy()}
   companion object{private const val CHANNEL="agent_background_work";private const val ID=241}
 }

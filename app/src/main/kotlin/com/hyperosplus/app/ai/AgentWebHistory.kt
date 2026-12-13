@@ -197,6 +197,14 @@ internal class AgentWebHistoryStore(context: Context) {
     summaries(db)
   }
   suspend fun upsert(item:AgentWebConversation)=mutate{put(it,item)}
+  /** Draft/partial checkpoints need not scan or reindex unchanged historical turns. */
+  suspend fun updateWorkingState(item:AgentWebConversation)=mutate{db->
+    val values=ContentValues().apply{
+      put("draft",item.draft);put("active_user",item.activeUser);put("active_answer",item.activeAnswer)
+      put("updated",item.updatedAt);put("queued_text",JSONArray(item.queued).toString())
+    }
+    check(db.update("sessions",values,"id=?",arrayOf(item.id))==1){"Session missing"}
+  }
   suspend fun remove(id:String)=mutate{it.delete("recall_index","session_id=?",arrayOf(id));it.delete("sessions","id=?",arrayOf(id))}
   suspend fun clear()=mutate{it.delete("recall_index",null,null);it.delete("sessions",null,null)}
   suspend fun rename(id:String,title:String)=mutate{db->
