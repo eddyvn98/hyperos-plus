@@ -109,7 +109,7 @@ class InboxListener : NotificationListenerService() {
       if (action.semanticAction != Notification.Action.SEMANTIC_ACTION_REPLY) return@mapNotNull null
       val target = action.actionIntent ?: return@mapNotNull null
       val input = action.remoteInputs?.singleOrNull()?.takeIf { it.allowFreeFormInput } ?: return@mapNotNull null
-      if (target.creatorPackage != sbn.packageName) return@mapNotNull null
+      if (target.creatorPackage != sbn.packageName || target.isImmutable) return@mapNotNull null
       Reply(target, input)
     }
     val reply = replies.singleOrNull()

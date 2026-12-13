@@ -37,6 +37,9 @@ class InboxActivity : ComponentActivity() {
   private var sending by mutableStateOf(false)
   private var busy by mutableStateOf(false)
   private var job: Job? = null
+  private val alertPermission = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { granted ->
+    status = if (granted) "Đã cấp quyền cảnh báo." else "Chưa cấp quyền cảnh báo."
+  }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -89,6 +92,7 @@ class InboxActivity : ComponentActivity() {
           TextButton(onClick = { settings = !settings }) { Text(if (settings) "Xong" else "Quyền") }
         }
         Text("Hộp thư AI", style = MaterialTheme.typography.headlineMedium)
+        if (!com.hyperosplus.app.ai.Reminders.allowed(this@InboxActivity)) OutlinedButton(onClick = { alertPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS) }) { Text("Bật cảnh báo việc quan trọng") }
         if (!connected) OutlinedButton(onClick = {
           runCatching { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
         }) { Text("Bật Notification Access") }
@@ -130,11 +134,11 @@ class InboxActivity : ComponentActivity() {
           Text(InboxPolicy.sources[current.pkg].orEmpty(), color = MaterialTheme.colorScheme.primary)
           Text(current.title, style = MaterialTheme.typography.titleLarge)
           SelectionContainer { Text(current.text) }
-          OutlinedButton(enabled = !busy, onClick = { generate(false) }) { Text("Tóm tắt tiếng Việt") }
+          OutlinedButton(enabled = !busy, onClick = { generate(false) }) { Text("Tóm tắt qua DashScope") }
           if (summary.isNotBlank()) SelectionContainer { Text(summary) }
           OutlinedTextField(instruction, { instruction = it.take(300) }, label = { Text("Ngôn ngữ / cách trả lời") },
             modifier = Modifier.fillMaxWidth(), enabled = !busy)
-          Button(enabled = !busy, onClick = { generate(true) }) { Text("Tạo bản nháp AI") }
+          Button(enabled = !busy, onClick = { generate(true) }) { Text("Tạo nháp qua DashScope") }
           OutlinedTextField(draft, { draft = it.take(2400) }, label = { Text("Bản nháp (có thể sửa)") },
             modifier = Modifier.fillMaxWidth(), minLines = 3, enabled = !busy)
           Button(enabled = !busy && current.canReply && InboxPolicy.validDraft(draft) && items.any { it.id == current.id },

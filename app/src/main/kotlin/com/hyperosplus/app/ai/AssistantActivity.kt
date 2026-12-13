@@ -605,10 +605,8 @@ class AssistantActivity : ComponentActivity() {
       is PhoneAction.Dial -> openIntent(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", action.number, null)))
       is PhoneAction.DraftSms -> openIntent(Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", action.number, null))
         .putExtra("sms_body", action.message))
-      is PhoneAction.CalendarDraft -> openIntent(Intent(Intent.ACTION_INSERT, android.provider.CalendarContract.Events.CONTENT_URI)
-        .putExtra(android.provider.CalendarContract.Events.TITLE, action.title)
-        .putExtra(android.provider.CalendarContract.EXTRA_EVENT_BEGIN_TIME, java.time.OffsetDateTime.parse(action.start).toInstant().toEpochMilli())
-        .putExtra(android.provider.CalendarContract.EXTRA_EVENT_END_TIME, java.time.OffsetDateTime.parse(action.end).toInstant().toEpochMilli()))
+      is PhoneAction.CalendarDraft -> openIntent(Intent(this, com.hyperosplus.app.calendar.CalendarActivity::class.java)
+        .putExtra("title", action.title).putExtra("start", action.start).putExtra("end", action.end))
       is PhoneAction.WebSearch -> openIntent(Intent(Intent.ACTION_VIEW, Uri.Builder().scheme("https").authority("www.google.com")
         .path("search").appendQueryParameter("q", action.query).build()))
       is PhoneAction.Answer -> false
@@ -984,6 +982,7 @@ class AssistantActivity : ComponentActivity() {
               }
               Page.TOOLS -> {
                 Text("Chọn cách làm việc", style = MaterialTheme.typography.headlineSmall)
+                OutlinedButton(enabled = enabled, onClick = { openIntent(Intent(this@AssistantActivity, com.hyperosplus.app.calendar.CalendarActivity::class.java)) }, modifier = Modifier.fillMaxWidth()) { Text("Tạo lịch trực tiếp") }
                 FilledTonalButton(enabled = enabled, onClick = {
                   openIntent(Intent(this@AssistantActivity, com.hyperosplus.app.inbox.InboxActivity::class.java))
                 }, modifier = Modifier.fillMaxWidth()) { Text("Hộp thư AI · việc cần chú ý") }
@@ -1065,7 +1064,7 @@ class AssistantActivity : ComponentActivity() {
                 " Nhãn nhắc được lưu cục bộ cho đến khi chạy/hủy; Android có thể trì hoãn.")
               is PhoneAction.Dial -> Text("Mở trình gọi điện với số ${action.number}. Bạn tự bấm gọi.")
               is PhoneAction.DraftSms -> Text("Mở bản nháp SMS tới ${action.number}:\n${action.message}\nBạn tự gửi.")
-              is PhoneAction.CalendarDraft -> Text("Mở bản nháp lịch: ${action.title}\n${action.start} – ${action.end}\nBạn tự lưu.")
+              is PhoneAction.CalendarDraft -> Text("Mở bản nháp lịch: ${action.title}\n${action.start} – ${action.end}\nChọn lịch và xác nhận trong HyperOS AI.")
               is PhoneAction.WebSearch -> Text("Mở Google Search trong trình duyệt: ${action.query}")
               is PhoneAction.Answer -> Text(action.text)
             }

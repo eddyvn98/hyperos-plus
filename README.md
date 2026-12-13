@@ -30,3 +30,5 @@ Completion requires a submitted search, known result marker and exact local quer
 
 ## Alpha04 — proactive inbox (first slice)
 Optional per-source Gmail/Outlook/Teams/Zalo notification reading, local priority heuristic, separate remembered automatic DashScope consent, in-memory summaries and editable draft/reply via a fresh original RemoteInput action. Not full mailbox access; no background screenshot monitoring, in-place translation overlay, OAuth mail/calendar, or unrestricted cross-app agent yet. Explicit send confirmation; dispatch is not delivery. Bank/crypto and all other packages excluded from this inbox. Work data requires organizational authorization. No notification body persisted by this module. Source not built/tested yet.
+
+Alpha04 calendar addition: local writable Android calendars only, user chooses account and confirms event. Google/Outlook cloud sync depends on installed sync adapter. No OAuth connector, guest invites, or cloud confirmation yet.
