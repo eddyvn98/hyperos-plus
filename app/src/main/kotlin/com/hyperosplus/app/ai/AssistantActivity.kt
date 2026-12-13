@@ -75,8 +75,9 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.IconButton
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.MoreHoriz
-import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -440,7 +441,7 @@ class AssistantActivity : ComponentActivity() {
   }
 
   private fun regenerateAgentWeb() {
-    if (busy || lastUser.isBlank() || lastUser.startsWith("[Đính kèm]") || ChatIntent.nativeAction(lastUser) || MediaPolicy.linkIn(lastUser)!=null || AppReadPolicy.targets(lastUser).isNotEmpty()) return
+    if (busy || image!=null || source.isNotBlank() || documents.isNotEmpty() || lastUser.isBlank() || lastUser.startsWith("[Đính kèm]") || ChatIntent.nativeAction(lastUser) || MediaPolicy.linkIn(lastUser)!=null || AppReadPolicy.targets(lastUser).isNotEmpty()) return
     val request = lastUser
     if (history.lastOrNull()?.user == request && history.lastOrNull()?.assistant == answer) history = history.dropLast(1)
     answer = ""
@@ -657,12 +658,18 @@ class AssistantActivity : ComponentActivity() {
 
   private fun send(instruction: String = prompt) {
     if (busy || recording || captureRunning || capturePending || AgentSession.running.value) return
-    val cfg = config() ?: return
     val user = instruction.trim()
     val hasAttachment=image!=null||source.isNotBlank()||documents.isNotEmpty()
-    if(!hasAttachment && ChatIntent.capture(user)){requestScreenCapture();return}
-    if(!hasAttachment && ChatIntent.localSearch(user)){showLocalSearch=true;searchQuery=user.substringAfter(":").trim().take(120);return}
+    if(!hasAttachment && ChatIntent.capture(user)){
+      if(skillEnabled(Mode.SCREEN))requestScreenCapture() else status="Bật quyền đọc hình trong Bảo mật và quyền."
+      return
+    }
+    if(!hasAttachment && ChatIntent.localSearch(user)){
+      if(skillEnabled(Mode.SEARCH)){showLocalSearch=true;searchQuery=user.substringAfter(":").trim().take(120)} else status="Bật tìm kiếm trên máy trong Bảo mật và quyền."
+      return
+    }
     if(!hasAttachment && skillEnabled(Mode.COMPUTER)) ChatIntent.videoQuery(user)?.let { computerQuery=it;requestComputerTask();return }
+    val cfg = config() ?: return
     val currentMode=if(!hasAttachment && skillEnabled(Mode.AGENT) && ChatIntent.nativeAction(user)) Mode.AGENT else Mode.CHAT
     if(!hasAttachment && currentMode==Mode.CHAT) MediaPolicy.fromPrompt(user)?.let { url ->
       mediaPending=url to false;mediaQuestion=user;return
@@ -685,6 +692,7 @@ class AssistantActivity : ComponentActivity() {
     proposal = null
     selectedApp = null
     appMatches = emptyList()
+    if(!hasAttachment)replaceTextAllowed=false
     answer = ""
     lastUser = (if(hasAttachment)"[Đính kèm] " else "")+user.ifBlank { if (attachment != null) "Phân tích ảnh" else "Tóm tắt văn bản" }
     prompt = ""
@@ -982,7 +990,7 @@ class AssistantActivity : ComponentActivity() {
 
   private fun requestComputerTask() {
     if (busy || recording || captureRunning || capturePending || AgentSession.running.value) return
-    if (!AgentSession.connected.value) { status = "Bật Mobile Agent trong Accessibility trước."; return }
+    if (!AgentSession.connected.value) { status = "Bật Mobile Agent trong Accessibility trước."; openAccessibilitySettings(); return }
     if (!Reminders.allowed(this)) {
       notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
       return
@@ -1004,13 +1012,12 @@ class AssistantActivity : ComponentActivity() {
       ?: installed.firstOrNull { it.component.substringBefore('/')==AgentPolicy.TARGET }
     if(target==null){status="Chưa tìm thấy Morphe hoặc YouTube.";return}
     val ok = AgentSession.service?.startTask(cfg, query,target.component.substringBefore('/')) { AppCatalog.launch(this, target.component) } == true
-    status = if (ok) "" else "Không bắt đầu được tác vụ. Kiểm tra quyền và thông báo."
+    status = if (ok) "Đang tìm video trên "+target.label else "Không bắt đầu được tác vụ. Kiểm tra quyền và thông báo."
   }
 
   @OptIn(ExperimentalMaterial3Api::class)
   @Composable
   private fun Screen() {
-    val connected by AgentSession.connected.collectAsState()
     val agentRunning by AgentSession.running.collectAsState()
     val agentStatus by AgentSession.status.collectAsState()
     val mediaTask by MediaTasks.state.collectAsState()
@@ -1133,7 +1140,7 @@ class AssistantActivity : ComponentActivity() {
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){
                   if(task.phase=="running") TextButton(onClick={AgentSession.service?.pauseRead()}){Text("Tạm dừng")}
                   if(task.phase=="paused") TextButton(enabled=task.owner==activeConversationId&&!busy,onClick={if(AgentSession.service?.resumeRead()!=true)status="Không thể tiếp tục."}){Text("Tiếp tục")}
-                  if(task.collected.isNotEmpty()&&task.phase!="running") TextButton(onClick={readInstruction=task.instruction;reviewAppRead=true}){Text("Xem nội dung")}
+                  if(task.collected.isNotEmpty()&&task.phase!="running") TextButton(enabled=task.owner==activeConversationId&&!busy,onClick={readInstruction=task.instruction;reviewAppRead=true}){Text("Xem nội dung")}
                   TextButton(onClick={AgentSession.service?.cancelRead()}){Text("Hủy")}
                 }
               }
@@ -1157,7 +1164,7 @@ class AssistantActivity : ComponentActivity() {
             if (mode == Mode.CHAT) {
               AgentWebMessageList(history, lastUser, answer, busy,
                 onCopy = ::copy, onRegenerate = ::regenerateAgentWeb,
-                canRegenerate=!lastUser.startsWith("[Đính kèm]")&&!ChatIntent.nativeAction(lastUser)&&MediaPolicy.linkIn(lastUser)==null&&AppReadPolicy.targets(lastUser).isEmpty())
+                canRegenerate=attachmentLabel.isBlank()&&!lastUser.startsWith("[Đính kèm]")&&!ChatIntent.nativeAction(lastUser)&&MediaPolicy.linkIn(lastUser)==null&&AppReadPolicy.targets(lastUser).isEmpty())
               if(pendingPlan.isNotEmpty()) AgentSettingsGroup {
                 Text("Kế hoạch · "+pendingPlan.size+" bước",modifier=Modifier.padding(14.dp),style=MaterialTheme.typography.titleMedium)
                 pendingPlan.forEachIndexed{index,step->Text((index+1).toString()+". "+describeAction(step),modifier=Modifier.padding(horizontal=14.dp,vertical=4.dp))}
@@ -1261,7 +1268,7 @@ class AssistantActivity : ComponentActivity() {
                     Text("Nội dung ứng dụng chỉ gửi sau khi bạn duyệt. Agent không tự cấp quyền, gửi tin hoặc mở ứng dụng ngoài phạm vi cho phép.",
                       style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     AgentSettingsGroup {
-                      AgentSkill.entries.filter{it in setOf(AgentSkill.SCREEN,AgentSkill.VOICE,AgentSkill.COMPUTER,AgentSkill.PHONE,AgentSkill.TEXT)}.forEachIndexed{index,skill->
+                      AgentSkill.entries.forEachIndexed{index,skill->
                         if(index>0)SettingsDivider()
                         Row(Modifier.fillMaxWidth().padding(12.dp),verticalAlignment=Alignment.CenterVertically){
                           Text(skill.title,Modifier.weight(1f));Switch(skillEnabled(Mode.valueOf(skill.modeName)),{setSkillEnabled(skill,it)},enabled=enabled)
@@ -1336,7 +1343,7 @@ class AssistantActivity : ComponentActivity() {
         text={Text(targets.joinToString(", "){AppReadPolicy.apps.getValue(it)}+". Agent sẽ mở lần lượt, đọc một màn hình hiển thị mỗi app, không click vào tin nhắn, không gửi gì. Bạn có thể tạm dừng từ thông báo hoặc mở lại chat. Nội dung chỉ ở RAM cho tới khi bạn duyệt gửi AI.")},
         confirmButton={TextButton(onClick={
           appReadPending=null
-          if(!AgentSession.connected.value)status="Bật Mobile Agent trong Accessibility trước."
+          if(!AgentSession.connected.value){status="Bật Mobile Agent trong Accessibility trước.";openAccessibilitySettings()}
           else if(!Reminders.allowed(this@AssistantActivity))notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
           else if(AppReadSession.state.value!=null)status="Hủy hoặc xem tác vụ đọc ứng dụng trước."
           else if(AgentSession.service?.startRead(activeConversationId,instruction,targets)==true){prompt="";status="Đang đọc ứng dụng."}
