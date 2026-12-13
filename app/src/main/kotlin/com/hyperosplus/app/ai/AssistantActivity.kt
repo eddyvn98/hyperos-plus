@@ -152,6 +152,8 @@ class AssistantActivity : ComponentActivity() {
   private var showConnectionAdvanced by mutableStateOf(false)
   private var webEnabled by mutableStateOf(false)
   private var autoFastModel by mutableStateOf(false)
+  private var semanticHistory by mutableStateOf(false)
+  private var semanticSaving by mutableStateOf(false)
   private var scheduleDraft by mutableStateOf("")
   private var goalDraft by mutableStateOf("")
   private var goalHandoff by mutableStateOf<GoalHandoff?>(null)
@@ -310,6 +312,7 @@ class AssistantActivity : ComponentActivity() {
     startRecent = agentWebPrefs.getBoolean("start_recent", true)
     webEnabled = agentWebPrefs.getBoolean("web_research", false)
     autoFastModel = agentWebPrefs.getBoolean("auto_fast_model", false)
+    semanticHistory = HistorySemantic.enabled(this)
     completionAlerts=TaskNotifications.enabled(this)
     completionAvailable=TaskNotifications.available(this)
     loadAgentWebHistory(intent.action in setOf(Intent.ACTION_SEND, Intent.ACTION_PROCESS_TEXT))
@@ -1510,6 +1513,33 @@ class AssistantActivity : ComponentActivity() {
                         }
                         Switch(autoFastModel,{value->autoFastModel=value;agentWebPrefs.edit().putBoolean("auto_fast_model",value).apply()},enabled=enabled)
                       }
+                      SettingsDivider()
+                      Row(Modifier.fillMaxWidth().padding(16.dp),verticalAlignment=Alignment.CenterVertically){
+                        Column(Modifier.weight(1f)){
+                          Text("Tìm lịch sử theo ngữ nghĩa")
+                          Text("Tự lập chỉ mục dần các đoạn chat phù hợp bằng embedding tại endpoint AI. Đoạn chat được gửi đến dịch vụ embedding, có thể tính phí. Tắt sẽ ngừng gửi mới và xóa chỉ mục vector cục bộ; tìm từ khóa vẫn hoạt động.",style=MaterialTheme.typography.bodySmall)
+                        }
+                        Switch(semanticHistory,{value->
+                          semanticSaving=true
+                          lifecycleScope.launch{
+                            try{
+                              val stored=withContext(Dispatchers.IO){HistorySemantic.enable(this@AssistantActivity,value)}
+                              check(stored)
+                              semanticHistory=value
+                              if(!value)withContext(Dispatchers.IO){agentWebStore.clearSemantic()}
+                            }catch(e:CancellationException){throw e}catch(_:Exception){status="Chưa cập nhật hoặc xóa được chỉ mục. Kiểm tra lại cài đặt."}
+                            finally{semanticHistory=HistorySemantic.enabled(this@AssistantActivity);semanticSaving=false}
+                          }
+                        },enabled=enabled&&!semanticSaving)
+                      }
+                      TextButton(enabled=enabled&&!semanticSaving,onClick={
+                        semanticSaving=true
+                        lifecycleScope.launch{
+                          try{HistorySemantic.invalidate();withContext(Dispatchers.IO){agentWebStore.clearSemantic()};status="Đã xóa chỉ mục vector; lịch sử gốc giữ nguyên. Nếu đang bật, chỉ mục sẽ được tạo lại dần."}
+                          catch(e:CancellationException){throw e}catch(_:Exception){status="Chưa xóa được chỉ mục."}
+                          finally{semanticSaving=false}
+                        }
+                      }){Text("Xóa chỉ mục ngữ nghĩa")}
                     }
                   }
                   AgentSettingsSection.CONNECTION -> {

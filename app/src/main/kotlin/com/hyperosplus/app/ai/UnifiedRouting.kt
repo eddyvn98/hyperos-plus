@@ -25,6 +25,7 @@ internal object UnifiedRouting{
   }
   fun graph(text:String):Boolean{
     if(AgentGraph.requested(text))return true
+    if(UnifiedIntelligence.continuation(text))return false
     if(text.length !in 1..6000||isSimple(text)||SessionRecall.explicit(text))return false
     val q=SessionRecall.normalize(text)
     return complex.containsMatchIn(q)&&(depth.containsMatchIn(q)||q.length>=220)

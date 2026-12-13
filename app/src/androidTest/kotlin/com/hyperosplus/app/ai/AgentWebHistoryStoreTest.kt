@@ -107,6 +107,7 @@ class AgentWebHistoryStoreTest {
     try{writer.upsert(original)}finally{writer.close()}
     android.database.sqlite.SQLiteDatabase.openDatabase(context.getDatabasePath("agent_sessions.db").path,null,
       android.database.sqlite.SQLiteDatabase.OPEN_READWRITE).use{db->
+      db.execSQL("DROP TABLE semantic_recall")
       db.execSQL("DROP TABLE interactive_state")
       db.version=6
     }
@@ -117,6 +118,36 @@ class AgentWebHistoryStoreTest {
       val key=InteractiveStateCodec.key(0,"form")
       reader.saveUiState(owner,0,key,mapOf("v" to "true"))
       assertEquals(mapOf("v" to "true"),reader.uiState(owner,0,key))
+    }finally{reader.close()}
+  }
+  @Test fun migrateV7AndSemanticVectorsCascade()=runBlocking{
+    val owner="semantic-old";val ns="synthetic"
+    val original=AgentWebConversation(id=owner,title="Old project",turns=listOf(ChatTurn("Build a bicycle","Use a frame and wheels")))
+    val writer=AgentWebHistoryStore(context)
+    try{writer.upsert(original)}finally{writer.close()}
+    android.database.sqlite.SQLiteDatabase.openDatabase(context.getDatabasePath("agent_sessions.db").path,null,
+      android.database.sqlite.SQLiteDatabase.OPEN_READWRITE).use{db->
+      db.execSQL("DROP TABLE semantic_recall");db.version=7
+    }
+    val reader=AgentWebHistoryStore(context)
+    try{
+      assertEquals(original.turns,reader.get(owner)?.turns)
+      val candidate=reader.semanticCandidates(ns,"current").single()
+      val vector="01".repeat(128)
+      reader.saveSemantic(ns,listOf(candidate to vector)){true}
+      assertTrue(reader.hasSemantic(ns,"current"))
+      assertFalse(reader.hasSemantic(ns,owner))
+      assertTrue(reader.semanticContext(ns,"current",vector,"cycle").contains("bicycle"))
+      reader.upsert(original.copy(turns=listOf(ChatTurn("New question","New answer"))))
+      assertFalse(reader.hasSemantic(ns,"current"))
+      reader.saveSemantic(ns,listOf(candidate to vector)){true}
+      assertFalse(reader.hasSemantic(ns,"current"))
+      val fresh=reader.semanticCandidates(ns,"current").single()
+      reader.saveSemantic(ns,listOf(fresh to vector)){false}
+      assertFalse(reader.hasSemantic(ns,"current"))
+      reader.saveSemantic(ns,listOf(fresh to vector)){true}
+      reader.remove(owner)
+      assertFalse(reader.hasSemantic(ns,"current"))
     }finally{reader.close()}
   }
 }

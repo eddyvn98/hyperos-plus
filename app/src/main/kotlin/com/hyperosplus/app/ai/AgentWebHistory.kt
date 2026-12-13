@@ -85,7 +85,7 @@ internal class AgentWebHistoryStore(context: Context) {
   private val ctx=context.applicationContext
   private val helper=Database(ctx)
   private companion object { val mutex=Mutex() }
-  private class Database(ctx:Context):SQLiteOpenHelper(ctx,"agent_sessions.db",null,7){
+  private class Database(ctx:Context):SQLiteOpenHelper(ctx,"agent_sessions.db",null,8){
     override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
     override fun onCreate(db:SQLiteDatabase){
       db.execSQL("CREATE TABLE sessions(id TEXT PRIMARY KEY,title TEXT NOT NULL,locked INTEGER NOT NULL,pinned INTEGER NOT NULL,updated INTEGER NOT NULL,draft TEXT NOT NULL,active_user TEXT NOT NULL,active_answer TEXT NOT NULL,digest_through INTEGER NOT NULL,digest_text TEXT NOT NULL,queued_text TEXT NOT NULL DEFAULT '[]')")
@@ -97,6 +97,11 @@ internal class AgentWebHistoryStore(context: Context) {
       createRecipes(db)
       createTaskJournal(db)
       createUiState(db)
+      createSemantic(db)
+    }
+    private fun createSemantic(db:SQLiteDatabase){
+      db.execSQL("CREATE TABLE semantic_recall(session_id TEXT NOT NULL,position INTEGER NOT NULL,namespace TEXT NOT NULL,fingerprint TEXT NOT NULL,vector TEXT NOT NULL,PRIMARY KEY(session_id,position,namespace),FOREIGN KEY(session_id,position) REFERENCES turns(session_id,position) ON DELETE CASCADE)")
+      db.execSQL("CREATE INDEX semantic_namespace ON semantic_recall(namespace)")
     }
     private fun createUiState(db:SQLiteDatabase){db.execSQL("CREATE TABLE interactive_state(owner TEXT NOT NULL,position INTEGER NOT NULL,block_key TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(owner,position,block_key),FOREIGN KEY(owner,position) REFERENCES turns(session_id,position) ON DELETE CASCADE)")}
     private fun createTaskJournal(db:SQLiteDatabase){db.execSQL("CREATE TABLE task_journal(id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,question TEXT NOT NULL,kind TEXT NOT NULL,stage TEXT NOT NULL,model TEXT NOT NULL,endpoint TEXT NOT NULL,web INTEGER NOT NULL,notified INTEGER NOT NULL DEFAULT 0,notes TEXT NOT NULL DEFAULT '',updated INTEGER NOT NULL)");db.execSQL("CREATE INDEX task_journal_owner ON task_journal(owner,updated)")}
@@ -104,13 +109,14 @@ internal class AgentWebHistoryStore(context: Context) {
     private fun createResearch(db:SQLiteDatabase){db.execSQL("CREATE TABLE research_jobs(id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,question TEXT NOT NULL,model TEXT NOT NULL,stage TEXT NOT NULL,done INTEGER NOT NULL,total INTEGER NOT NULL,updated INTEGER NOT NULL,payload TEXT NOT NULL)")}
     private fun createRecall(db:SQLiteDatabase){db.execSQL("CREATE VIRTUAL TABLE recall_index USING fts4(session_id,position,terms,tokenize=unicode61)")}
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-      require(oldVersion in 1..6&&newVersion==7)
+      require(oldVersion in 1..7&&newVersion==8)
       if(oldVersion==1){createRecall(db);db.rawQuery("SELECT session_id,position,user_text,assistant_text FROM turns",null).use{c->while(c.moveToNext())index(db,c.getString(0),c.getInt(1),ChatTurn(c.getString(2),c.getString(3)))}}
       if(oldVersion<3)db.execSQL("ALTER TABLE sessions ADD COLUMN queued_text TEXT NOT NULL DEFAULT '[]'")
       if(oldVersion<4)createResearch(db)
       if(oldVersion<5)createRecipes(db)
       if(oldVersion<6)createTaskJournal(db)
-      createUiState(db)
+      if(oldVersion<7)createUiState(db)
+      createSemantic(db)
     }
     companion object{
       fun index(db:SQLiteDatabase,id:String,position:Int,turn:ChatTurn){
@@ -280,6 +286,87 @@ internal class AgentWebHistoryStore(context: Context) {
     // Search each term independently so older exact facts are not crowded out by generic recent matches.
     quoted.forEach{collect(it,40)}
     SessionRecall.context(query,current,hits.values.toList())
+  }
+  suspend fun semanticCandidates(ns:String,owner:String,authorized:()->Boolean={true}):List<RecallCandidate> = mutex.withLock{
+    if(!authorized())return@withLock emptyList()
+    val database=db();val output=mutableListOf<RecallCandidate>();val skipped=mutableSetOf<Pair<String,Int>>()
+    // Alternate older and recent rows, excluding rows already indexed or explicitly skipped.
+    fun collect(order:String,limit:Int){
+      database.rawQuery("SELECT t.session_id,t.position,t.user_text,t.assistant_text FROM turns t JOIN sessions s ON s.id=t.session_id WHERE t.session_id<>? AND NOT EXISTS(SELECT 1 FROM semantic_recall v WHERE v.session_id=t.session_id AND v.position=t.position AND v.namespace=?) ORDER BY s.updated "+order+",t.position "+order+" LIMIT 48",arrayOf(owner,ns)).use{c->
+        var added=0
+        while(c.moveToNext()&&added<limit){
+          val id=c.getString(0);val pos=c.getInt(1);if(output.any{it.session==id&&it.position==pos})continue
+          val turn=ChatTurn(c.getString(2),c.getString(3))
+          val candidate=HistorySemantic.candidate(id,pos,turn)
+          if(candidate!=null){output.add(candidate);added++}
+          else skipped.add(id to pos)
+        }
+      }
+    }
+    collect("DESC",5);collect("ASC",HistorySemantic.BATCH-output.size)
+    if(!authorized())return@withLock emptyList()
+    // Skip markers contain no turn content and are inserted after the read cursors close.
+    database.beginTransaction()
+    try{
+      skipped.forEach{(id,pos)->database.insertWithOnConflict("semantic_recall",null,ContentValues().apply{
+        put("session_id",id);put("position",pos);put("namespace",ns);put("fingerprint","");put("vector","")
+      },SQLiteDatabase.CONFLICT_IGNORE)}
+      database.setTransactionSuccessful()
+    }finally{database.endTransaction()}
+    output
+  }
+  suspend fun hasSemantic(ns:String,owner:String):Boolean=mutex.withLock{
+    db().rawQuery("SELECT 1 FROM semantic_recall WHERE namespace=? AND session_id<>? AND vector<>'' LIMIT 1",arrayOf(ns,owner)).use{it.moveToFirst()}
+  }
+  suspend fun saveSemantic(ns:String,rows:List<Pair<RecallCandidate,String>>,authorized:()->Boolean)=mutex.withLock{
+    if(!authorized())return@withLock
+    val database=db();database.beginTransaction()
+    try{
+      rows.forEach{(r,v)->
+        require(com.hyperosplus.app.memory.MemoryVectors.valid(v))
+        val unchanged=database.rawQuery("SELECT user_text,assistant_text FROM turns WHERE session_id=? AND position=?",arrayOf(r.session,r.position.toString())).use{c->
+          c.moveToFirst()&&ProactivePolicy.hash(c.getString(0)+"\u0000"+c.getString(1))==r.fingerprint
+        }
+        if(unchanged)database.insertWithOnConflict("semantic_recall",null,ContentValues().apply{
+          put("session_id",r.session);put("position",r.position);put("namespace",ns);put("fingerprint",r.fingerprint);put("vector",v)
+        },SQLiteDatabase.CONFLICT_REPLACE)
+      }
+      database.setTransactionSuccessful()
+    }finally{database.endTransaction()}
+  }
+  suspend fun clearSemantic()=mutex.withLock{db().delete("semantic_recall",null,null)}
+  suspend fun semanticContext(ns:String,owner:String,queryVector:String,query:String):String=mutex.withLock{
+    val database=db()
+    val matches=database.rawQuery("SELECT session_id,position,fingerprint,vector FROM semantic_recall WHERE namespace=? AND session_id<>? AND vector<>''",arrayOf(ns,owner)).use{c->
+      HistorySemantic.rank(queryVector,sequence{while(c.moveToNext())yield(RecallVector(c.getString(0),c.getInt(1),c.getString(2),c.getString(3)))})
+    }
+    val keys=SessionRecall.terms(query)
+    val out=mutableListOf<String>()
+    for(m in matches){
+      database.rawQuery("SELECT s.title,s.updated,t.user_text,t.assistant_text FROM turns t JOIN sessions s ON s.id=t.session_id WHERE t.session_id=? AND t.position=?",arrayOf(m.session,m.position.toString())).use{c->
+        if(c.moveToFirst()){
+          val turn=ChatTurn(c.getString(2),c.getString(3))
+          if(HistorySemantic.candidate(m.session,m.position,turn)!=null){
+            val title=c.getString(0).takeIf{com.hyperosplus.app.memory.MemoryPolicy.safe(it)}?.take(80)?:"Hội thoại cũ"
+            out.add("Hội thoại: "+title+" · lượt "+(m.position+1)+" (khớp ngữ nghĩa, chưa xác minh)\nNgười dùng: "+SessionRecall.relevantExcerpt(turn.user,keys,650)+"\nTrợ lý cũ: "+SessionRecall.relevantExcerpt(turn.assistant,keys,1200))
+          }
+        }
+      }
+    }
+    out.joinToString("\n\n").take(9000)
+  }
+  suspend fun recentContinuation(owner:String):String=mutex.withLock{
+    db().rawQuery("SELECT s.title,s.updated,t.position,t.user_text,t.assistant_text FROM turns t JOIN sessions s ON s.id=t.session_id WHERE t.session_id<>? ORDER BY s.updated DESC,t.position DESC LIMIT 12",arrayOf(owner)).use{c->
+      val out=mutableListOf<String>()
+      while(c.moveToNext()&&out.size<2){
+        val turn=ChatTurn(c.getString(3),c.getString(4))
+        if(!turn.user.startsWith("[")&&SessionRecall.searchable(turn)&&com.hyperosplus.app.memory.MemoryPolicy.safe(turn.user)&&com.hyperosplus.app.memory.MemoryPolicy.safe(turn.assistant)){
+          val title=c.getString(0).takeIf{com.hyperosplus.app.memory.MemoryPolicy.safe(it)}?.take(80)?:"Hội thoại cũ"
+          out.add("Hội thoại gần đây: "+title+" · lượt "+(c.getInt(2)+1)+"\nNgười dùng: "+turn.user.take(800)+"\nTrợ lý cũ: "+turn.assistant.takeLast(1500))
+        }
+      }
+      out.joinToString("\n\n")
+    }
   }
   private suspend fun mutate(block:(SQLiteDatabase)->Unit):List<AgentWebConversation> = mutex.withLock{
     val db=db();db.beginTransaction()

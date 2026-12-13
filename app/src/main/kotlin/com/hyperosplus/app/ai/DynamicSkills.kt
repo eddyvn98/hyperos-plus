@@ -58,8 +58,8 @@ internal object DynamicSkills{
   }
   fun hint(c:SkillCatalog,question:String):String{
     val topic=SkillTopic.match(question)?:return ""
-    return c.stats.filter{it.topic==topic&&it.ok+it.failed>=2}.joinToString("; "){s->
-      s.tool+": "+s.ok+" hoàn tất, "+s.failed+" không hoàn tất"
+    return c.stats.filter{it.topic==topic&&it.ok+it.failed>=2&&it.tool!="invalid"}.sortedByDescending{(it.ok+1.0)/(it.ok+it.failed+2.0)}.joinToString("; "){s->
+      s.tool+": "+s.ok+" hoàn tất, "+s.failed+" không hoàn tất (tỷ lệ làm trơn "+((s.ok+1.0)/(s.ok+s.failed+2.0)*100).toInt()+"%)"
     }.take(800)
   }
   fun suggested(topic:SkillTopic):List<Specialist> = when(topic){
