@@ -87,6 +87,16 @@ class IslandEventCoordinatorTest {
   }
 
   @Test
+  fun expiredCurrentPreview_canStillCompleteAndStop() {
+    val coordinator = IslandEventCoordinator(eventValidityMs = 50L)
+    val ticket = coordinator.beginPreview(nowMs = 100L)
+
+    assertFalse(coordinator.isValid(ticket, nowMs = 151L))
+    assertTrue(coordinator.complete(ticket))
+    assertEquals(IslandServiceMode.STOPPED, coordinator.mode)
+  }
+
+  @Test
   fun stop_invalidatesPendingEvent() {
     val coordinator = IslandEventCoordinator()
     val preview = coordinator.beginPreview(nowMs = 100L)

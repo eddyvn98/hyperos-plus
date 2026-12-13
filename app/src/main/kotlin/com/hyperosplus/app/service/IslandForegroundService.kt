@@ -14,6 +14,7 @@ import android.content.IntentFilter
 import android.content.res.Configuration
 import android.os.BatteryManager
 import android.os.IBinder
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
@@ -47,6 +48,7 @@ class IslandForegroundService : Service() {
   private lateinit var overlayController: IslandOverlayController
   private lateinit var appOpsManager: AppOpsManager
   private lateinit var keyguardManager: KeyguardManager
+  private lateinit var powerManager: PowerManager
   private var pendingShowJob: Job? = null
   private var receiverRegistered = false
   private var watchingAppOps = false
@@ -64,10 +66,14 @@ class IslandForegroundService : Service() {
         Intent.ACTION_BATTERY_CHANGED -> {
           val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, 0)
           val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
-          lastBatteryPercent = if (scale > 0) level * 100 / scale else 0
+          lastBatteryPercent = if (scale > 0) {
+            (level * 100 / scale).coerceIn(0, 100)
+          } else {
+            0
+          }
           val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
           val state = stateMachine.onBatteryChanged(plugged, lastBatteryPercent)
-          if (state != null) {
+          if (state != null && canAcceptTransientEvent()) {
             eventCoordinator.beginRunningEvent(nowMs())?.let { ticket ->
               showState(state, ticket)
             }
@@ -100,6 +106,7 @@ class IslandForegroundService : Service() {
     overlayController = IslandOverlayController(this)
     appOpsManager = getSystemService(AppOpsManager::class.java)
     keyguardManager = getSystemService(KeyguardManager::class.java)
+    powerManager = getSystemService(PowerManager::class.java)
     createNotificationChannel()
     startForeground(NOTIFICATION_ID, buildNotification())
     registerReceiver(
@@ -126,16 +133,27 @@ class IslandForegroundService : Service() {
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     latestStartId = startId
+    if (!Settings.canDrawOverlays(this)) {
+      stopIsland()
+      return START_NOT_STICKY
+    }
     when (intent?.action) {
       ACTION_STOP -> stopIsland()
       ACTION_PREVIEW -> {
         val ticket = eventCoordinator.beginPreview(nowMs())
         publishRunningState()
-        showState(stateMachine.preview(lastBatteryPercent), ticket)
+        if (canAcceptTransientEvent()) {
+          showState(stateMachine.preview(lastBatteryPercent), ticket)
+        } else {
+          finishEvent(ticket)
+        }
       }
       else -> {
         if (eventCoordinator.mode != IslandServiceMode.RUNNING) {
+          pendingShowJob?.cancel()
+          pendingShowJob = null
           eventCoordinator.startRunning()
+          overlayController.dismiss(immediate = true)
           publishRunningState()
         }
       }
@@ -167,17 +185,26 @@ class IslandForegroundService : Service() {
 
   override fun onBind(intent: Intent?): IBinder? = null
 
+  private fun canAcceptTransientEvent(): Boolean =
+    Settings.canDrawOverlays(this) &&
+      powerManager.isInteractive &&
+      !keyguardManager.isKeyguardLocked &&
+      resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+
   private fun showState(state: IslandState, ticket: IslandEventTicket) {
     pendingShowJob?.cancel()
     val job = serviceScope.launch {
       val settings = withTimeoutOrNull(SETTINGS_WAIT_TIMEOUT_MS) {
         cachedSettings.filterNotNull().first()
       }
-      if (settings == null) {
+      if (
+        settings == null ||
+        !eventCoordinator.isValid(ticket, nowMs()) ||
+        !canAcceptTransientEvent()
+      ) {
         finishEvent(ticket)
         return@launch
       }
-      if (!eventCoordinator.isValid(ticket, nowMs())) return@launch
       val shown = overlayController.show(state, settings) {
         finishEvent(ticket)
       }

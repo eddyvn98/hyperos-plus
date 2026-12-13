@@ -61,6 +61,7 @@ import com.hyperosplus.app.core.IslandPosition
 import com.hyperosplus.app.core.IslandSettings
 import com.hyperosplus.app.core.IslandSettingsStore
 import com.hyperosplus.app.service.IslandForegroundService
+import com.hyperosplus.app.service.IslandServiceMode
 import com.hyperosplus.app.ui.theme.HyperOSPlusTheme
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -78,7 +79,9 @@ fun MainScreen() {
   var hasNotificationsPermission by remember {
     mutableStateOf(appContext.hasNotificationsPermission())
   }
-  val isRunning by IslandForegroundService.isRunning.collectAsStateWithLifecycle()
+  val serviceMode by IslandForegroundService.serviceMode.collectAsStateWithLifecycle()
+  val isRunning = serviceMode == IslandServiceMode.RUNNING
+  val isPreviewing = serviceMode == IslandServiceMode.PREVIEW_ONLY
 
   val overlayLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.StartActivityForResult(),
@@ -107,6 +110,7 @@ fun MainScreen() {
     hasOverlayPermission = hasOverlayPermission,
     hasNotificationsPermission = hasNotificationsPermission,
     isRunning = isRunning,
+    isPreviewing = isPreviewing,
     onGrantOverlay = {
       val intent = android.content.Intent(
         Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
@@ -141,6 +145,7 @@ internal fun MainScreenContent(
   hasOverlayPermission: Boolean = false,
   hasNotificationsPermission: Boolean = false,
   isRunning: Boolean = false,
+  isPreviewing: Boolean = false,
   onGrantOverlay: () -> Unit = {},
   onGrantNotifications: () -> Unit = {},
   onStart: () -> Unit = {},
@@ -221,7 +226,11 @@ internal fun MainScreenContent(
         },
       ) {
           StatusPill(
-            text = if (isRunning) "Running" else "Stopped",
+            text = when {
+              isRunning -> "Running"
+              isPreviewing -> "Previewing"
+              else -> "Stopped"
+            },
             positive = isRunning,
           )
           Row(
@@ -237,7 +246,7 @@ internal fun MainScreenContent(
             }
             OutlinedButton(
               onClick = onStop,
-              enabled = isRunning,
+              enabled = isRunning || isPreviewing,
               modifier = Modifier.weight(1f),
             ) {
               Text("Stop island")

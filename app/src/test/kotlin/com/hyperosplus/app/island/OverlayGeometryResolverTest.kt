@@ -96,6 +96,39 @@ class OverlayGeometryResolverTest {
     assertEquals(OverlayFallbackReason.BELOW_STATUS_BAR_UNSAFE, result.fallbackReason)
   }
 
+  @Test
+  fun missingCutout_fallsBackBelowStatusBar() {
+    val result = resolver.resolve(request(cutoutBounds = emptyList()))
+
+    assertEquals(IslandPosition.BELOW_STATUS_BAR, result.effectivePosition)
+  }
+
+  @Test
+  fun multipleIntersectingCutouts_fallBack() {
+    val result = resolver.resolve(
+      request(
+        cutoutBounds = listOf(
+          OverlayRect(470, 0, 490, 80),
+          OverlayRect(580, 0, 600, 80),
+        ),
+      ),
+    )
+
+    assertEquals(IslandPosition.BELOW_STATUS_BAR, result.effectivePosition)
+  }
+
+  @Test
+  fun fallbackIntersectingCutout_isHidden() {
+    val result = resolver.resolve(
+      request(
+        requestedPosition = IslandPosition.BELOW_STATUS_BAR,
+        cutoutBounds = listOf(OverlayRect(513, 0, 567, 200)),
+      ),
+    )
+
+    assertFalse(result.visible)
+  }
+
   private fun request(
     requestedPosition: IslandPosition = IslandPosition.CAMERA_AREA,
     orientation: OverlayOrientation = OverlayOrientation.PORTRAIT,

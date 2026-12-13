@@ -12,6 +12,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
+import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.animation.AccelerateInterpolator
@@ -128,14 +129,14 @@ class IslandOverlayController(private val context: Context) {
       return
     }
     view.animate().cancel()
-    ValueAnimator.ofInt(view.width, dp(56)).apply {
+    val fixedCenterX = params.x + params.width / 2
+    ValueAnimator.ofInt(params.width, dp(56)).apply {
       duration = DISMISS_DURATION
       interpolator = AccelerateInterpolator()
       addUpdateListener {
         if (islandView === view) {
-          val centerX = params.x + view.width / 2
           params.width = it.animatedValue as Int
-          params.x = centerX - params.width / 2
+          params.x = fixedCenterX - params.width / 2
           safeUpdateView(view, params)
         }
       }
@@ -269,8 +270,11 @@ class IslandOverlayController(private val context: Context) {
   }
 
   private fun safeRemoveView(view: IslandView) {
+    view.visibility = View.INVISIBLE
     try {
-      windowManager.removeView(view)
+      windowManager.removeViewImmediate(view)
+    } catch (_: IllegalArgumentException) {
+      Log.d(TAG, "Overlay was already detached")
     } catch (error: RuntimeException) {
       Log.w(TAG, "Unable to remove HyperIsland overlay cleanly", error)
     }

@@ -105,6 +105,26 @@ class MainScreenTest {
   }
 
   @Test
+  fun previewingIsland_allowsStartAndStop() {
+    var starts = 0
+    var stops = 0
+    setMainScreenContent(
+      hasOverlayPermission = true,
+      hasNotificationsPermission = true,
+      isPreviewing = true,
+      onStart = { starts++ },
+      onStop = { stops++ },
+    )
+
+    composeTestRule.onNodeWithText("Previewing").assertExists()
+    composeTestRule.onNodeWithText("Start island").assertIsEnabled().performClick()
+    composeTestRule.onNodeWithText("Stop island").assertIsEnabled().performClick()
+
+    assertEquals(1, starts)
+    assertEquals(1, stops)
+  }
+
+  @Test
   fun runningIsland_disablesStartAndAllowsStop() {
     var stops = 0
     setMainScreenContent(
@@ -154,6 +174,7 @@ class MainScreenTest {
     hasOverlayPermission: Boolean = false,
     hasNotificationsPermission: Boolean = false,
     isRunning: Boolean = false,
+    isPreviewing: Boolean = false,
     onGrantOverlay: () -> Unit = {},
     onGrantNotifications: () -> Unit = {},
     onStart: () -> Unit = {},
@@ -171,6 +192,7 @@ class MainScreenTest {
           hasOverlayPermission = hasOverlayPermission,
           hasNotificationsPermission = hasNotificationsPermission,
           isRunning = isRunning,
+          isPreviewing = isPreviewing,
           onGrantOverlay = onGrantOverlay,
           onGrantNotifications = onGrantNotifications,
           onStart = onStart,

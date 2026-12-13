@@ -86,7 +86,7 @@ class IslandLayoutCalculator {
     val padding = minOf(12f * density, capsule.height * 0.24f, capsule.width / 4f)
     val spacing = minOf(8f * density, capsule.height * 0.2f)
     val iconRadius = minOf(capsule.height * 0.17f, 12f * density)
-    val iconCollisionRadius = iconRadius + 2f * density
+    val iconCollisionRadius = iconRadius + 3f * density
     val iconReservation = iconCollisionRadius * 2f
 
     val safeCameraGap = input.cameraGap

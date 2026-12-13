@@ -143,10 +143,11 @@ class IslandView(context: Context) : View(context) {
       IslandMode.PREVIEW -> "HyperIsland"
     }
     val percent = "${state.batteryPercent}%"
+    measurePaint.typeface = secondaryTextPaint.typeface
     measurePaint.textSize = LABEL_TEXT_SIZE_SP * density
     val labelWidth = measurePaint.measureText(label)
-    measurePaint.textSize = PERCENT_TEXT_SIZE_SP * density
     measurePaint.typeface = textPaint.typeface
+    measurePaint.textSize = PERCENT_TEXT_SIZE_SP * density
     val percentWidth = measurePaint.measureText(percent)
     currentLayout = layoutCalculator.calculate(
       IslandLayoutInput(

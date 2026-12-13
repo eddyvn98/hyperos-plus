@@ -88,7 +88,7 @@ class OverlayGeometryResolver {
       right = left + request.widthPx,
       bottom = top + request.heightPx,
     )
-    if (request.screenBounds.contains(candidate) && isCameraContentSafe(candidate, request.cutoutBounds)) {
+    if (request.availableBounds.contains(candidate) && isCameraContentSafe(candidate, request.cutoutBounds)) {
       return visible(request, IslandPosition.CAMERA_AREA, candidate)
     }
 
@@ -121,18 +121,12 @@ class OverlayGeometryResolver {
 
   private fun isCameraContentSafe(candidate: OverlayRect, cutouts: List<OverlayRect>): Boolean {
     if (cutouts.any { !it.isWellFormed() || it.isEmpty() }) return false
-    val intersectingCutouts = cutouts.filter { candidate.intersects(it) }
-    if (intersectingCutouts.any { it.left < candidate.left || it.right > candidate.right }) {
-      return false
-    }
+    val cutout = cutouts.filter { candidate.intersects(it) }.singleOrNull() ?: return false
+    if (cutout.left < candidate.left || cutout.right > candidate.right) return false
 
-    // Reserve a height-derived content zone on both sides of every intersecting camera.
-    // This is device-independent and leaves room for the layout pass to protect the percent.
     val minimumContentZone = candidate.height
-    return intersectingCutouts.all { cutout ->
-      cutout.left - candidate.left >= minimumContentZone &&
-        candidate.right - cutout.right >= minimumContentZone
-    }
+    return cutout.left - candidate.left >= minimumContentZone &&
+      candidate.right - cutout.right >= minimumContentZone
   }
 
   private fun belowStatusBarBounds(request: OverlayGeometryRequest): OverlayRect? {
@@ -145,8 +139,12 @@ class OverlayGeometryResolver {
       right = left + request.widthPx,
       bottom = top + request.heightPx,
     )
-    return candidate.takeIf {
-      request.availableBounds.contains(it) && it.top >= request.statusBarBounds.bottom
+    return candidate.takeIf { bounds ->
+      request.availableBounds.contains(bounds) &&
+        bounds.top >= request.statusBarBounds.bottom &&
+        request.cutoutBounds.none { cutout ->
+          cutout.isWellFormed() && !cutout.isEmpty() && bounds.intersects(cutout)
+        }
     }
   }
 

@@ -56,19 +56,19 @@ Compose tests use the standard `createAndroidComposeRule` in the final source. A
 
 | ID | Fix | Verification |
 |---|---|---|
-| R01-01 | `IslandEventCoordinator` owns Preview/temporary completion and RUNNING mode. | Coordinator 7/7; H01/H02 instrumentation PASS. |
-| R01-02 | Pending show job is cancelled on screen-off; interactive/keyguard guards are checked before render. | H03/H04 manual regression PASS. |
-| R01-03 | New events cancel pending jobs; bounded generation/TTL prevents stale events. | Coordinator tests and 20-event earlier stress regression. |
-| R01-04 | Geometry validation precedes attach; safe add/update/remove cleans animation/callbacks after failures. | Resolver 8/8; camera/below-status device Preview. |
-| R01-05 | Generations distinguish event ownership, timeout, collapse, and Stop; Preview cannot stop a newer Start. | Race regression instrumentation PASS. |
-| R01-06 | AppOps watcher, MainActivity resume guard, and `START_NOT_STICKY`; no automatic restart on permission restoration. | Final H08/H09 PASS; merged Manifest audit. |
-| R01-07 | Measured text/icon regions, font scaling, label ellipsizing, percent priority, and charging pulse only when the icon exists. | Layout 7/7; 100% device captures; font-1.3 diagnostics. |
-| R01-08 | Invalid settings are sanitized; expected DataStore I/O failures are caught. | Settings 6/6. |
-| R01-09 | Sliders update locally and commit once on `onValueChangeFinished`. | Source and Compose test present; device suite BLOCKED. |
-| R01-10 | Portrait-only rendering and configuration invalidation prevent stale replay. | Landscape resolver test; earlier rotation regression. |
-| R01-11 | Percent-first camera collision handling and content descriptions are implemented. | Layout tests and camera evidence. |
-| R01-12 | `AndroidJUnitRunner` is declared; test APK builds and service instrumentation runs. | 3/3 service tests; Compose launch limitation documented. |
-| R01-13 | `android:allowBackup="false"`. | Merged Manifest inspection PASS. |
+| R01-01 | Pending events are cancelled and bounded by generation/TTL; screen-off and interactive/keyguard guards prevent stale rendering. | Coordinator 7/7; H03/H04 manual regression PASS. |
+| R01-02 | Geometry validation precedes attach and unsafe camera placement falls back below the status bar. | Resolver 8/8; camera/below-status device Preview. |
+| R01-03 | Safe add/update/remove cleans animation/callbacks after WindowManager failures. | Source review and device cleanup checks. |
+| R01-04 | `IslandEventCoordinator` owns Preview/temporary completion and cannot stop a newer Start. | H01/H02 instrumentation and race regression PASS. |
+| R01-05 | Portrait-only rendering and configuration invalidation prevent stale replay. | Landscape resolver test; earlier rotation regression. |
+| R01-06 | AppOps watcher and MainActivity resume guard stop on permission loss; restoration never auto-restarts. | Final H08/H09 PASS. |
+| R01-07 | `START_NOT_STICKY` prevents killed-service restart recovery in this round. | Source and merged Manifest audit. |
+| R01-08 | Settings are sanitized, expected DataStore I/O failures are caught, and sliders commit once on release. | Settings 6/6; Compose source test present. |
+| R01-09 | Measured text/icon regions, font scaling, label ellipsizing, percent priority, and visible-only charging pulse. | Layout 7/7; 100% device captures; font-1.3 diagnostics. |
+| R01-10 | Backup is disabled, the app stays offline, and permissions/exported components are inspected. | Merged Manifest inspection PASS. |
+| R01-11 | Overlay remains bounded/non-focusable; touch and back-gesture limitations are documented. | H16 PARTIAL. |
+| R01-12 | Unused template repository/ViewModel tests are removed; lifecycle, geometry, settings, and layout tests are added. | 34/34 JVM unit tests PASS. |
+| R01-13 | `AndroidJUnitRunner` is declared and the test APK builds/runs. | 3/3 service tests; Compose execution PARTIAL. |
 
 ## Hardening checklist
 
