@@ -93,6 +93,46 @@ internal object DashScopeClient {
     } finally { connection.disconnect() }
   }.flowOn(Dispatchers.IO)
 
+  /** Dedicated extraction request, non-thinking and no previous chat or memory. */
+  suspend fun memoryExtract(config: AiConfig,prompt:String,system:String):AiReply =
+    request(config,"qwen-plus",chatMessages(prompt,null,emptyList(),system),
+      JSONObject().put("max_tokens",1800).put("enable_thinking",false))
+
+  /** Official Singapore embedding endpoint. No arbitrary destination, no redirect, no retry. */
+  suspend fun memoryEmbeddings(config: AiConfig, inputs:List<String>): List<String> =
+    runInterruptible(Dispatchers.IO) {
+      require(inputs.size in 1..10 && inputs.all { it.length in 1..6000 })
+      val chatUrl=AiPolicy.endpoint(config.endpoint) ?: throw AiFailure("Endpoint không hợp lệ.")
+      require(AiPolicy.validKey(config.key))
+      val endpoint=chatUrl.removeSuffix("/chat/completions")+"/embeddings"
+      val body=JSONObject().put("model","text-embedding-v4")
+        .put("input",JSONArray(inputs)).put("encoding_format","float")
+        .put("dimensions",com.hyperosplus.app.memory.MemoryVectors.DIMENSIONS)
+      val bytes=body.toString().toByteArray(Charsets.UTF_8)
+      val connection=URL(endpoint).openConnection() as HttpsURLConnection
+      try {
+        connection.instanceFollowRedirects=false;connection.connectTimeout=8000;connection.readTimeout=12000
+        connection.requestMethod="POST";connection.doOutput=true
+        connection.setRequestProperty("Authorization","Bearer ${config.key}")
+        connection.setRequestProperty("Content-Type","application/json")
+        connection.setFixedLengthStreamingMode(bytes.size)
+        connection.outputStream.use { it.write(bytes) }
+        if(connection.responseCode !in 200..299) throw AiFailure("Embedding không khả dụng.")
+        val result=connection.inputStream.use { readBounded(it,256_000) }
+        val data=JSONObject(result.toString(Charsets.UTF_8)).getJSONArray("data")
+        require(data.length()==inputs.size)
+        val output=mutableMapOf<Int,String>()
+        for(j in 0 until data.length()) {
+          val item=data.getJSONObject(j);val index=item.getInt("index")
+          require(index in inputs.indices && index !in output)
+          val vector=item.getJSONArray("embedding")
+          require(vector.length()==com.hyperosplus.app.memory.MemoryVectors.DIMENSIONS)
+          output[index]=com.hyperosplus.app.memory.MemoryVectors.encode((0 until vector.length()).map { vector.getDouble(it) })
+        }
+        inputs.indices.map { output.getValue(it) }
+      } finally { connection.disconnect() }
+    }
+
   suspend fun transcribe(config: AiConfig, wav: ByteArray): AiReply {
     require(wav.size in 45..1_000_000)
     val content = JSONArray().put(JSONObject().put("type", "input_audio").put("input_audio",

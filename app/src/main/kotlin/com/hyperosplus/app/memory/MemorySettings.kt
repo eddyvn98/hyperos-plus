@@ -67,6 +67,11 @@ internal fun MemorySettings() {
       Column(Modifier.weight(1f)) { Text("Tích lũy kiến thức AI"); Text("Ghi chú từ câu trả lời, luôn đánh dấu chưa kiểm chứng.",style=MaterialTheme.typography.bodySmall) }
       Switch(current.learnKnowledge,{ value -> perform { MemoryEngine.settings(ctx,current.enabled,current.automatic,value) } },enabled=current.enabled&&current.automatic&&!busy)
     }
+    SettingsDivider()
+    Row(Modifier.fillMaxWidth().padding(16.dp),verticalAlignment=Alignment.CenterVertically) {
+      Column(Modifier.weight(1f)) { Text("Tìm theo ngữ nghĩa"); Text("Gửi truy vấn và tối đa 9 ký ức chưa lập chỉ mục tới DashScope để tạo vector. Có thể tính phí.",style=MaterialTheme.typography.bodySmall) }
+      Switch(current.semantic,{ value -> perform { MemoryEngine.settings(ctx,current.enabled,current.automatic,semantic=value) } },enabled=current.enabled&&!busy)
+    }
   }
   Text("Ký ức được mã hóa trên máy. Khi bật, phần liên quan có thể gửi tới DashScope trong yêu cầu mới. Tắt không xóa ký ức. Không tự nhập hội thoại cũ, email hay màn hình.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
   Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {

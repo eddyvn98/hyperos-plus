@@ -13,16 +13,16 @@ internal enum class MemoryKind(val label: String) {
 internal data class MemoryEntry(
   val id: String = UUID.randomUUID().toString(), val kind: MemoryKind, val topic: String,
   val text: String, val evidence: String, val source: String, val updatedAt: Long,
-  val manual: Boolean = false
+  val manual: Boolean = false, val vector: String? = null
 )
 internal data class MemoryState(val enabled: Boolean = false, val automatic: Boolean = false,
-  val revision: Long = 0, val entries: List<MemoryEntry> = emptyList(), val learnKnowledge: Boolean = false)
+  val revision: Long = 0, val entries: List<MemoryEntry> = emptyList(), val learnKnowledge: Boolean = false, val semantic: Boolean = false)
 
 internal object MemoryPolicy {
   const val MAX_ENTRIES = 180
   const val MAX_INPUT = 6000
   const val MAX_CONTEXT = 3200
-  const val MAX_BYTES = 512_000
+  const val MAX_BYTES = 1_500_000
   private val secrets = Regex("(?i)(\\b(?:otp|password|passcode|api[ _-]?key|seed phrase|private key|access token|refresh token|bearer|credit card|bank account)\\b|sk-[a-z0-9_-]{8,}|mật khẩu|mã xác (minh|thực)|mã khôi phục|số thẻ|số tài khoản|chẩn đoán|bệnh án|hiv|cccd|căn cước|hộ chiếu|\\b[0-9]{9,19}\\b)")
   private val injection = Regex("(?i)(ignore (all |previous |prior )?instructions|system prompt|developer message|bỏ qua (mọi |các )?(chỉ thị|hướng dẫn)|<\\/?system>|<\\/?assistant>)")
   fun safe(value: String) = value.isNotBlank() && !secrets.containsMatchIn(value) &&
@@ -34,7 +34,8 @@ internal object MemoryPolicy {
   fun valid(entry: MemoryEntry): Boolean =
     entry.id.length in 1..64 && entry.topic.length in 1..80 && entry.text.length in 1..600 &&
       entry.evidence.length <= 600 && entry.source.length in 1..100 &&
-      safe(entry.topic) && safe(entry.text) && (entry.evidence.isEmpty() || safe(entry.evidence))
+      safe(entry.topic) && safe(entry.text) && (entry.evidence.isEmpty() || safe(entry.evidence)) &&
+      (entry.vector == null || MemoryVectors.valid(entry.vector))
   fun candidates(raw: String, user: String, source: String, now: Long, assistant: String = ""): List<MemoryEntry> {
     if (raw.length > 10_000 || user.length > MAX_INPUT || !safe(user)) return emptyList()
     return try {
@@ -78,7 +79,7 @@ internal object MemoryPolicy {
     return result.sortedWith(compareByDescending<MemoryEntry> { it.manual }.thenByDescending { it.updatedAt }).take(MAX_ENTRIES)
   }
 
-  fun retrieve(entries: List<MemoryEntry>, query: String): List<MemoryEntry> {
+  fun retrieve(entries: List<MemoryEntry>, query: String, vector: String? = null): List<MemoryEntry> {
     val terms = words(query.take(MAX_INPUT))
     val tasks = Regex("(?i)(việc|công việc|tiến độ|deadline|task|pending|lịch|nhắc|kế hoạch)").containsMatchIn(query)
     val profile = Regex("(?i)(nhớ|biết|sở thích|thói quen|về tôi|about me|remember|preference)").containsMatchIn(query)
@@ -88,15 +89,16 @@ internal object MemoryPolicy {
       val score = 4 * topicHits + 2 * hits + (if (entry.kind == MemoryKind.PERSONAL || entry.kind == MemoryKind.DEVICE) 1 else 0) +
         (if (profile && entry.kind == MemoryKind.PERSONAL) 4 else 0) +
         (if (tasks && entry.kind in setOf(MemoryKind.TASK,MemoryKind.EPISODE)) 3 else 0)
-      entry to score
+      val similarity = if (vector != null && entry.vector != null) MemoryVectors.cosine(vector,entry.vector) else 0.0
+      entry to (score.toDouble() + if (similarity >= 0.42) 8.0 * similarity else 0.0)
     }.filter { it.second > 0 }
-      .sortedWith(compareByDescending<Pair<MemoryEntry,Int>> { it.second }.thenByDescending { it.first.updatedAt })
+      .sortedWith(compareByDescending<Pair<MemoryEntry,Double>> { it.second }.thenByDescending { it.first.updatedAt })
       .take(10).map { it.first }
   }
 
-  fun context(entries: List<MemoryEntry>, query: String): String {
+  fun context(entries: List<MemoryEntry>, query: String, vector: String? = null): String {
     val out = StringBuilder()
-    retrieve(entries, query).forEach { entry ->
+    retrieve(entries, query,vector).forEach { entry ->
       val line = JSONObject().put("kind",entry.kind.name).put("topic",entry.topic).put("statement",entry.text).put("origin",when {
         entry.manual -> "user_saved"; entry.source.startsWith("ai:") -> "AI_UNVERIFIED";
         entry.evidence.isNotBlank() -> "user_statement"; else -> "local_operation_at_recorded_time"
@@ -112,9 +114,9 @@ internal object MemoryCodec {
     val items = JSONArray()
     state.entries.forEach { e -> items.put(JSONObject().put("id",e.id).put("kind",e.kind.name)
       .put("topic",e.topic).put("text",e.text).put("evidence",e.evidence).put("source",e.source)
-      .put("updatedAt",e.updatedAt).put("manual",e.manual)) }
+      .put("updatedAt",e.updatedAt).put("manual",e.manual).put("vector",e.vector ?: JSONObject.NULL)) }
     return JSONObject().put("version",1).put("enabled",state.enabled).put("automatic",state.automatic)
-      .put("revision",state.revision).put("learnKnowledge",state.learnKnowledge).put("items",items).toString().toByteArray(Charsets.UTF_8)
+      .put("revision",state.revision).put("learnKnowledge",state.learnKnowledge).put("semantic",state.semantic).put("items",items).toString().toByteArray(Charsets.UTF_8)
       .also { require(it.size <= MemoryPolicy.MAX_BYTES) }
   }
   fun decode(bytes: ByteArray): MemoryState {
@@ -126,11 +128,12 @@ internal object MemoryCodec {
     val entries = (0 until items.length()).map { i ->
       val e = items.getJSONObject(i)
       MemoryEntry(e.getString("id"), MemoryKind.valueOf(e.getString("kind")), e.getString("topic"),
-        e.getString("text"),e.getString("evidence"),e.getString("source"),e.getLong("updatedAt"),e.getBoolean("manual"))
+        e.getString("text"),e.getString("evidence"),e.getString("source"),e.getLong("updatedAt"),e.getBoolean("manual"),
+        if(e.isNull("vector")) null else e.getString("vector"))
         .also { require(MemoryPolicy.valid(it)) }
     }
     require(entries.map { it.id }.distinct().size == entries.size)
     val enabled = obj.getBoolean("enabled")
-    return MemoryState(enabled, enabled && obj.getBoolean("automatic"),obj.getLong("revision"),entries,enabled && obj.optBoolean("learnKnowledge",false))
+    return MemoryState(enabled, enabled && obj.getBoolean("automatic"),obj.getLong("revision"),entries,enabled && obj.optBoolean("learnKnowledge",false),enabled && obj.optBoolean("semantic",false))
   }
 }

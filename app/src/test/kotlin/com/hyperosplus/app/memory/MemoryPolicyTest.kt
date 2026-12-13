@@ -55,4 +55,20 @@ class MemoryPolicyTest {
     assertEquals(listOf(task),MemoryPolicy.retrieve(listOf(task),"Công việc đang làm"))
   }
 
+  @Test fun semanticVectorsAreBoundedAndDirectional() {
+    val a=MemoryVectors.encode(List(128){if(it==0)1.0 else 0.0})
+    val b=MemoryVectors.encode(List(128){if(it==1)1.0 else 0.0})
+    assertEquals(256,a.length)
+    assertEquals(1.0,MemoryVectors.cosine(a,a),0.0001)
+    assertEquals(0.0,MemoryVectors.cosine(a,b),0.0001)
+    assertEquals(0.0,MemoryVectors.cosine(a,"bad"),0.0001)
+    val note=entry("Du lịch","Hà Nội",MemoryKind.KNOWLEDGE).copy(vector=a)
+    assertEquals(listOf(note),MemoryPolicy.retrieve(listOf(note),"chuyến đi",a))
+  }
+  @Test fun codecPreservesOptionalVectorAndSemanticFlag() {
+    val v=MemoryVectors.encode(List(128){1.0})
+    val state=MemoryState(true,true,4,listOf(entry("Morphe","Dùng Morphe").copy(vector=v)),true,true)
+    assertEquals(state,MemoryCodec.decode(MemoryCodec.encode(state)))
+  }
+
 }
