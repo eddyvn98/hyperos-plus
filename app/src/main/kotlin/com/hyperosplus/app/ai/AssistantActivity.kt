@@ -317,6 +317,7 @@ class AssistantActivity : ComponentActivity() {
     completionAvailable=TaskNotifications.available(this)
     loadAgentWebHistory(intent.action in setOf(Intent.ACTION_SEND, Intent.ACTION_PROCESS_TEXT))
     vault = CredentialVault(this)
+    ConfigBootstrap.tryInject(this, vault)
     textModel = agentWebPrefs.getString("model", null) ?: textModel
     effort = agentWebPrefs.getString("effort", null) ?: effort
     vault.load()?.let {
