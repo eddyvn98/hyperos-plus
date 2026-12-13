@@ -1,6 +1,6 @@
 # HyperOS AI — Android phone assistant
 
-Source prototype v0.2.0-ai-alpha01. Separate app ID com.hyperosplus.ai; previous Island and Quick Tools branches remain untouched. Android 13/API33, JDK17, SDK36.
+Source prototype v0.2.0-ai-alpha01. Separate app ID com.hyperosplus.ai; previous Island and Quick Tools branches remain untouched. Neither feature's source is compiled in this variant. Android 13/API33, JDK17, SDK36.
 
 - DashScope Singapore OpenAI-compatible chat (default qwen-plus), vision (qwen3-vl-plus), speech recognition (qwen3-asr-flash).
 - Android share/process-text targets, selected screenshots and UTF-8 text documents, manual clipboard paste, local app and up to eight explicitly selected UTF-8 document search (RAM-only, document-level opt-in for cloud upload).

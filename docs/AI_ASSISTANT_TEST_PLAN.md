@@ -1,7 +1,7 @@
 # AI Assistant alpha01 — local validation
 
-Baseline Quick Tools 9d1b8d19d689f1b5c9714895cd09fcc00f8c2df8; separate application ID com.hyperosplus.ai.
-Install alongside previous apps; do not uninstall or change security settings. Build lintDebug testDebugUnitTest assembleDebug. Expected JVM 11 (4 prior favorites + 3 AI policy tests + 4 parser tests), actual count required.
+Baseline Quick Tools 9d1b8d19d689f1b5c9714895cd09fcc00f8c2df8; separate application ID com.hyperosplus.ai. Quick Tools source and tests are removed from this branch; old branches remain intact.
+Install alongside previous apps; do not uninstall or change security settings. Build lintDebug testDebugUnitTest assembleDebug. Expected JVM 7 (3 AI policy tests + 4 parser tests), actual count required.
 
 A01 launch and setup, no key in source/manifest/logs/prefs/backup; restart requires key again unless explicitly saved encrypted. Test save/reload/forget; inspect prefs for ciphertext, not plaintext. Legacy and workspace-specific official Singapore HTTPS only, no redirects. Use user's key locally; never include it in report.
 A02 text chat in Vietnamese, four-turn memory, clear, cancel, invalid key, 429, offline, timeout, malformed response, model unavailable. Verify real endpoint/model with user's workspace.
