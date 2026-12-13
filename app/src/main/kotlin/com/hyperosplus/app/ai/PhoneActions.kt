@@ -55,9 +55,9 @@ Chỉ đề xuất một thao tác. Không có khả năng gửi tin nhắn, tha
         fun str(key: String, max: Int): String? =
           (obj.opt(key) as? String)?.takeIf { it.isNotBlank() && it.length <= max && it.none(Char::isISOControl) }
         when (obj.opt("action")) {
-          "open_app" -> if (keys == setOf("action", "name")) str("name", 100)?.let(PhoneAction::OpenApp) else null
+          "open_app" -> if (keys == setOf("action", "name")) str("name", 100)?.let { PhoneAction.OpenApp(it) } else null
           "open_settings" -> if (keys == setOf("action", "page")) str("page", 40)
-            ?.takeIf { it in AiPolicy.settings }?.let(PhoneAction::OpenSettings) else null
+            ?.takeIf { it in AiPolicy.settings }?.let { PhoneAction.OpenSettings(it) } else null
           "remind" -> if (keys == setOf("action", "minutes", "label")) {
             val minutes = obj.opt("minutes") as? Int
             val label = str("label", 160)

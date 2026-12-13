@@ -1,17 +1,15 @@
-# HyperOS Plus Tools — Quick Launch prototype
+# HyperOS AI — Android phone assistant
 
-Separate feature branch based on independently accepted Round 01C, not the unverified
-Island RC01 stack. Application ID: com.hyperosplus.quicktools. It installs alongside
-the original com.hyperosplus.app. No Island components or Island permissions are
-registered in this APK. Island production and test sources are removed from this branch; they remain in the original Git history and Island branches.
+Source prototype v0.2.0-ai-alpha01. Separate app ID com.hyperosplus.ai; previous Island and Quick Tools branches remain untouched. Android 13/API33, JDK17, SDK36.
 
-- Pin up to eight launchable apps, search and reorder favorites.
-- Add a Quick Settings tile through Android's official user-approved dialog or manually.
-- Open favorite apps or system settings from the tile after unlocking.
-- No Internet, overlay, notification listener, boot receiver, foreground monitoring,
-  root or Accessibility. Only launchable activity visibility via manifest queries.
-- Favorites remain local. App list is rebuilt on resume and validated before launch.
+- DashScope Singapore OpenAI-compatible chat (default qwen-plus), vision (qwen3-vl-plus), speech recognition (qwen3-asr-flash).
+- Android share/process-text targets, selected screenshots and UTF-8 text documents, manual clipboard paste, local app and document search.
+- Foreground microphone capture, max 30 seconds, explicit transcription upload and editable transcript.
+- Local Vietnamese offline TTS if installed.
+- Phone Agent proposes allowlisted actions: open launcher app, open fixed Settings page, approximate one-shot reminder. Each action requires separate visible confirmation. No UI injection, root, Accessibility, auto send or remote command execution.
+- Optional user-added QS tile; no Island overlay, PC Connect or Desktop Mode.
 
-Build: JDK 17, Android SDK 36, Android 13 min/target. Run
-`./gradlew lintDebug testDebugUnitTest assembleDebug`.
-See docs/QUICK_TOOLS_TEST_PLAN.md. This is unverified source, not a released APK.
+Configure own Singapore API key and endpoint in app; key is RAM-only and never checked in. Content goes to Alibaba Cloud on explicit send; charges and provider data handling apply. No cloud upload on import or local search. No app list sent to AI.
+
+Build: `./gradlew lintDebug testDebugUnitTest assembleDebug`.
+See docs/AI_ASSISTANT_TEST_PLAN.md. No live API or device tests have been performed by the source author.
