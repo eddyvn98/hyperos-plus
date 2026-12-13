@@ -35,6 +35,9 @@ import com.hyperosplus.app.agent.AgentSession
 import com.hyperosplus.app.agent.AgentPolicy
 import com.hyperosplus.app.agent.AppReadPolicy
 import com.hyperosplus.app.agent.AppReadSession
+import com.hyperosplus.app.agent.ComputerPolicy
+import com.hyperosplus.app.agent.ComputerSession
+import com.hyperosplus.app.agent.ComputerTask
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -152,6 +155,10 @@ class AssistantActivity : ComponentActivity() {
   private var mediaQuestion by mutableStateOf("")
   private var appReadPending by mutableStateOf<Pair<String,List<String>>?>(null)
   private var reviewAppRead by mutableStateOf(false)
+  private var computerGoal by mutableStateOf<String?>(null)
+  private var computerResume by mutableStateOf<ComputerTask?>(null)
+  private var computerReview by mutableStateOf<ComputerTask?>(null)
+  private var computerDiscard by mutableStateOf(false)
   private var readInstruction by mutableStateOf("")
   private var pdfUri by mutableStateOf<Uri?>(null)
   private var pdfPage by mutableStateOf("1")
@@ -364,6 +371,8 @@ class AssistantActivity : ComponentActivity() {
     AgentBackground.retryUnsaved()
     completionAvailable=TaskNotifications.available(this)
     AgentSession.service?.pauseRead("Đã tạm dừng khi bạn mở chat.")
+    AgentSession.service?.pauseComputer("Đã nhường quyền điều khiển khi bạn mở chat.")
+    ComputerSession.restore(this)
     if (AgentSession.running.value) AgentSession.service?.stopTask("Đã dừng khi trở lại HyperOS AI.")
     apps = runCatching { AppCatalog.list(this) }.getOrDefault(emptyList())
     reminders = Reminders.list(this)
@@ -503,7 +512,7 @@ class AssistantActivity : ComponentActivity() {
   }
 
   private fun regenerateAgentWeb() {
-    if (busy || parallelBusy() || historyChanging || !agentWebHistoryReady || image!=null || source.isNotBlank() || documents.isNotEmpty() || lastUser.isBlank() || lastUser.startsWith("[Đính kèm]") || ChatIntent.nativeAction(lastUser) || MediaPolicy.linkIn(lastUser)!=null || CreativeArtifacts.route(lastUser,false)!=null || AppReadPolicy.targets(lastUser).isNotEmpty()) return
+    if (busy || parallelBusy() || historyChanging || !agentWebHistoryReady || image!=null || source.isNotBlank() || documents.isNotEmpty() || lastUser.isBlank() || lastUser.startsWith("[Đính kèm]") || ChatIntent.nativeAction(lastUser) || ComputerPolicy.requested(lastUser) || MediaPolicy.linkIn(lastUser)!=null || CreativeArtifacts.route(lastUser,false)!=null || AppReadPolicy.targets(lastUser).isNotEmpty()) return
     val request = lastUser
     if (history.lastOrNull()?.user == request && history.lastOrNull()?.assistant == answer) {history = history.dropLast(1);if(sessionDigest.through>history.size)sessionDigest=SessionDigest()}
     answer = ""
@@ -528,6 +537,7 @@ class AssistantActivity : ComponentActivity() {
     changeHistory {
       memoryJob?.cancel();AgentBackground.cancelMemory()
       if(AppReadSession.state.value?.owner==id)AgentSession.service?.cancelRead()
+      if(ComputerSession.state.value?.owner==id)check(discardComputerTask()){"Chưa xóa được checkpoint Computer Use"}
       agentWebConversations = withContext(Dispatchers.IO) { agentWebStore.remove(id) }
       refreshResearchJobs()
       val memoryRemoved=try { MemoryEngine.removeSource(this@AssistantActivity,"chat:$id");true }
@@ -546,6 +556,7 @@ class AssistantActivity : ComponentActivity() {
     if (busy || recording || captureRunning || capturePending || AgentSession.running.value) return
     changeHistory {
       memoryJob?.cancel();AgentBackground.cancelMemory();AgentSession.service?.cancelRead()
+      check(discardComputerTask()){"Chưa xóa được checkpoint Computer Use"}
       withContext(Dispatchers.IO) { agentWebStore.clear() }
       researchJobs=emptyList()
       val memoryRemoved=try { MemoryEngine.clearLearned(this@AssistantActivity);true }
@@ -581,7 +592,8 @@ class AssistantActivity : ComponentActivity() {
       return
     }
     agentSkillVersion++
-    if(!enabled && skill==AgentSkill.COMPUTER){AgentSession.service?.cancelRead();AgentSession.service?.stopTask("Đã tắt thao tác ứng dụng.")}
+    if(!enabled && skill==AgentSkill.COMPUTER){AgentSession.service?.cancelRead();AgentSession.service?.pauseComputer("Đã tắt thao tác ứng dụng.");AgentSession.service?.stopTask("Đã tắt thao tác ứng dụng.")}
+    if(!enabled && skill==AgentSkill.SCREEN)AgentSession.service?.pauseComputer("Đã tắt đọc hình; xác nhận lại trước khi dùng Vision.")
   }
 
   private fun handleShare(incoming: Intent?) {
@@ -598,6 +610,7 @@ class AssistantActivity : ComponentActivity() {
 
   private fun importShare(incoming:Intent){
     AgentSession.service?.pauseRead("Đã tạm dừng khi bạn chia sẻ nội dung.")
+    AgentSession.service?.pauseComputer("Đã tạm dừng khi bạn chia sẻ nội dung.")
     AgentSession.service?.stopTask("Đã dừng vì mở nội dung chia sẻ mới.")
     page = Page.MAIN
     lastUser = ""
@@ -734,12 +747,20 @@ class AssistantActivity : ComponentActivity() {
     if(user.length>AiPolicy.MAX_TEXT){status="Yêu cầu vượt dung lượng nhập hiện tại. Tách thành các lượt; nội dung vẫn trong ô nhập.";return}
     if(attachmentLabel.isNotBlank()&&image==null&&source.isBlank()&&documents.isEmpty()){status="Tệp chưa đọc được. Bỏ đính kèm hoặc chọn lại.";return}
     val hasAttachment=image!=null||source.isNotBlank()||documents.isNotEmpty()
-    val deviceOrMedia=ChatIntent.capture(user)||ChatIntent.localSearch(user)||ChatIntent.videoQuery(user)!=null||ChatIntent.nativeAction(user)||MediaPolicy.fromPrompt(user)!=null||CreativeArtifacts.route(user,image!=null)!=null||AppReadPolicy.targets(user).isNotEmpty()
+    val deviceOrMedia=ComputerPolicy.requested(user)||ChatIntent.capture(user)||ChatIntent.localSearch(user)||ChatIntent.videoQuery(user)!=null||ChatIntent.nativeAction(user)||MediaPolicy.fromPrompt(user)!=null||CreativeArtifacts.route(user,image!=null)!=null||AppReadPolicy.targets(user).isNotEmpty()
     if(parallelBusy()){
       if(user.isBlank()||activeRun()?.stopped==true||activeRun()?.finishing==true)return
       if(deviceOrMedia||hasAttachment){status="Yêu cầu dùng công cụ này cần gửi sau khi chat hiện tại kết thúc.";return}
       val cfg=config()?:return
       enqueueChat(user,cfg);return
+    }
+    if(ComputerPolicy.requested(user)){
+      if(hasAttachment){status="Computer Use không nhận tệp đính kèm. Bỏ đính kèm trước.";return}
+      if(!skillEnabled(Mode.COMPUTER)){status="Bật thao tác ứng dụng trong Bảo mật và quyền.";return}
+      val goal=ComputerPolicy.goal(user)
+      if(!ComputerPolicy.validGoal(goal)){status="Nhập mục tiêu đọc, tìm kiếm hoặc điều hướng an toàn (tối đa 1500 ký tự).";return}
+      if(ComputerSession.state.value!=null||ComputerSession.storageError.value){status="Xem hoặc bỏ tác vụ Computer Use đang lưu trước.";page=Page.AUTOMATION;return}
+      computerGoal=goal;return
     }
     if(!hasAttachment && ChatIntent.capture(user)){
       if(skillEnabled(Mode.SCREEN))requestScreenCapture() else status="Bật quyền đọc hình trong Bảo mật và quyền."
@@ -1194,6 +1215,53 @@ class AssistantActivity : ComponentActivity() {
     status = if (ok) "Đang tìm video trên "+target.label else "Không bắt đầu được tác vụ. Kiểm tra quyền và thông báo."
   }
 
+  private fun discardComputerTask():Boolean =
+    AgentSession.service?.discardComputer()?:ComputerSession.discard(this)
+
+  private fun startAdvancedComputer(goal:String,packages:List<String>,query:String,vision:Boolean){
+    if(!agentWebHistoryReady||historyChanging||busy||parallelBusy()||recording||captureRunning||capturePending||
+      AgentSession.running.value||!skillEnabled(Mode.COMPUTER)||!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))return
+    if(vision&&!skillEnabled(Mode.SCREEN)){status="Bật quyền đọc hình hoặc tắt Vision.";return}
+    if(!AgentSession.connected.value){status="Bật Mobile Agent trong Accessibility rồi gửi lại yêu cầu.";openAccessibilitySettings();return}
+    if(!Reminders.allowed(this)){notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS);return}
+    val cfg=config()?:return
+    val owner=activeConversationId
+    // Ensure the owner conversation exists before the controller opens another app.
+    if(prompt.isBlank())prompt="computer: "+goal
+    changeHistory {
+      saveLocked()
+      if(owner!=activeConversationId||!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))return@changeHistory
+      val ok=AgentSession.service?.startComputer(owner,goal,packages,query,vision,cfg)==true
+      if(ok&&ComputerPolicy.requested(prompt)){prompt="";saveLocked()}
+      status=if(ok)"Đang thao tác điện thoại." else "Không bắt đầu được; kiểm tra app, quyền hoặc checkpoint."
+    }
+  }
+
+  @Composable private fun ComputerTaskRow(task:ComputerTask,enabled:Boolean){
+    AgentSettingsGroup{
+      Column(Modifier.fillMaxWidth().padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+        Text("Computer Use · "+task.steps+"/"+ComputerPolicy.MAX_STEPS+" bước",style=MaterialTheme.typography.titleMedium)
+        Text(task.goal.take(200),style=MaterialTheme.typography.bodySmall)
+        Text(task.packages.map{ComputerPolicy.apps[it]?:it}.joinToString(" → "),style=MaterialTheme.typography.bodySmall)
+        Text(task.status)
+        if(task.pending.isNotBlank())Text("Bước chưa xác định: "+task.pending,color=MaterialTheme.colorScheme.error)
+        task.log.takeLast(4).forEach{Text(it,style=MaterialTheme.typography.bodySmall)}
+        if(task.phase=="running")LinearProgressIndicator(Modifier.fillMaxWidth())
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){
+          if(task.phase=="running")TextButton(onClick={AgentSession.service?.pauseComputer()}){Text("Tiếp quản")}
+          else if(task.owner!=activeConversationId&&agentWebConversations.any{it.id==task.owner}){
+            TextButton(enabled=enabled,onClick={openResultChat(task.owner)}){Text("Mở chat")}
+          }else if(task.phase=="paused"){
+            TextButton(enabled=enabled&&skillEnabled(Mode.COMPUTER)&&task.steps<ComputerPolicy.MAX_STEPS&&task.owner==activeConversationId,
+              onClick={computerResume=task}){Text("Tiếp tục")}
+          }
+          if(task.phase!="running")TextButton(enabled=enabled,onClick={computerReview=task}){Text("Xem kết quả")}
+          if(task.phase!="running")TextButton(enabled=enabled,onClick={computerDiscard=true}){Text("Bỏ")}
+        }
+      }
+    }
+  }
+
   @OptIn(ExperimentalMaterial3Api::class)
   @Composable
   private fun Screen() {
@@ -1201,6 +1269,8 @@ class AssistantActivity : ComponentActivity() {
     val agentStatus by AgentSession.status.collectAsState()
     val mediaTask by MediaTasks.state.collectAsState()
     val readTask by AppReadSession.state.collectAsState()
+    val advancedComputer by ComputerSession.state.collectAsState()
+    val computerStorageError by ComputerSession.storageError.collectAsState()
     val chatRunning=parallelBusy()
     val queueCount=queueRevision.let{activeRun()?.pending?.size?:0}
     val acceptsQueue=queueRevision.let{activeRun()?.let{!it.stopped&&!it.finishing}==true}
@@ -1300,7 +1370,7 @@ class AssistantActivity : ComponentActivity() {
           val ownVideos=videoJobs.filter{it.owner==activeConversationId}
           val ownResearch=researchJobs.filter{it.owner==activeConversationId}
           val ownTasks=taskJournal.filter{it.owner==activeConversationId}
-          val emptyChat = ownTasks.isEmpty()&&ownResearch.isEmpty()&&ownVideos.isEmpty() && !busy && !chatRunning && !agentRunning && attachmentLabel.isBlank() && pendingPlan.isEmpty() &&
+          val emptyChat = advancedComputer?.owner!=activeConversationId&&ownTasks.isEmpty()&&ownResearch.isEmpty()&&ownVideos.isEmpty() && !busy && !chatRunning && !agentRunning && attachmentLabel.isBlank() && pendingPlan.isEmpty() &&
             (mediaTask==null || (mediaTask?.owner!=activeConversationId && mediaTask?.phase!="running")) &&
             (readTask==null || readTask?.owner!=activeConversationId) && lastUser.isBlank() && answer.isBlank() && history.isEmpty()
           if (emptyChat && visibleMascot==MascotState.IDLE) Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -1313,6 +1383,7 @@ class AssistantActivity : ComponentActivity() {
             if(!busy&&!chatRunning)ownTasks.forEach{task->TaskJournalRow(task,enabled)}
             if(!busy&&!chatRunning)ownResearch.forEach{job->ResearchRecoveryRow(job,enabled)}
             if(!busy&&!chatRunning)ownVideos.forEach{job->VideoRecoveryRow(job,enabled,{recoverVideo(job)},{forgetVideo=job})}
+            advancedComputer?.takeIf{it.owner==activeConversationId}?.let{ComputerTaskRow(it,localTools)}
             readTask?.let { task ->
               if(task.owner==activeConversationId || task.phase=="running" || task.phase=="paused") AgentSettingsGroup {
                 Text("Đọc ứng dụng · "+task.status,modifier=Modifier.padding(14.dp))
@@ -1331,7 +1402,7 @@ class AssistantActivity : ComponentActivity() {
                 if(task.phase=="running") LinearProgressIndicator(Modifier.fillMaxWidth())
               }
             }
-            if (agentRunning && readTask?.phase!="running") {
+            if (agentRunning && readTask?.phase!="running" && advancedComputer?.phase!="running") {
               Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                   Text("Agent đang làm việc", style = MaterialTheme.typography.titleMedium)
@@ -1346,7 +1417,7 @@ class AssistantActivity : ComponentActivity() {
               AgentWebMessageList(history.takeLast(visibleTurns), lastUser, answer, busy||chatRunning,
                 onCopy = ::copy, onRegenerate = ::regenerateAgentWeb,mascotState=visibleMascot,
                 onFollowUp={q->prompt=if(prompt.isBlank())q else prompt.trimEnd()+"\n"+q;AgentBackground.updateDraft(activeConversationId,prompt)},onExport={text->exportResponse(text)},
-                canRegenerate=attachmentLabel.isBlank()&&!lastUser.startsWith("[Đính kèm]")&&!ChatIntent.nativeAction(lastUser)&&MediaPolicy.linkIn(lastUser)==null&&CreativeArtifacts.route(lastUser,false)==null&&AppReadPolicy.targets(lastUser).isEmpty())
+                canRegenerate=attachmentLabel.isBlank()&&!lastUser.startsWith("[Đính kèm]")&&!ChatIntent.nativeAction(lastUser)&&!ComputerPolicy.requested(lastUser)&&MediaPolicy.linkIn(lastUser)==null&&CreativeArtifacts.route(lastUser,false)==null&&AppReadPolicy.targets(lastUser).isEmpty())
               if(pendingPlan.isNotEmpty()) AgentSettingsGroup {
                 Text("Kế hoạch · "+pendingPlan.size+" bước",modifier=Modifier.padding(14.dp),style=MaterialTheme.typography.titleMedium)
                 pendingPlan.forEachIndexed{index,step->Text((index+1).toString()+". "+describeAction(step),modifier=Modifier.padding(horizontal=14.dp,vertical=4.dp))}
@@ -1482,6 +1553,14 @@ class AssistantActivity : ComponentActivity() {
                 }
               }
               Page.AUTOMATION -> {
+                AgentSettingsGroup{
+                  AgentSettingsRow("Computer Use","Vision + Accessibility · điều hướng ứng dụng",enabled=localTools&&skillEnabled(Mode.COMPUTER),onClick={page=Page.MAIN;prompt="computer: "})
+                }
+                if(computerStorageError)Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                  Text("Checkpoint Computer Use chưa đọc/ghi được.",Modifier.weight(1f),color=MaterialTheme.colorScheme.error)
+                  TextButton(enabled=localTools,onClick={computerDiscard=true}){Text("Bỏ checkpoint")}
+                }
+                advancedComputer?.let{ComputerTaskRow(it,localTools)}
                 if(conversationRuns.isNotEmpty()){
                   Text("Đang xử lý",style=MaterialTheme.typography.titleMedium)
                   conversationRuns.values.toList().forEach{run->
@@ -1608,6 +1687,48 @@ class AssistantActivity : ComponentActivity() {
           if(submitBackground(QueuedChat(java.util.UUID.randomUUID().toString(),requestText,cfg,false,image=input,creative=request,documentText=attachedText)))clearAttachment()
         }
       }){Text("Tạo")}},dismissButton={TextButton(onClick={creativePending=null}){Text("Hủy")}})}
+    computerGoal?.let{goal->
+      ComputerSetupDialog(goal,apps.map{it.component.substringBefore('/')}.toSet(),skillEnabled(Mode.SCREEN),
+        onDismiss={computerGoal=null},onStart={packages,query,vision->
+          computerGoal=null
+          startAdvancedComputer(goal,packages,query,vision)
+        })
+    }
+    computerResume?.let{task->
+      AlertDialog(onDismissRequest={computerResume=null},title={Text("Tiếp tục Computer Use?")},
+        text={Text("Mimi sẽ quan sát mới trong "+ComputerPolicy.apps.getValue(task.packages[task.index])+
+          ". Hãy kiểm tra màn hình nếu bước trước chưa rõ kết quả. Không tự phát lại lệnh cũ. "+
+          (if(task.vision)"Vision có thể gửi ảnh màn hình app đã chọn đến DashScope. " else "")+
+          "Có thể phát sinh phí API.")},
+        confirmButton={TextButton(onClick={
+          computerResume=null
+          if(task.owner==activeConversationId&&ComputerSession.state.value?.id==task.id&&!parallelBusy()&&!busy&&skillEnabled(Mode.COMPUTER)){
+            if(task.vision&&!skillEnabled(Mode.SCREEN))status="Bật lại quyền đọc hình để tiếp tục tác vụ Vision."
+            else if(!AgentSession.connected.value)openAccessibilitySettings()
+            else if(!Reminders.allowed(this@AssistantActivity))notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            else config()?.let{cfg->if(AgentSession.service?.resumeComputer(cfg)!=true)status="Không tiếp tục được. Kiểm tra model, endpoint, app và quyền."}
+          }
+        }){Text("Quan sát lại")}},dismissButton={TextButton(onClick={computerResume=null}){Text("Hủy")}})
+    }
+    computerReview?.let{task->
+      val report=task.result.ifBlank{"Không có nhận xét màn hình trong RAM."}+"\n\nNhật ký thao tác:\n"+task.log.joinToString("\n")
+      AlertDialog(onDismissRequest={computerReview=null},title={Text("Kết quả Computer Use")},
+        text={Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
+          Text("Đây là nhận xét của model và nhật ký thay đổi giao diện, không chứng minh công việc bên ngoài đã hoàn tất. Kiểm tra trước khi gửi AI.")
+          SelectionContainer{Text(report)}
+        }},confirmButton={TextButton(enabled=localTools&&task.owner==activeConversationId&&ComputerSession.state.value?.id==task.id,onClick={
+          val cfg=config()
+          if(cfg!=null){
+            val query="agent: "+task.goal+"\nTổng hợp kết quả Computer Use đã được tôi duyệt."
+            val request=QueuedChat(java.util.UUID.randomUUID().toString(),"[Đính kèm] "+task.goal,cfg,false,input=query,appReadParts=listOf(report))
+            if(submitBackground(request,consumeDraft=false)){computerReview=null;discardComputerTask()}
+          }
+        }){Text("Gửi Agent Graph")}},dismissButton={TextButton(onClick={computerReview=null}){Text("Đóng")}})
+    }
+    if(computerDiscard)AlertDialog(onDismissRequest={computerDiscard=false},title={Text("Bỏ tác vụ Computer Use?")},
+      text={Text("Xóa checkpoint thao tác riêng, không xóa hội thoại, dữ liệu ứng dụng hoặc credentials.")},
+      confirmButton={TextButton(onClick={computerDiscard=false;if(!discardComputerTask())status="Chưa xóa được checkpoint."}){Text("Bỏ")}},
+      dismissButton={TextButton(onClick={computerDiscard=false}){Text("Hủy")}})
     appReadPending?.let { (instruction,targets) ->
       AlertDialog(onDismissRequest={appReadPending=null},title={Text("Đọc ứng dụng đã đăng nhập?")},
         text={Text(targets.joinToString(", "){AppReadPolicy.apps.getValue(it)}+". Mimi sẽ mở lần lượt, "+(if(AppReadPolicy.pages(instruction)>1)"tự cuộn vùng đọc rõ ràng và thu tối đa "+AppReadPolicy.MAX_SCROLL_PAGES+" màn hình mỗi app" else "đọc một màn hình mỗi app")+", không click vào tin nhắn, không gửi gì. Bạn có thể tạm dừng từ thông báo hoặc mở lại chat. Nội dung chỉ ở RAM cho tới khi bạn duyệt gửi AI.")},

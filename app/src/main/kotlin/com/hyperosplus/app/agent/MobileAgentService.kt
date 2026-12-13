@@ -39,13 +39,14 @@ class MobileAgentService : AccessibilityService() {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private var job: Job? = null
   private val reader by lazy { AppReadController(this,scope) { unlocked() && AgentSession.service===this } }
+  private val computer by lazy { ComputerController(this,scope) { unlocked() && AgentSession.service===this } }
   private var videoTarget=AgentPolicy.MORPHE
   private var watchdog: Job? = null
   private var taskId: String? = null
   private var registered = false
   private val screenReceiver = object : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-      if (intent.action == Intent.ACTION_SCREEN_OFF) { stopTask("Đã dừng vì màn hình tắt.");reader.pause("Màn hình đã tắt. Tiến độ đọc được giữ trong RAM.") }
+      if (intent.action == Intent.ACTION_SCREEN_OFF) { stopTask("Đã dừng vì màn hình tắt.");reader.pause("Màn hình đã tắt. Tiến độ đọc được giữ trong RAM.");computer.pause("Màn hình đã tắt. Tiến độ Computer Use đã lưu.") }
     }
   }
 
@@ -53,6 +54,7 @@ class MobileAgentService : AccessibilityService() {
     super.onServiceConnected()
     AgentSession.service = this
     AgentSession.connected.value = true
+    ComputerSession.restore(this)
     if (!registered) {
       ContextCompat.registerReceiver(this, screenReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF),
         ContextCompat.RECEIVER_NOT_EXPORTED)
@@ -60,13 +62,14 @@ class MobileAgentService : AccessibilityService() {
     }
   }
   override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-    // Never retain event content. The explicit reader checks only active-window package changes.
+    // Controller only observes events while a user-approved task is running.
+    if(event!=null)computer.event(event)
     when(event?.eventType){
       AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED->reader.windowChanged()
       AccessibilityEvent.TYPE_VIEW_CLICKED,AccessibilityEvent.TYPE_VIEW_LONG_CLICKED->reader.userInteraction()
     }
   }
-  override fun onInterrupt() { stopTask("Android đã ngắt Agent.");reader.pause("Android đã ngắt thao tác. Mở Agent để tiếp tục.") }
+  override fun onInterrupt() { stopTask("Android đã ngắt Agent.");reader.pause("Android đã ngắt thao tác. Mở Agent để tiếp tục.");computer.pause("Android đã ngắt Computer Use.") }
   override fun onUnbind(intent: Intent?): Boolean { detach(); return super.onUnbind(intent) }
   override fun onDestroy() {
     detach()
@@ -77,6 +80,7 @@ class MobileAgentService : AccessibilityService() {
   private fun detach() {
     stopTask("Accessibility đã ngắt.")
     reader.cancel()
+    computer.detach()
     if (AgentSession.service === this) {
       AgentSession.service = null
       AgentSession.connected.value = false
@@ -90,6 +94,10 @@ class MobileAgentService : AccessibilityService() {
     AgentSession.service === this
 
   internal fun startRead(owner:String,instruction:String,packages:List<String>)=reader.start(owner,instruction,packages)
+  internal fun startComputer(owner:String,goal:String,packages:List<String>,query:String,vision:Boolean,cfg:AiConfig)=computer.start(owner,goal,packages,query,vision,cfg)
+  internal fun resumeComputer(cfg:AiConfig)=computer.resume(cfg)
+  internal fun pauseComputer(reason:String="Đã nhường quyền điều khiển.")=computer.pause(reason)
+  internal fun discardComputer()=computer.discard()
   internal fun resumeRead()=reader.resume()
   internal fun pauseRead(reason:String="Đã tạm dừng để bạn điều khiển.")=reader.pause(reason)
   internal fun cancelRead()=reader.cancel()
@@ -308,6 +316,7 @@ class AgentStopReceiver : BroadcastReceiver() {
       "stop" -> AgentSession.service?.stopTask(expected=id)
       "read-pause" -> if(AppReadSession.state.value?.id==id)AgentSession.service?.pauseRead()
       "read-cancel" -> if(AppReadSession.state.value?.id==id)AgentSession.service?.cancelRead()
+      "computer-pause" -> if(ComputerSession.state.value?.id==id)AgentSession.service?.pauseComputer()
     }
   }
 }
