@@ -7,6 +7,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -69,13 +70,17 @@ internal fun AgentWebMessageList(
   mascotState:MascotState=MascotState.IDLE,
   onFollowUp:((String)->Unit)?=null,
   onExport:((String)->Unit)?=null,
+  uiStore:AgentWebHistoryStore?=null,uiOwner:String="",historyOffset:Int=0,
 ) {
   val latestCompleted = answer.isNotBlank() && history.lastOrNull()?.assistant == answer &&
     history.lastOrNull()?.user == lastUser
   val previous = if (latestCompleted) history.dropLast(1) else history
-  previous.forEach { turn ->
-    AgentWebUserBubble(turn.user)
-    AgentWebAssistantMessage(turn.assistant, onCopy, regenerate = null)
+  previous.forEachIndexed { i,turn ->
+    key(uiOwner,historyOffset+i){
+      AgentWebUserBubble(turn.user)
+      AgentWebAssistantMessage(turn.assistant, onCopy, regenerate = null,
+        onFollowUp=if(busy)null else onFollowUp,uiScope=uiStore?.let{UiTurnScope(it,uiOwner,historyOffset+i)})
+    }
   }
   if (lastUser.isNotBlank()) AgentWebUserBubble(lastUser)
   if(mascotState!=MascotState.IDLE) {
@@ -86,7 +91,8 @@ internal fun AgentWebMessageList(
   }
   if (answer.isNotBlank()) {
     AgentWebAssistantMessage(answer, onCopy, regenerate = if (busy || !canRegenerate) null else onRegenerate,
-      onFollowUp=if(busy)null else onFollowUp,onExport=if(busy)null else onExport,streaming=busy)
+      onFollowUp=if(busy)null else onFollowUp,onExport=if(busy)null else onExport,streaming=busy,
+      uiScope=if(latestCompleted&&!busy)uiStore?.let{UiTurnScope(it,uiOwner,historyOffset+history.lastIndex)} else null)
   }
 }
 
@@ -109,14 +115,14 @@ private fun AgentWebUserBubble(text: String) {
 @Composable
 private fun AgentWebAssistantMessage(
   text: String, onCopy: (String) -> Unit, regenerate: (() -> Unit)?,
-  onFollowUp:((String)->Unit)?=null,onExport:((String)->Unit)?=null,streaming:Boolean=false,
+  onFollowUp:((String)->Unit)?=null,onExport:((String)->Unit)?=null,streaming:Boolean=false,uiScope:UiTurnScope?=null,
 ) {
   // The live mascot belongs to the status row, not to every historical answer.
   // Keep the entire content width available to Markdown, tables and rich blocks.
   Column(Modifier.fillMaxWidth().padding(top = 4.dp).testTag("agent-assistant-response"),
     verticalArrangement = Arrangement.spacedBy(4.dp)) {
     Box(Modifier.fillMaxWidth().testTag("agent-assistant-content")) {
-      AgentWebMarkdown(text,onFollowUp=onFollowUp,streaming=streaming)
+      AgentWebMarkdown(text,onFollowUp=onFollowUp,streaming=streaming,uiScope=uiScope)
     }
     Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
       IconButton(onClick = { onCopy(RichResponse.plain(text)) }) { Icon(Icons.Default.ContentCopy, "Copy response", Modifier.size(18.dp)) }
@@ -244,6 +250,7 @@ internal fun AgentWebSidebar(
   onAutomation: () -> Unit, onSettings: () -> Unit, enabled:Boolean=true,
   searchHistory: suspend (String) -> Set<String> = { emptySet() },
   runningIds:Set<String> = emptySet(),
+  onArtifacts:(()->Unit)?=null,
 ) {
   var query by remember { mutableStateOf("") }
   var searching by remember { mutableStateOf(false) }
@@ -254,6 +261,7 @@ internal fun AgentWebSidebar(
   val filtered = conversations.filter { query.isBlank()||it.title.contains(query.trim(),true)||it.id in matched }
   Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
     SidebarAction(Icons.Default.Schedule, "Tác vụ", onAutomation)
+    onArtifacts?.let{SidebarAction(Icons.Default.AttachFile, "Tệp Mimi", it)}
     if (searching) OutlinedTextField(query, { query = it.take(100) }, singleLine = true,
       placeholder = { Text("Tìm hội thoại") }, leadingIcon = { Icon(Icons.Default.Search, null) },
       shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
@@ -338,7 +346,7 @@ private fun SidebarAction(icon: androidx.compose.ui.graphics.vector.ImageVector,
   }
 }
 
-private sealed interface MarkdownBlock {
+internal sealed interface MarkdownBlock {
   data class Heading(val level: Int, val text: String) : MarkdownBlock
   data class Paragraph(val text: String) : MarkdownBlock
   data class Bullet(val text: String, val number: String? = null) : MarkdownBlock
@@ -350,11 +358,11 @@ private sealed interface MarkdownBlock {
 }
 
 @Composable
-internal fun AgentWebMarkdown(text: String,onFollowUp:((String)->Unit)?=null,streaming:Boolean=false) {
+internal fun AgentWebMarkdown(text: String,onFollowUp:((String)->Unit)?=null,streaming:Boolean=false,uiScope:UiTurnScope?=null) {
   val blocks = remember(text,streaming) { parseAgentWebMarkdown(text,streaming) }
   SelectionContainer {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-      blocks.forEach { block ->
+      blocks.forEachIndexed { index,block ->
         when (block) {
           is MarkdownBlock.Code -> Surface(shape = RoundedCornerShape(12.dp),
             color = MaterialTheme.colorScheme.surfaceVariant) {
@@ -377,7 +385,12 @@ internal fun AgentWebMarkdown(text: String,onFollowUp:((String)->Unit)?=null,str
           }
           is MarkdownBlock.Paragraph -> MarkdownInline(block.text)
           is MarkdownBlock.Table -> RichTable(block.headers,block.rows){MarkdownInline(it,style=MaterialTheme.typography.bodySmall)}
-          is MarkdownBlock.Rich -> RichResponseView(block.data,onFollowUp)
+          is MarkdownBlock.Rich -> {
+            val state=if(streaming)null else uiScope?.let{UiBlockScope(it,InteractiveStateCodec.key(index,block.data.toString()))}
+            CompositionLocalProvider(LocalUiBlockScope provides state,LocalUiStreaming provides streaming){
+              key(state?.key?:index,block.data){DisableSelection{RichResponseView(block.data,onFollowUp)}}
+            }
+          }
           MarkdownBlock.Rule -> HorizontalDivider()
         }
       }
@@ -430,7 +443,7 @@ private fun AnnotatedString.Builder.appendInline(text: String, weight: FontWeigh
 private val AGENTWEB_INLINE = Regex("(\\*\\*[^*]+\\*\\*|\\*[^*\\n]+\\*|`[^`\\n]+`|\\[[^]\\n]+]\\(https://[^)\\s]+\\))")
 private val AGENTWEB_LINK = Regex("\\[([^]]+)]\\((https://[^)\\s]+)\\)")
 
-private fun parseAgentWebMarkdown(text: String,streaming:Boolean=false): List<MarkdownBlock> {
+internal fun parseAgentWebMarkdown(text: String,streaming:Boolean=false): List<MarkdownBlock> {
   val result = mutableListOf<MarkdownBlock>()
   val lines = text.replace("\r\n", "\n").split("\n")
   var index = 0
@@ -440,7 +453,7 @@ private fun parseAgentWebMarkdown(text: String,streaming:Boolean=false): List<Ma
       val language=line.trim().removePrefix("```").trim()
       val code = StringBuilder()
       index++
-      while (index < lines.size && !lines[index].trimStart().startsWith("```")) {
+      while (index < lines.size && lines[index].trim()!="```") {
         if (code.isNotEmpty()) code.append('\n')
         code.append(lines[index]); index++
       }

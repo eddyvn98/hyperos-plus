@@ -29,7 +29,8 @@ import java.text.NumberFormat
       val min=minOf(0.0,block.points.minOf{it.second})
       val max=maxOf(0.0,block.points.maxOf{it.second})
       val range=(max-min).takeIf{it>0}?:1.0
-      var selected by remember(block){mutableStateOf(-1)}
+      val state=rememberUiValues(mapOf("selected" to "-1"))
+      val selected=state.values["selected"]?.toIntOrNull()?.takeIf{it in block.points.indices}?:-1
       val palette=listOf(primary,MaterialTheme.colorScheme.tertiary,MaterialTheme.colorScheme.secondary,Color(0xFFB86B21),Color(0xFF328E8C),Color(0xFF8071B9),Color(0xFFB75F79),Color(0xFF64864A))
       val total=if(block.kind=="pie")block.points.sumOf{it.second} else 0.0
       Column(Modifier.fillMaxWidth().padding(vertical=8.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
@@ -60,7 +61,7 @@ import java.text.NumberFormat
           }
         }
         block.points.forEachIndexed{i,(label,value)->
-          Row(Modifier.fillMaxWidth().clickable{selected=if(selected==i)-1 else i}.background(if(selected==i)MaterialTheme.colorScheme.surfaceVariant else Color.Transparent).padding(vertical=5.dp),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
+          Row(Modifier.fillMaxWidth().clickable(enabled=!LocalUiStreaming.current&&state.ready){state.change("selected",(if(selected==i)-1 else i).toString())}.background(if(selected==i)MaterialTheme.colorScheme.surfaceVariant else Color.Transparent).padding(vertical=5.dp),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
             if(block.kind=="pie"){Box(Modifier.size(10.dp).background(palette[i%palette.size]));Spacer(Modifier.width(6.dp))}
             Text(label,Modifier.weight(1f),style=MaterialTheme.typography.bodySmall,fontWeight=if(selected==i)FontWeight.Bold else FontWeight.Normal)
             Text(fmt.format(value)+(if(block.unit.isBlank())"" else " "+block.unit)+(if(block.kind=="pie")" · "+fmt.format(value/total*100)+"%" else ""),style=MaterialTheme.typography.labelMedium)
@@ -72,8 +73,10 @@ import java.text.NumberFormat
             drawLine(primary.copy(alpha=if(selected<0||selected==i)1f else 0.32f),Offset(zero,size.height/2),Offset(v,size.height/2),strokeWidth=size.height)
           }
         }
+        UiSaveControls(state)
       }
     }
+    is RichBlock.Adaptive->AdaptiveResponseView(block.value,onFollowUp)
     is RichBlock.Calculator->CalculatorView(block)
     is RichBlock.Flow->Column(Modifier.fillMaxWidth().padding(vertical=8.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
       Text(block.title,style=MaterialTheme.typography.titleMedium)
@@ -93,7 +96,7 @@ import java.text.NumberFormat
         Column(Modifier.fillMaxWidth().padding(12.dp)){Text(block.title,fontWeight=FontWeight.SemiBold);Text(block.text)}
       }
     }
-    is RichBlock.Artifact->ArtifactPreview(block.value)
+    is RichBlock.Artifact->if(LocalUiStreaming.current)Text("Tệp khả dụng sau khi phản hồi kết thúc.")else ArtifactPreview(block.value)
     is RichBlock.FollowUps->if(onFollowUp!=null){
       Column(Modifier.fillMaxWidth().padding(top=8.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
         Text("Tiếp theo",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
@@ -119,7 +122,8 @@ import java.text.NumberFormat
 }
 
 @Composable private fun CalculatorView(block:RichBlock.Calculator){
-  val fields=remember(block){mutableStateMapOf<String,String>().apply{block.inputs.forEach{put(it.id,it.value.toString().removeSuffix(".0"))}}}
+  val state=rememberUiValues(block.inputs.associate{it.id to it.value.toString().removeSuffix(".0")})
+  val fields=state.values
   val values=block.inputs.mapNotNull{field->
     fields[field.id]?.trim()?.replace(',','.')?.toDoubleOrNull()?.takeIf{it.isFinite()&&kotlin.math.abs(it)<=1e15}?.let{field.id to it}
   }.toMap()
@@ -129,14 +133,15 @@ import java.text.NumberFormat
     Text(block.title,style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold)
     Text(LocalCalculator.formula(block.expression,block.inputs.associate{it.id to it.label}),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
     block.inputs.forEach{field->
-      OutlinedTextField(value=fields[field.id].orEmpty(),onValueChange={fields[field.id]=it.take(40)},label={Text(field.label+(if(field.unit.isBlank())"" else " ("+field.unit+")"))},
+      OutlinedTextField(value=fields[field.id].orEmpty(),onValueChange={state.change(field.id,it.take(40))},enabled=state.ready&&!LocalUiStreaming.current,label={Text(field.label+(if(field.unit.isBlank())"" else " ("+field.unit+")"))},
         singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal),modifier=Modifier.fillMaxWidth())
     }
     Text(if(result==null)"Không tính được với các giá trị này." else fmt.format(result)+(if(block.unit.isBlank())"" else " "+block.unit),style=MaterialTheme.typography.headlineSmall,
       color=if(result==null)MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,fontWeight=FontWeight.SemiBold)
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
       Text("Tính trên máy · Không gọi AI",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-      TextButton(onClick={block.inputs.forEach{fields[it.id]=it.value.toString().removeSuffix(".0")}}){Text("Đặt lại")}
+      TextButton(enabled=state.ready&&!LocalUiStreaming.current,onClick={state.reset()}){Text("Đặt lại")}
     }
+    UiSaveControls(state,values.size==block.inputs.size)
   }
 }

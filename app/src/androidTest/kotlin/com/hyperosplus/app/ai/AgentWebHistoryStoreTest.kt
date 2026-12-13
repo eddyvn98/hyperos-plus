@@ -79,4 +79,44 @@ class AgentWebHistoryStoreTest {
     fail=false
     assertEquals(listOf(ChatTurn("saved","answer")),attempt().active.turns)
   }
+  @Test fun interactiveStateSurvivesAndCascadesWithTurn()=runBlocking{
+    val owner="ui-state";val key=InteractiveStateCodec.key(0,"block")
+    val conversation=AgentWebConversation(id=owner,turns=listOf(ChatTurn("question","response")))
+    val first=AgentWebHistoryStore(context)
+    try{
+      first.upsert(conversation)
+      first.saveUiState(owner,0,key,mapOf("qty" to "7"))
+      first.upsert(conversation.copy(draft="draft"))
+      assertEquals(mapOf("qty" to "7"),first.uiState(owner,0,key))
+    }finally{first.close()}
+    val second=AgentWebHistoryStore(context)
+    try{
+      assertEquals(mapOf("qty" to "7"),second.uiState(owner,0,key))
+      assertTrue(second.uiState("other",0,key).isEmpty())
+      second.upsert(conversation.copy(turns=listOf(ChatTurn("question","replaced"))))
+      assertTrue(second.uiState(owner,0,key).isEmpty())
+      second.saveUiState(owner,0,key,mapOf("qty" to "2"))
+      second.remove(owner)
+      assertTrue(second.uiState(owner,0,key).isEmpty())
+    }finally{second.close()}
+  }
+  @Test fun migrateV6KeepsHistoryAndTaskTable()=runBlocking{
+    val owner="migration-six"
+    val original=AgentWebConversation(id=owner,turns=listOf(ChatTurn("saved","answer")))
+    val writer=AgentWebHistoryStore(context)
+    try{writer.upsert(original)}finally{writer.close()}
+    android.database.sqlite.SQLiteDatabase.openDatabase(context.getDatabasePath("agent_sessions.db").path,null,
+      android.database.sqlite.SQLiteDatabase.OPEN_READWRITE).use{db->
+      db.execSQL("DROP TABLE interactive_state")
+      db.version=6
+    }
+    val reader=AgentWebHistoryStore(context)
+    try{
+      assertEquals(original.turns,reader.get(owner)?.turns)
+      assertTrue(reader.taskJournal().isEmpty())
+      val key=InteractiveStateCodec.key(0,"form")
+      reader.saveUiState(owner,0,key,mapOf("v" to "true"))
+      assertEquals(mapOf("v" to "true"),reader.uiState(owner,0,key))
+    }finally{reader.close()}
+  }
 }

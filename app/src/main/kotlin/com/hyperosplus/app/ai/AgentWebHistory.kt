@@ -85,7 +85,7 @@ internal class AgentWebHistoryStore(context: Context) {
   private val ctx=context.applicationContext
   private val helper=Database(ctx)
   private companion object { val mutex=Mutex() }
-  private class Database(ctx:Context):SQLiteOpenHelper(ctx,"agent_sessions.db",null,6){
+  private class Database(ctx:Context):SQLiteOpenHelper(ctx,"agent_sessions.db",null,7){
     override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
     override fun onCreate(db:SQLiteDatabase){
       db.execSQL("CREATE TABLE sessions(id TEXT PRIMARY KEY,title TEXT NOT NULL,locked INTEGER NOT NULL,pinned INTEGER NOT NULL,updated INTEGER NOT NULL,draft TEXT NOT NULL,active_user TEXT NOT NULL,active_answer TEXT NOT NULL,digest_through INTEGER NOT NULL,digest_text TEXT NOT NULL,queued_text TEXT NOT NULL DEFAULT '[]')")
@@ -96,18 +96,21 @@ internal class AgentWebHistoryStore(context: Context) {
       createResearch(db)
       createRecipes(db)
       createTaskJournal(db)
+      createUiState(db)
     }
+    private fun createUiState(db:SQLiteDatabase){db.execSQL("CREATE TABLE interactive_state(owner TEXT NOT NULL,position INTEGER NOT NULL,block_key TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(owner,position,block_key),FOREIGN KEY(owner,position) REFERENCES turns(session_id,position) ON DELETE CASCADE)")}
     private fun createTaskJournal(db:SQLiteDatabase){db.execSQL("CREATE TABLE task_journal(id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,question TEXT NOT NULL,kind TEXT NOT NULL,stage TEXT NOT NULL,model TEXT NOT NULL,endpoint TEXT NOT NULL,web INTEGER NOT NULL,notified INTEGER NOT NULL DEFAULT 0,notes TEXT NOT NULL DEFAULT '',updated INTEGER NOT NULL)");db.execSQL("CREATE INDEX task_journal_owner ON task_journal(owner,updated)")}
     private fun createRecipes(db:SQLiteDatabase){db.execSQL("CREATE TABLE research_recipes(id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,question TEXT NOT NULL,normalized TEXT NOT NULL,queries TEXT NOT NULL,updated INTEGER NOT NULL)");db.execSQL("CREATE INDEX recipe_question ON research_recipes(normalized)")}
     private fun createResearch(db:SQLiteDatabase){db.execSQL("CREATE TABLE research_jobs(id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,question TEXT NOT NULL,model TEXT NOT NULL,stage TEXT NOT NULL,done INTEGER NOT NULL,total INTEGER NOT NULL,updated INTEGER NOT NULL,payload TEXT NOT NULL)")}
     private fun createRecall(db:SQLiteDatabase){db.execSQL("CREATE VIRTUAL TABLE recall_index USING fts4(session_id,position,terms,tokenize=unicode61)")}
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-      require(oldVersion in 1..5&&newVersion==6)
+      require(oldVersion in 1..6&&newVersion==7)
       if(oldVersion==1){createRecall(db);db.rawQuery("SELECT session_id,position,user_text,assistant_text FROM turns",null).use{c->while(c.moveToNext())index(db,c.getString(0),c.getInt(1),ChatTurn(c.getString(2),c.getString(3)))}}
       if(oldVersion<3)db.execSQL("ALTER TABLE sessions ADD COLUMN queued_text TEXT NOT NULL DEFAULT '[]'")
       if(oldVersion<4)createResearch(db)
       if(oldVersion<5)createRecipes(db)
-      createTaskJournal(db)
+      if(oldVersion<6)createTaskJournal(db)
+      createUiState(db)
     }
     companion object{
       fun index(db:SQLiteDatabase,id:String,position:Int,turn:ChatTurn){
@@ -171,6 +174,28 @@ internal class AgentWebHistoryStore(context: Context) {
       })
       Database.index(db,item.id,index,turn)
     }
+  }
+  suspend fun uiState(owner:String,position:Int,blockKey:String):Map<String,String> = mutex.withLock{
+    require(position>=0&&InteractiveStateCodec.validKey(blockKey))
+    db().rawQuery("SELECT payload FROM interactive_state WHERE owner=? AND position=? AND block_key=?",
+      arrayOf(owner,position.toString(),blockKey)).use{c->if(c.moveToFirst())InteractiveStateCodec.decode(c.getString(0)) else emptyMap()}
+  }
+  suspend fun saveUiState(owner:String,position:Int,blockKey:String,values:Map<String,String>)=mutex.withLock{
+    require(position>=0&&InteractiveStateCodec.validKey(blockKey))
+    val database=db();val payload=InteractiveStateCodec.encode(values)
+    database.beginTransaction()
+    try{
+      check(database.rawQuery("SELECT 1 FROM turns WHERE session_id=? AND position=?",arrayOf(owner,position.toString())).use{it.moveToFirst()})
+      if(values.isEmpty())database.delete("interactive_state","owner=? AND position=? AND block_key=?",arrayOf(owner,position.toString(),blockKey))
+      else{
+        val exists=database.rawQuery("SELECT 1 FROM interactive_state WHERE owner=? AND position=? AND block_key=?",arrayOf(owner,position.toString(),blockKey)).use{it.moveToFirst()}
+        if(!exists)check(database.rawQuery("SELECT COUNT(*) FROM interactive_state WHERE owner=?",arrayOf(owner)).use{it.moveToFirst();it.getInt(0)<2000})
+        check(database.insertWithOnConflict("interactive_state",null,ContentValues().apply{
+          put("owner",owner);put("position",position);put("block_key",blockKey);put("payload",payload)
+        },SQLiteDatabase.CONFLICT_REPLACE)!=-1L)
+      }
+      database.setTransactionSuccessful()
+    }finally{database.endTransaction()}
   }
   suspend fun list():List<AgentWebConversation> = mutex.withLock{summaries(db())}
   internal data class Startup(val conversations:List<AgentWebConversation>,val active:AgentWebConversation)

@@ -11,6 +11,7 @@ internal sealed interface RichBlock {
   data class Callout(val title:String,val text:String,val tone:String):RichBlock
   data class FollowUps(val items:List<String>):RichBlock
   data class Artifact(val value:LocalArtifact):RichBlock
+  data class Adaptive(val value:AdaptiveBlock):RichBlock
 }
 internal object RichResponse {
   val instructions="""
@@ -29,10 +30,12 @@ internal object RichResponse {
     {"type":"followups","items":["Yêu cầu tiếp theo 1","Yêu cầu tiếp theo 2"]}
     Tối đa 3 gợi ý ngắn, có thể thực hiện bằng chat. Không tự gọi hành động, không tự tải ảnh/HTML/script.
     Không tạo link tệp giả; chỉ nói đã tạo sản phẩm nếu công cụ thực sự trả về tệp.
-  """.trimIndent()
+  """.trimIndent()+"\n"+AdaptiveUi.instructions
   fun parse(raw:String):RichBlock? = try {
     require(raw.length<=24_000)
-    val o=JSONObject(raw)
+    val tok=org.json.JSONTokener(raw.trim())
+    val o=tok.nextValue() as JSONObject
+    require(tok.nextClean()=='\u0000')
     fun string(key:String,max:Int)=o.getString(key).trim().also{require(it.isNotBlank()&&it.length<=max)}
     fun list(key:String,max:Int,len:Int):List<String>{
       val arr=o.getJSONArray(key);require(arr.length() in 1..max)
@@ -49,6 +52,7 @@ internal object RichResponse {
         if(kind=="pie")require(points.all{it.second>=0}&&points.sumOf{it.second}>0)
         RichBlock.Chart(string("title",120),kind,o.optString("unit").take(20),points)
       }
+      "adaptive"->RichBlock.Adaptive(AdaptiveUi.parse(o))
       "calculator"->LocalCalculator.parse(o)
       "flow"->RichBlock.Flow(string("title",120),list("steps",16,240))
       "callout"->RichBlock.Callout(string("title",100),string("text",1200),o.optString("tone","info").also{require(it in setOf("info","warning","success"))})
@@ -66,6 +70,7 @@ internal object RichResponse {
       is RichBlock.Callout->b.title+": "+b.text
       is RichBlock.FollowUps->""
       is RichBlock.Artifact->"[Tệp "+b.value.kind.label+"]"
+      is RichBlock.Adaptive->AdaptiveUi.plain(b.value)
       else->m.value
     }
   }.trim()

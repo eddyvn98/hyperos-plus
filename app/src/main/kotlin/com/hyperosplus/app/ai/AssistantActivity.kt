@@ -118,7 +118,7 @@ import kotlinx.coroutines.ensureActive
 import java.util.Locale
 
 private enum class Mode { CHAT, SCREEN, TEXT, VOICE, SEARCH, AGENT, COMPUTER }
-private enum class Page { MAIN, SETTINGS, AUTOMATION }
+private enum class Page { MAIN, SETTINGS, AUTOMATION, ARTIFACTS }
 
 class AssistantActivity : ComponentActivity() {
   private var endpoint by mutableStateOf(AiPolicy.DEFAULT_ENDPOINT)
@@ -1327,6 +1327,7 @@ class AssistantActivity : ComponentActivity() {
             searchHistory={q->withContext(Dispatchers.IO){agentWebStore.search(q)}},
 
             onAutomation = { page = Page.AUTOMATION; drawerScope.launch { drawerState.close() } },
+            onArtifacts = { closeKeyboard();page=Page.ARTIFACTS;drawerScope.launch{drawerState.close()} },
             onSettings = { closeKeyboard(); settingsSection = AgentSettingsSection.ROOT; page = Page.SETTINGS; drawerScope.launch { drawerState.close() } })
         }
       },
@@ -1340,7 +1341,7 @@ class AssistantActivity : ComponentActivity() {
           enabled = enabled && agentWebHistoryReady,
           onMenu = { closeKeyboard(); drawerScope.launch { drawerState.open() } })
         else if (page == Page.SETTINGS) AgentSettingsTopBar(settingsSection.title) { backFromPage() }
-        else AgentSettingsTopBar("Tác vụ") { backFromPage() }
+        else AgentSettingsTopBar(if(page==Page.ARTIFACTS)"Tệp Mimi" else "Tác vụ") { backFromPage() }
       },
       bottomBar = {
         if (page == Page.MAIN) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -1416,7 +1417,11 @@ class AssistantActivity : ComponentActivity() {
               if(history.size>visibleTurns)TextButton(onClick={visibleTurns+=40}){Text("Xem thêm tin nhắn trước")}
               AgentWebMessageList(history.takeLast(visibleTurns), lastUser, answer, busy||chatRunning,
                 onCopy = ::copy, onRegenerate = ::regenerateAgentWeb,mascotState=visibleMascot,
-                onFollowUp={q->prompt=if(prompt.isBlank())q else prompt.trimEnd()+"\n"+q;AgentBackground.updateDraft(activeConversationId,prompt)},onExport={text->exportResponse(text)},
+                onFollowUp={q->
+                  val combined=if(prompt.isBlank())q else prompt.trimEnd()+"\n"+q
+                  if(combined.length<=AiPolicy.MAX_TEXT){prompt=combined;AgentBackground.updateDraft(activeConversationId,prompt);status="Nội dung đã đưa vào ô chat. Xem lại rồi gửi."}
+                  else status="Ô chat đã quá dài; rút ngắn trước khi thêm."
+                },onExport={text->exportResponse(text)},uiStore=agentWebStore,uiOwner=activeConversationId,historyOffset=(history.size-visibleTurns).coerceAtLeast(0),
                 canRegenerate=attachmentLabel.isBlank()&&!lastUser.startsWith("[Đính kèm]")&&!ChatIntent.nativeAction(lastUser)&&!ComputerPolicy.requested(lastUser)&&MediaPolicy.linkIn(lastUser)==null&&CreativeArtifacts.route(lastUser,false)==null&&AppReadPolicy.targets(lastUser).isEmpty())
               if(pendingPlan.isNotEmpty()) AgentSettingsGroup {
                 Text("Kế hoạch · "+pendingPlan.size+" bước",modifier=Modifier.padding(14.dp),style=MaterialTheme.typography.titleMedium)
@@ -1552,6 +1557,7 @@ class AssistantActivity : ComponentActivity() {
                   }
                 }
               }
+              Page.ARTIFACTS -> ArtifactWorkspace()
               Page.AUTOMATION -> {
                 AgentSettingsGroup{
                   AgentSettingsRow("Computer Use","Vision + Accessibility · điều hướng ứng dụng",enabled=localTools&&skillEnabled(Mode.COMPUTER),onClick={page=Page.MAIN;prompt="computer: "})

@@ -61,6 +61,7 @@ import java.io.File
     }
     bitmap?.let{Image(it.asImageBitmap(),contentDescription="Ảnh đã tạo",modifier=Modifier.fillMaxWidth().heightIn(max=380.dp),contentScale=ContentScale.Fit)}
   }else if(artifact.kind==CreativeKind.VIDEO)LocalVideoPreview(file)
+  else if(artifact.kind==CreativeKind.PDF)LocalPdfPreview(file)
   else Surface(color=MaterialTheme.colorScheme.surfaceVariant,shape=androidx.compose.foundation.shape.RoundedCornerShape(12.dp)){
     Column(Modifier.fillMaxWidth().padding(14.dp)){Text(artifact.kind.label+" · "+artifact.kind.extension.uppercase(),style=MaterialTheme.typography.titleMedium);Text("Tệp đã tạo trên thiết bị · "+(file.length()/1024).coerceAtLeast(1)+" KB",style=MaterialTheme.typography.bodySmall)}
   }
