@@ -463,7 +463,7 @@ class AssistantActivity : ComponentActivity() {
   }
 
   private fun regenerateAgentWeb() {
-    if (busy || historyChanging || !agentWebHistoryReady || image!=null || source.isNotBlank() || documents.isNotEmpty() || lastUser.isBlank() || lastUser.startsWith("[Đính kèm]") || ChatIntent.nativeAction(lastUser) || MediaPolicy.linkIn(lastUser)!=null || AppReadPolicy.targets(lastUser).isNotEmpty()) return
+    if (busy || historyChanging || !agentWebHistoryReady || image!=null || source.isNotBlank() || documents.isNotEmpty() || lastUser.isBlank() || lastUser.startsWith("[Đính kèm]") || ChatIntent.nativeAction(lastUser) || MediaPolicy.linkIn(lastUser)!=null || CreativeArtifacts.route(lastUser,false)!=null || AppReadPolicy.targets(lastUser).isNotEmpty()) return
     val request = lastUser
     if (history.lastOrNull()?.user == request && history.lastOrNull()?.assistant == answer) {history = history.dropLast(1);if(sessionDigest.through>history.size)sessionDigest=SessionDigest()}
     answer = ""
@@ -695,6 +695,10 @@ class AssistantActivity : ComponentActivity() {
     }
     if(!hasAttachment && skillEnabled(Mode.COMPUTER)) ChatIntent.videoQuery(user)?.let { computerQuery=it;requestComputerTask();return }
     val cfg = config() ?: return
+    CreativeArtifacts.route(user,image!=null)?.let{request->
+      if(request.prompt.isBlank()){status="Mô tả ảnh hoặc video muốn tạo.";return}
+      creativePending=request;return
+    }
     val currentMode=if(!hasAttachment && skillEnabled(Mode.AGENT) && ChatIntent.nativeAction(user)) Mode.AGENT else Mode.CHAT
     if(!hasAttachment && currentMode==Mode.CHAT) MediaPolicy.fromPrompt(user)?.let { url ->
       mediaPending=url to false;mediaQuestion=user;return
@@ -849,6 +853,7 @@ class AssistantActivity : ComponentActivity() {
     }
   }
 
+  private var creativePending by mutableStateOf<CreativeRequest?>(null)
   private var pendingExport:String?=null
   private val responseExport=registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")){uri->
     val text=pendingExport;pendingExport=null
@@ -1157,7 +1162,7 @@ class AssistantActivity : ComponentActivity() {
               AgentWebMessageList(history.takeLast(visibleTurns), lastUser, answer, busy,
                 onCopy = ::copy, onRegenerate = ::regenerateAgentWeb,mascotState=visibleMascot,
                 onFollowUp={q->prompt=q},onExport={text->exportResponse(text)},
-                canRegenerate=attachmentLabel.isBlank()&&!lastUser.startsWith("[Đính kèm]")&&!ChatIntent.nativeAction(lastUser)&&MediaPolicy.linkIn(lastUser)==null&&AppReadPolicy.targets(lastUser).isEmpty())
+                canRegenerate=attachmentLabel.isBlank()&&!lastUser.startsWith("[Đính kèm]")&&!ChatIntent.nativeAction(lastUser)&&MediaPolicy.linkIn(lastUser)==null&&CreativeArtifacts.route(lastUser,false)==null&&AppReadPolicy.targets(lastUser).isEmpty())
               if(pendingPlan.isNotEmpty()) AgentSettingsGroup {
                 Text("Kế hoạch · "+pendingPlan.size+" bước",modifier=Modifier.padding(14.dp),style=MaterialTheme.typography.titleMedium)
                 pendingPlan.forEachIndexed{index,step->Text((index+1).toString()+". "+describeAction(step),modifier=Modifier.padding(horizontal=14.dp,vertical=4.dp))}
@@ -1340,6 +1345,19 @@ class AssistantActivity : ComponentActivity() {
       OutlinedTextField(searchQuery,{searchQuery=it.take(120)},label={Text("Từ khóa")});TextButton(onClick={docsPicker.launch(AttachmentReader.documentTypes)}){Text("Chọn tài liệu")}
       if(searchQuery.isNotBlank()){apps.filter{it.label.contains(searchQuery,true)}.take(12).forEach{app->TextButton(onClick={showLocalSearch=false;selectedApp=app;appMatches=listOf(app);proposal=PhoneAction.OpenApp(app.label)}){Text(app.label)}};documents.forEach{doc->val hits=doc.body.lineSequence().filter{it.contains(searchQuery,true)}.take(3).toList();if(hits.isNotEmpty()){Text(doc.title);Text(hits.joinToString("\n"){it.take(300)})}}}
     }},confirmButton={TextButton(onClick={showLocalSearch=false;if(documents.isNotEmpty()){attachmentLabel="Tài liệu đã chọn";attachmentPreview=true}}){Text("Xong")}})
+    creativePending?.let{request->AlertDialog(onDismissRequest={creativePending=null},title={Text("Tạo "+request.kind.label.lowercase()+"?")},
+      text={Text(if(request.kind==CreativeKind.VIDEO)"Wan tạo video 5 giây, 720p, 16:9. Tác vụ có thể tính phí và không hủy được phía máy chủ sau khi gửi." else "Qwen Image tạo 1 ảnh"+(if(request.edit)", dùng ảnh đính kèm." else ".")+" Có thể tính phí API.")},
+      confirmButton={TextButton(onClick={
+        val cfg=config();val input=image;val requestText=prompt;creativePending=null
+        if(cfg!=null&&!busy){
+          lastUser=requestText;answer="";prompt="";tokens=null;clearAttachment()
+          startWork(notifyResult=true,initialMascot=MascotState.WORK){
+            val artifact=CreativeArtifacts.generate(this@AssistantActivity,cfg,request,input){status=it}
+            answer="Đã tạo "+artifact.kind.label.lowercase()+".\n\n"+CreativeArtifacts.marker(artifact)
+            history=history+ChatTurn(lastUser,answer)
+          }
+        }
+      }){Text("Tạo")}},dismissButton={TextButton(onClick={creativePending=null}){Text("Hủy")}})}
     appReadPending?.let { (instruction,targets) ->
       AlertDialog(onDismissRequest={appReadPending=null},title={Text("Đọc ứng dụng đã đăng nhập?")},
         text={Text(targets.joinToString(", "){AppReadPolicy.apps.getValue(it)}+". Agent sẽ mở lần lượt, đọc một màn hình hiển thị mỗi app, không click vào tin nhắn, không gửi gì. Bạn có thể tạm dừng từ thông báo hoặc mở lại chat. Nội dung chỉ ở RAM cho tới khi bạn duyệt gửi AI.")},

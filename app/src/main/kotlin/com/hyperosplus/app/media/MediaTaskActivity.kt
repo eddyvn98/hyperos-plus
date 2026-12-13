@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import com.hyperosplus.app.ai.AgentWebMarkdown
+import com.hyperosplus.app.ai.LocalVideoPreview
 import com.hyperosplus.app.ai.AgentSettingsTopBar
 import com.hyperosplus.app.ai.AgentSettingsGroup
 import com.hyperosplus.app.ai.AgentSettingsRow
@@ -65,6 +66,8 @@ class MediaTaskActivity:ComponentActivity(){
           }else{
             if(task.report.isNotBlank())AgentWebMarkdown(task.report)
             val dir=MediaTasks.directory(this@MediaTaskActivity,task.id)
+            val video=File(dir,"video.mp4")
+            if(task.phase=="done"&&video.isFile)LocalVideoPreview(video)
             TextButton(onClick={filesOpen=!filesOpen}){Text(if(filesOpen)"Ẩn tệp" else "Tệp kết quả và video ▾")}
             if(filesOpen)AgentSettingsGroup{listOf("report.txt" to "Báo cáo","transcript.txt" to "Lời thoại","frames.txt" to "Nhận xét hình","video.mp4" to "Video").forEach{(name,label)->
               val file=File(dir,name)

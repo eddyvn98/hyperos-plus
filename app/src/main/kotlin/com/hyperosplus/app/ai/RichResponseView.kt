@@ -71,6 +71,7 @@ import java.text.NumberFormat
         Column(Modifier.fillMaxWidth().padding(12.dp)){Text(block.title,fontWeight=FontWeight.SemiBold);Text(block.text)}
       }
     }
+    is RichBlock.Artifact->ArtifactPreview(block.value)
     is RichBlock.FollowUps->if(onFollowUp!=null){
       Column(Modifier.fillMaxWidth().padding(top=8.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
         Text("Tiếp theo",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)

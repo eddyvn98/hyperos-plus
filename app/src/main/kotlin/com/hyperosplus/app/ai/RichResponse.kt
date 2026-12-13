@@ -9,6 +9,7 @@ internal sealed interface RichBlock {
   data class Flow(val title:String,val steps:List<String>):RichBlock
   data class Callout(val title:String,val text:String,val tone:String):RichBlock
   data class FollowUps(val items:List<String>):RichBlock
+  data class Artifact(val value:LocalArtifact):RichBlock
 }
 internal object RichResponse {
   val instructions="""
@@ -45,6 +46,7 @@ internal object RichResponse {
       "flow"->RichBlock.Flow(string("title",120),list("steps",16,240))
       "callout"->RichBlock.Callout(string("title",100),string("text",1200),o.optString("tone","info").also{require(it in setOf("info","warning","success"))})
       "followups"->RichBlock.FollowUps(list("items",3,180).distinct())
+      "artifact"->{val id=string("id",36);require(java.util.UUID.fromString(id).toString()==id);RichBlock.Artifact(LocalArtifact(id,CreativeKind.valueOf(string("kind",10).uppercase(java.util.Locale.ROOT))))}
       else->null
     }
   }catch(_:Exception){null}
@@ -55,6 +57,7 @@ internal object RichResponse {
       is RichBlock.Flow->b.title+"\n"+b.steps.mapIndexed{i,v->"${i+1}. $v"}.joinToString("\n")
       is RichBlock.Callout->b.title+": "+b.text
       is RichBlock.FollowUps->""
+      is RichBlock.Artifact->"[Tệp "+b.value.kind.label+"]"
       else->m.value
     }
   }.trim()
