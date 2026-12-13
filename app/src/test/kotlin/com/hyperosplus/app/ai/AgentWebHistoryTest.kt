@@ -18,15 +18,15 @@ class AgentWebHistoryTest {
     assertEquals("**Answer**", decoded[1].turns.single().assistant)
   }
 
-  @Test fun codecBoundsConversationsTurnsAndDuplicateIds() {
+  @Test fun codecPreservesAllConversationsTurnsAndRejectsDuplicateIds() {
     val turns = (1..25).map { ChatTurn("u$it", "a$it") }
     val items = (1..60).map { AgentWebConversation(id = "id$it", turns = turns) } +
       AgentWebConversation(id = "id1", title = "duplicate")
     val decoded = AgentWebHistoryCodec.decode(AgentWebHistoryCodec.encode(items))
-    assertEquals(AGENTWEB_MAX_CONVERSATIONS, decoded.size)
+    assertEquals(60, decoded.size)
     assertEquals(1, decoded.count { it.id == "id1" })
-    assertEquals(AGENTWEB_MAX_TURNS, decoded.first().turns.size)
-    assertEquals("u6", decoded.first().turns.first().user)
+    assertEquals(25, decoded.first().turns.size)
+    assertEquals("u1", decoded.first().turns.first().user)
     assertEquals("u25", decoded.first().turns.last().user)
   }
 

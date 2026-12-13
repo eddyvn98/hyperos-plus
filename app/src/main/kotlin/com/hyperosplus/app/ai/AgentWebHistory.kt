@@ -1,6 +1,9 @@
 package com.hyperosplus.app.ai
 
 import android.content.Context
+import android.content.ContentValues
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
 import androidx.core.util.AtomicFile
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -10,9 +13,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
 
-internal const val AGENTWEB_MAX_CONVERSATIONS = 50
-internal const val AGENTWEB_MAX_TURNS = 20
-private const val MAX_HISTORY_BYTES = 16_000_000
+private const val LEGACY_MAX_BYTES = 16_000_000
 
 internal data class AgentWebConversation(
   val id: String = UUID.randomUUID().toString(),
@@ -24,6 +25,7 @@ internal data class AgentWebConversation(
   val turns: List<ChatTurn> = emptyList(),
   val activeUser: String = "",
   val activeAnswer: String = "",
+  val digest:SessionDigest=SessionDigest(),
 )
 
 internal object AgentWebHistoryCodec {
@@ -31,16 +33,17 @@ internal object AgentWebHistoryCodec {
     val array = JSONArray()
     items.forEach { item ->
       val turns = JSONArray()
-      item.turns.takeLast(AGENTWEB_MAX_TURNS).forEach { turn ->
-        turns.put(JSONObject().put("user", turn.user.take(AiPolicy.MAX_TEXT))
-          .put("assistant", turn.assistant.take(32_000)))
+      item.turns.forEach { turn ->
+        turns.put(JSONObject().put("user", turn.user)
+          .put("assistant", turn.assistant).put("webQuery",turn.webQuery))
       }
       array.put(JSONObject()
         .put("id", item.id).put("title", item.title.take(80))
         .put("titleLocked", item.titleLocked).put("pinned", item.pinned)
-        .put("updatedAt", item.updatedAt).put("draft", item.draft.take(AiPolicy.MAX_TEXT))
-        .put("activeUser", item.activeUser.take(AiPolicy.MAX_TEXT))
-        .put("activeAnswer", item.activeAnswer.take(32_000)).put("turns", turns))
+        .put("updatedAt", item.updatedAt).put("draft", item.draft)
+        .put("activeUser", item.activeUser)
+        .put("activeAnswer", item.activeAnswer).put("turns", turns)
+        .put("digestThrough",item.digest.through).put("digestText",item.digest.text))
     }
     return JSONObject().put("version", 1).put("items", array).toString()
   }
@@ -51,23 +54,23 @@ internal object AgentWebHistoryCodec {
     val array = root.getJSONArray("items")
     val ids = mutableSetOf<String>()
     val result = mutableListOf<AgentWebConversation>()
-    for (index in 0 until minOf(array.length(), AGENTWEB_MAX_CONVERSATIONS)) {
+    for (index in 0 until array.length()) {
       val item = array.getJSONObject(index)
       val id = item.getString("id")
       if (id.isBlank() || id.length > 64 || !ids.add(id)) continue
       val turns = mutableListOf<ChatTurn>()
       val encodedTurns = item.optJSONArray("turns") ?: JSONArray()
-      for (turnIndex in 0 until minOf(encodedTurns.length(), AGENTWEB_MAX_TURNS)) {
+      for (turnIndex in 0 until encodedTurns.length()) {
         val turn = encodedTurns.getJSONObject(turnIndex)
-        turns.add(ChatTurn(turn.optString("user").take(AiPolicy.MAX_TEXT),
-          turn.optString("assistant").take(32_000)))
+        turns.add(ChatTurn(turn.optString("user"),
+          turn.optString("assistant"),turn.optString("webQuery")))
       }
       result.add(AgentWebConversation(
         id = id, title = item.optString("title", "New chat").ifBlank { "New chat" }.take(80),
         titleLocked = item.optBoolean("titleLocked"), pinned = item.optBoolean("pinned"),
-        updatedAt = item.optLong("updatedAt"), draft = item.optString("draft").take(AiPolicy.MAX_TEXT),
-        turns = turns, activeUser = item.optString("activeUser").take(AiPolicy.MAX_TEXT),
-        activeAnswer = item.optString("activeAnswer").take(32_000)))
+        updatedAt = item.optLong("updatedAt"), draft = item.optString("draft"),
+        turns = turns, activeUser = item.optString("activeUser"),
+        activeAnswer = item.optString("activeAnswer"),digest=SessionDigest(item.optInt("digestThrough").coerceIn(0,turns.size),item.optString("digestText"))))
     }
     return result.sortedAgentWeb()
   }
@@ -76,60 +79,94 @@ internal object AgentWebHistoryCodec {
 internal fun List<AgentWebConversation>.sortedAgentWeb() = sortedWith(
   compareByDescending<AgentWebConversation> { it.pinned }.thenByDescending { it.updatedAt })
 
+/** Per-session SQLite rows, no automatic count eviction. Legacy JSON migration is atomic. */
 internal class AgentWebHistoryStore(context: Context) {
-  private val file = AtomicFile(File(context.applicationContext.filesDir, "agentweb_history.json"))
-  private companion object { val mutex = Mutex() }
-
-  suspend fun load(): List<AgentWebConversation> = mutex.withLock { current() }
-
-  suspend fun upsert(item: AgentWebConversation): List<AgentWebConversation> = mutate { items ->
-    val previous=items.firstOrNull{it.id==item.id}
-    val merged=item.copy(title=if(previous?.titleLocked==true)previous.title else item.title,
-      titleLocked=previous?.titleLocked ?: item.titleLocked,pinned=previous?.pinned ?: item.pinned,
-      turns=item.turns.takeLast(AGENTWEB_MAX_TURNS))
-    (items.filterNot { it.id == item.id } + merged)
-      .sortedAgentWeb().take(AGENTWEB_MAX_CONVERSATIONS)
-  }
-
-  suspend fun remove(id: String): List<AgentWebConversation> = mutate { items -> items.filterNot { it.id == id } }
-
-  suspend fun clear(): List<AgentWebConversation> = mutate { emptyList() }
-
-  suspend fun rename(id: String, title: String): List<AgentWebConversation> = mutate { items ->
-    val clean = title.trim().take(80)
-    if (clean.isEmpty()) return@mutate items
-    items.map { if (it.id == id) it.copy(title = clean, titleLocked = true, updatedAt = System.currentTimeMillis()) else it }.sortedAgentWeb()
-  }
-
-  suspend fun setPinned(id: String, pinned: Boolean): List<AgentWebConversation> = mutate { items ->
-    items.map { if (it.id == id) it.copy(pinned = pinned, updatedAt = System.currentTimeMillis()) else it }.sortedAgentWeb()
-  }
-
-  private suspend fun mutate(transform: (List<AgentWebConversation>) -> List<AgentWebConversation>) = mutex.withLock {
-    val next = transform(current())
-    write(next)
-    next
-  }
-
-  private fun current(): List<AgentWebConversation> {
-    val input=try{file.openRead()}catch(e:java.io.FileNotFoundException){
-      if(file.baseFile.exists()||File(file.baseFile.path+".bak").exists())throw e
-      return emptyList()
+  private val ctx=context.applicationContext
+  private val helper=Database(ctx)
+  private companion object { val mutex=Mutex() }
+  private class Database(ctx:Context):SQLiteOpenHelper(ctx,"agent_sessions.db",null,1){
+    override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
+    override fun onCreate(db:SQLiteDatabase){
+      db.execSQL("CREATE TABLE sessions(id TEXT PRIMARY KEY,title TEXT NOT NULL,locked INTEGER NOT NULL,pinned INTEGER NOT NULL,updated INTEGER NOT NULL,draft TEXT NOT NULL,active_user TEXT NOT NULL,active_answer TEXT NOT NULL,digest_through INTEGER NOT NULL,digest_text TEXT NOT NULL)")
+      db.execSQL("CREATE TABLE turns(session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,position INTEGER NOT NULL,user_text TEXT NOT NULL,assistant_text TEXT NOT NULL,web_query TEXT NOT NULL,PRIMARY KEY(session_id,position))")
+      db.execSQL("CREATE TABLE meta(name TEXT PRIMARY KEY,value TEXT NOT NULL)")
+      db.execSQL("CREATE INDEX sessions_updated ON sessions(pinned,updated)")
     }
-    return input.use{AgentWebHistoryCodec.decode(DashScopeClient.readBounded(it,MAX_HISTORY_BYTES).toString(Charsets.UTF_8))}
+    override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){error("Unsupported session DB upgrade")}
   }
-
-  private fun write(items: List<AgentWebConversation>) {
-    val bytes = AgentWebHistoryCodec.encode(items).toByteArray(Charsets.UTF_8)
-    require(bytes.size <= MAX_HISTORY_BYTES)
-    var output: FileOutputStream? = null
-    try {
-      output = file.startWrite()
-      output.write(bytes)
-      file.finishWrite(output)
-    } catch (error: Exception) {
-      output?.let(file::failWrite)
-      throw error
+  private fun db():SQLiteDatabase{
+    val db=helper.writableDatabase
+    val migrated=db.rawQuery("SELECT value FROM meta WHERE name='legacy_migrated'",null).use{it.moveToFirst()}
+    if(!migrated){
+      val file=AtomicFile(File(ctx.filesDir,"agentweb_history.json"))
+      val data=try{file.openRead().use{AgentWebHistoryCodec.decode(DashScopeClient.readBounded(it,LEGACY_MAX_BYTES).toString(Charsets.UTF_8))}}
+      catch(e:java.io.FileNotFoundException){if(file.baseFile.exists()||File(file.baseFile.path+".bak").exists())throw e;emptyList()}
+      db.beginTransaction()
+      try{
+        data.forEach{put(db,it)}
+        db.execSQL("INSERT INTO meta(name,value) VALUES('legacy_migrated','1')")
+        db.setTransactionSuccessful()
+      }finally{db.endTransaction()}
+      file.delete()
+    }
+    return db
+  }
+  private fun summaries(db:SQLiteDatabase):List<AgentWebConversation> =
+    db.rawQuery("SELECT id,title,locked,pinned,updated FROM sessions ORDER BY pinned DESC,updated DESC",null).use{c->
+      buildList{while(c.moveToNext())add(AgentWebConversation(id=c.getString(0),title=c.getString(1),titleLocked=c.getInt(2)!=0,pinned=c.getInt(3)!=0,updatedAt=c.getLong(4)))}
+    }
+  private fun get(db:SQLiteDatabase,id:String):AgentWebConversation? {
+    val base=db.rawQuery("SELECT id,title,locked,pinned,updated,draft,active_user,active_answer,digest_through,digest_text FROM sessions WHERE id=?",arrayOf(id)).use{c->
+      if(!c.moveToFirst())null else AgentWebConversation(id=c.getString(0),title=c.getString(1),titleLocked=c.getInt(2)!=0,pinned=c.getInt(3)!=0,updatedAt=c.getLong(4),draft=c.getString(5),activeUser=c.getString(6),activeAnswer=c.getString(7),digest=SessionDigest(c.getInt(8),c.getString(9)))
+    }?:return null
+    val turns=db.rawQuery("SELECT user_text,assistant_text,web_query FROM turns WHERE session_id=? ORDER BY position",arrayOf(id)).use{c->
+      buildList{while(c.moveToNext())add(ChatTurn(c.getString(0),c.getString(1),c.getString(2)))}
+    }
+    return base.copy(turns=turns,digest=base.digest.takeIf{it.through in 0..turns.size}?:SessionDigest())
+  }
+  private fun put(db:SQLiteDatabase,item:AgentWebConversation){
+    require(item.id.isNotBlank()&&item.id.length<=64)
+    val previous=get(db,item.id)
+    val old=previous?.turns.orEmpty()
+    var prefix=0
+    while(prefix<old.size&&prefix<item.turns.size&&old[prefix]==item.turns[prefix])prefix++
+    val digest=item.digest.takeIf{it.through in 0..item.turns.size && (previous==null || it.through<=prefix || prefix==old.size)}?:SessionDigest()
+    val values=ContentValues().apply{
+      put("id",item.id);put("title",if(previous?.titleLocked==true)previous.title else item.title)
+      put("locked",if(previous?.titleLocked?:item.titleLocked)1 else 0);put("pinned",if(previous?.pinned?:item.pinned)1 else 0)
+      put("updated",item.updatedAt);put("draft",item.draft);put("active_user",item.activeUser);put("active_answer",item.activeAnswer)
+      put("digest_through",digest.through);put("digest_text",digest.text)
+    }
+    if(previous==null)db.insertOrThrow("sessions",null,values) else db.update("sessions",values,"id=?",arrayOf(item.id))
+    if(prefix<old.size)db.delete("turns","session_id=? AND position>=?",arrayOf(item.id,prefix.toString()))
+    for(index in prefix until item.turns.size){
+      val turn=item.turns[index]
+      db.insertOrThrow("turns",null,ContentValues().apply{
+        put("session_id",item.id);put("position",index);put("user_text",turn.user);put("assistant_text",turn.assistant);put("web_query",turn.webQuery)
+      })
     }
   }
+  suspend fun list():List<AgentWebConversation> = mutex.withLock{summaries(db())}
+  suspend fun get(id:String):AgentWebConversation? = mutex.withLock{get(db(),id)}
+  suspend fun load():List<AgentWebConversation> = mutex.withLock{val db=db();summaries(db).mapNotNull{get(db,it.id)}}
+  suspend fun search(query:String):Set<String> = mutex.withLock{
+    val db=db();val q=query.trim()
+    if(q.isEmpty())return@withLock emptySet()
+    val pattern="%"+q.replace("\\","\\\\").replace("%","\\%").replace("_","\\_")+"%"
+    db.rawQuery("SELECT id FROM sessions WHERE title LIKE ? ESCAPE '\\' OR EXISTS(SELECT 1 FROM turns WHERE session_id=sessions.id AND (user_text LIKE ? ESCAPE '\\' OR assistant_text LIKE ? ESCAPE '\\'))",arrayOf(pattern,pattern,pattern)).use{c->buildSet{while(c.moveToNext())add(c.getString(0))}}
+  }
+  private suspend fun mutate(block:(SQLiteDatabase)->Unit):List<AgentWebConversation> = mutex.withLock{
+    val db=db();db.beginTransaction()
+    try{block(db);db.setTransactionSuccessful()}finally{db.endTransaction()}
+    summaries(db)
+  }
+  suspend fun upsert(item:AgentWebConversation)=mutate{put(it,item)}
+  suspend fun remove(id:String)=mutate{it.delete("sessions","id=?",arrayOf(id))}
+  suspend fun clear()=mutate{it.delete("sessions",null,null)}
+  suspend fun rename(id:String,title:String)=mutate{db->
+    val clean=title.trim().take(80)
+    if(clean.isNotEmpty())db.update("sessions",ContentValues().apply{put("title",clean);put("locked",1);put("updated",System.currentTimeMillis())},"id=?",arrayOf(id))
+  }
+  suspend fun setPinned(id:String,pinned:Boolean)=mutate{it.update("sessions",ContentValues().apply{put("pinned",if(pinned)1 else 0);put("updated",System.currentTimeMillis())},"id=?",arrayOf(id))}
+  fun close(){helper.close()}
 }

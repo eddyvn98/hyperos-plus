@@ -17,6 +17,7 @@ class AgentWebHistoryStoreTest {
   @Before @After fun clean() {
     context.deleteFile("agentweb_history.json")
     context.deleteFile("agentweb_history.json.bak")
+    context.deleteDatabase("agent_sessions.db")
   }
 
   @Test fun crudSurvivesNewStoreInstance() = runBlocking {

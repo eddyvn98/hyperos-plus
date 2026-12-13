@@ -232,12 +232,15 @@ internal fun AgentWebSidebar(
   onSelect: (String) -> Unit, onNew: () -> Unit,
   onPin: (String, Boolean) -> Unit, onRename: (String, String) -> Unit, onDelete: (String) -> Unit,
   onAutomation: () -> Unit, onSettings: () -> Unit, enabled:Boolean=true,
+  searchHistory:suspend(String)->Set<String>={emptySet()},
 ) {
   var query by remember { mutableStateOf("") }
   var searching by remember { mutableStateOf(false) }
   var renameTarget by remember { mutableStateOf<AgentWebConversation?>(null) }
   var deleteTarget by remember { mutableStateOf<AgentWebConversation?>(null) }
-  val filtered = conversations.filter { it.title.contains(query.trim(), true) || it.turns.any { t -> t.user.contains(query.trim(),true) || t.assistant.contains(query.trim(),true) } }
+  var matched by remember{mutableStateOf<Set<String>>(emptySet())}
+  LaunchedEffect(query,conversations){matched=emptySet();if(query.isNotBlank()){kotlinx.coroutines.delay(200);matched=try{searchHistory(query)}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){emptySet()}}}
+  val filtered = conversations.filter { query.isBlank()||it.title.contains(query.trim(),true)||it.id in matched }
   Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
     SidebarAction(Icons.Default.Schedule, "Tác vụ", onAutomation)
     if (searching) OutlinedTextField(query, { query = it.take(100) }, singleLine = true,
