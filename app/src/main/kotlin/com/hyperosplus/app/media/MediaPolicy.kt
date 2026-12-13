@@ -35,3 +35,13 @@ internal fun safeMediaText(value: CharSequence?, maxLength: Int = 120): String =
   value?.take(maxLength)?.map { char ->
     if (char.isISOControl() || Character.getType(char) == Character.FORMAT.toInt()) ' ' else char
   }?.joinToString("")?.trim().orEmpty()
+
+/** Input is in Android priority order; prefer playback, then retain a paused selection. */
+internal fun <T, K> selectMediaCandidate(
+  candidates: List<T>,
+  previous: K?,
+  key: (T) -> K,
+  isPlaying: (T) -> Boolean,
+): T? = candidates.firstOrNull(isPlaying)
+  ?: candidates.firstOrNull { previous != null && key(it) == previous }
+  ?: candidates.firstOrNull()

@@ -31,14 +31,31 @@ class MediaIslandView(
       orientation = HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
     }
+    val labels = LinearLayout(context).apply {
+      orientation = VERTICAL
+      gravity = Gravity.CENTER_VERTICAL
+    }
     val title = TextView(context).apply {
       text = snapshot.title
       setTextColor(Color.WHITE)
       textSize = 14f
       maxLines = 1
       ellipsize = TextUtils.TruncateAt.END
+      includeFontPadding = false
     }
-    header.addView(title, LayoutParams(0, dp(28), 1f))
+    labels.addView(title, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+    if (snapshot.artist.isNotBlank()) {
+      val artist = TextView(context).apply {
+        text = snapshot.artist
+        setTextColor(Color.rgb(195, 198, 208))
+        textSize = 12f
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+        includeFontPadding = false
+      }
+      labels.addView(artist, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+    }
+    header.addView(labels, LayoutParams(0, dp(48), 1f))
     val close = Button(context).apply {
       text = "×"
       contentDescription = "Close media island"
@@ -51,9 +68,6 @@ class MediaIslandView(
     }
     header.addView(close, LayoutParams(dp(48), dp(48)))
     addView(header, LayoutParams(LayoutParams.MATCH_PARENT, dp(48)))
-    // Artist is exposed with the title to accessibility without retaining history.
-    title.contentDescription = if (snapshot.artist.isBlank()) snapshot.title
-      else "${snapshot.title}, ${snapshot.artist}"
 
     val controls = LinearLayout(context).apply {
       orientation = HORIZONTAL

@@ -172,8 +172,12 @@ class IslandForegroundService : Service() {
     when (intent?.action) {
       ACTION_STOP -> stopIsland()
       ACTION_MEDIA -> {
-        syncMediaMonitor()
-        if (canUseMedia()) mediaMonitor.current()?.let(::onMediaChanged)
+        if (eventCoordinator.mode != IslandServiceMode.RUNNING) {
+          if (eventCoordinator.mode == IslandServiceMode.STOPPED) stopSelfResult(startId)
+        } else {
+          syncMediaMonitor()
+          if (canUseMedia()) mediaMonitor.current()?.let(::onMediaChanged)
+        }
       }
       ACTION_PREVIEW -> {
         clearNotificationTracking()

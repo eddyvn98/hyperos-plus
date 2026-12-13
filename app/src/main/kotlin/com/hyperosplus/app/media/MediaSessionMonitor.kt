@@ -92,9 +92,7 @@ class MediaSessionMonitor(
       val candidates = controllers.mapNotNull(::snapshot)
       // Prefer a playing session, then the previously selected paused session,
       // then Android's priority order. Never select stopped/error/unknown states.
-      val next = candidates.firstOrNull { it.playing }
-        ?: candidates.firstOrNull { it.token == selected?.token }
-        ?: candidates.firstOrNull()
+      val next = selectMediaCandidate(candidates, selected?.token, { it.token }, { it.playing })
       val changed = next != selected
       selected = next
       if (notify && changed) onChanged(next)

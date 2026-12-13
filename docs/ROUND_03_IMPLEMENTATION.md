@@ -11,7 +11,7 @@ This is a stacked feature branch. Do not merge before both rounds have passed lo
 - Track/state/session changes can open an 8-second card; initial baseline does not auto-display. Explicit Show current media button opens the current session when eligible. No artwork, lyrics, network, progress polling or volume controls.
 - Fixed 304 x 112 dp card below status bar; hide if unsafe geometry. Native accessible buttons Previous, Play/Pause, Next, Close. Unsupported controls disabled. Clicks target the original token only, with fresh session and capability checks.
 - Notification, charging and explicit Preview take precedence over media; no queue or replay after a higher-priority event. Existing capsule settings are unchanged.
-- Artist metadata is kept in RAM and exposed alongside title in the card accessibility description; no metadata in logs or persistent settings.
+- Artist and title are shown as separate ellipsized text lines and kept only in RAM; no metadata in logs or persistent settings.
 
 ## Local verification
 Build and run existing Round 01C + Round 02 regression first. Then:
