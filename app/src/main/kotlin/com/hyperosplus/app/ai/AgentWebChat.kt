@@ -162,7 +162,7 @@ internal fun AgentWebComposer(
             })
           Row(Modifier.fillMaxWidth().testTag("agent-actions"), verticalAlignment = Alignment.CenterVertically) {
             IconButton(enabled = enabled, onClick = onTools, modifier = Modifier.size(48.dp)) {
-              Icon(Icons.Default.Add, "Add tools")
+              Icon(Icons.Default.Add, "Đính kèm")
             }
             TextButton(enabled = enabled, onClick = { focus.clearFocus(); keyboard?.hide(); modelMenu = true },
               modifier = Modifier.weight(1.45f).heightIn(min = 48.dp).testTag("agent-model"),
@@ -244,7 +244,7 @@ internal fun AgentWebSidebar(
   var deleteTarget by remember { mutableStateOf<AgentWebConversation?>(null) }
   val filtered = conversations.filter { it.title.contains(query.trim(), true) }
   Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
-    SidebarAction(Icons.Default.Extension, "Skills", onSkills)
+    SidebarAction(Icons.Default.Extension, "Công cụ", onSkills)
     SidebarAction(Icons.Default.Schedule, "Automation", onAutomation)
     if (searching) OutlinedTextField(query, { query = it.take(100) }, singleLine = true,
       placeholder = { Text("Tìm hội thoại") }, leadingIcon = { Icon(Icons.Default.Search, null) },

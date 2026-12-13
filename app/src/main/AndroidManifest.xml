@@ -43,6 +43,18 @@
                 <data android:mimeType="text/plain"/>
             </intent-filter>
         </activity>
+        <service android:name=".assist.ContextAssistService" android:exported="true"
+            android:permission="android.permission.BIND_VOICE_INTERACTION"
+            android:label="@string/app_name">
+            <intent-filter><action android:name="android.service.voice.VoiceInteractionService"/></intent-filter>
+            <meta-data android:name="android.voice_interaction" android:resource="@xml/context_assist_service"/>
+        </service>
+        <service android:name=".assist.ContextSessionService" android:exported="true"
+            android:permission="android.permission.BIND_VOICE_INTERACTION"/>
+        <service android:name=".assist.ContextRecognitionService" android:exported="true"
+            android:permission="android.permission.BIND_SPEECH_RECOGNITION_SERVICE">
+            <intent-filter><action android:name="android.speech.RecognitionService"/></intent-filter>
+        </service>
         <activity android:name=".inbox.InboxActivity" android:exported="false"/>
         <activity android:name=".calendar.CalendarActivity" android:exported="false"/>
         <service android:name=".inbox.InboxListener" android:exported="false"

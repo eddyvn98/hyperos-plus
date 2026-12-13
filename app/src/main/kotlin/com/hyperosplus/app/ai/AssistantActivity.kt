@@ -62,6 +62,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
@@ -168,6 +170,7 @@ class AssistantActivity : ComponentActivity() {
   private var settingsStartMenu by mutableStateOf(false)
   private var settingsThemeMenu by mutableStateOf(false)
   private var clearHistoryConfirm by mutableStateOf(false)
+  private var attachmentMenu by mutableStateOf(false)
 
   private val roleRequest = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
     roleHeld = getSystemService(RoleManager::class.java).isRoleHeld(RoleManager.ROLE_ASSISTANT)
@@ -185,7 +188,7 @@ class AssistantActivity : ComponentActivity() {
     } else status = "Đã hủy cấp quyền chụp màn hình."
   }
   private val imagePicker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-    if (uri != null) importImage(uri)
+    if (uri != null) { if (mode != Mode.SCREEN) switchMode(Mode.SCREEN); importImage(uri) }
   }
   private val docsPicker = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
     if (uris.isNotEmpty()) startWork {
@@ -195,10 +198,10 @@ class AssistantActivity : ComponentActivity() {
     }
   }
   private val pdfPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-    if (uri != null) { pdfUri = uri; pdfPage = "1"; pdfTotal = null; renderPdf() }
+    if (uri != null) { if (mode != Mode.SCREEN) switchMode(Mode.SCREEN); pdfUri = uri; pdfPage = "1"; pdfTotal = null; renderPdf() }
   }
   private val textPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-    if (uri != null) importText(uri)
+    if (uri != null) { if (mode != Mode.TEXT && mode != Mode.SEARCH) switchMode(Mode.TEXT); importText(uri) }
   }
   private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
     if (granted && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) startRecording()
@@ -475,7 +478,7 @@ class AssistantActivity : ComponentActivity() {
   private fun handleShare(incoming: Intent?) {
     if (incoming?.action == Intent.ACTION_ASSIST) {
       // The system may attach context; deliberately ignore all extras and never upload them.
-      status = "Trợ lý đã mở. Nhập yêu cầu hoặc chủ động chọn dữ liệu."
+      status = "Android đã mở trợ lý dạng Activity. Chưa có nội dung màn hình; chọn HyperOS AI trong Trợ lý mặc định để thử bảng ngữ cảnh."
       return
     }
     if (incoming == null || incoming.action !in setOf(Intent.ACTION_SEND, Intent.ACTION_PROCESS_TEXT)) return
@@ -870,6 +873,7 @@ class AssistantActivity : ComponentActivity() {
     status = if (ok) "" else "Không bắt đầu được tác vụ. Kiểm tra quyền và thông báo."
   }
 
+  @OptIn(ExperimentalMaterial3Api::class)
   @Composable
   private fun Screen() {
     val connected by AgentSession.connected.collectAsState()
@@ -884,7 +888,8 @@ class AssistantActivity : ComponentActivity() {
     fun closeKeyboard() { focus.clearFocus(); keyboard?.hide() }
     fun backFromPage() {
       closeKeyboard()
-      if (page == Page.SETTINGS && settingsSection != AgentSettingsSection.ROOT) {
+      if (page == Page.SKILLS) { page = Page.TOOLS }
+      else if (page == Page.SETTINGS && settingsSection != AgentSettingsSection.ROOT) {
         settingsSection = AgentSettingsSection.ROOT
       } else {
         settingsSection = AgentSettingsSection.ROOT
@@ -913,7 +918,7 @@ class AssistantActivity : ComponentActivity() {
             onSelect = { selectAgentWeb(it); drawerScope.launch { drawerState.close() } },
             onNew = { newAgentWebChat(); drawerScope.launch { drawerState.close() } },
             onPin = ::pinAgentWeb, onRename = ::renameAgentWeb, onDelete = ::deleteAgentWeb,
-            onSkills = { page = Page.SKILLS; drawerScope.launch { drawerState.close() } },
+            onSkills = { closeKeyboard(); page = Page.TOOLS; drawerScope.launch { drawerState.close() } },
             onAutomation = { page = Page.AUTOMATION; drawerScope.launch { drawerState.close() } },
             onSettings = { closeKeyboard(); settingsSection = AgentSettingsSection.ROOT; page = Page.SETTINGS; drawerScope.launch { drawerState.close() } })
         }
@@ -963,7 +968,7 @@ class AssistantActivity : ComponentActivity() {
           status = status, tokens = tokens,
           onValueChange = { prompt = it.take(AiPolicy.MAX_TEXT) },
           onModel = ::selectAgentModel, onEffort = ::selectAgentEffort,
-          onTools = { closeKeyboard(); page = Page.TOOLS }, onMic = { closeKeyboard(); switchMode(Mode.VOICE) }, onSend = { send() },
+          onTools = { closeKeyboard(); attachmentMenu = true }, onMic = { closeKeyboard(); switchMode(Mode.VOICE) }, onSend = { send() },
           onStop = { work?.cancel(); work = null; busy = false; status = "Đã hủy chờ phản hồi; API có thể vẫn tính phí."; persistAgentWeb() })
           }
         }
@@ -1156,7 +1161,7 @@ class AssistantActivity : ComponentActivity() {
                   }
                   Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(enabled = enabled, onClick = { page = Page.TOOLS }) { Text("+ Công cụ") }
+                    TextButton(enabled = enabled, onClick = { closeKeyboard(); attachmentMenu = true }) { Text("+ Đính kèm") }
                     Spacer(Modifier.weight(1f))
                     if (agentRunning) Button(onClick = { AgentSession.service?.stopTask() }) { Text("Dừng") }
                     else if (busy) Button(onClick = {
@@ -1242,7 +1247,7 @@ class AssistantActivity : ComponentActivity() {
                   }
                   AgentSettingsSection.SECURITY -> {
                     Text("Quyền hệ thống", style = MaterialTheme.typography.titleMedium)
-                    AgentSettingsRow("Trợ lý mặc định", if (roleHeld) "Đã chọn HyperOS AI" else "Chọn trong Android",
+                    AgentSettingsRow("Trợ lý mặc định", if (roleHeld) "Đã chọn · thử vuốt góc màn hình" else "Chọn trong Android",
                       enabled = enabled, onClick = ::requestAssistantRole)
                     AgentSettingsRow("Control Center", "Thêm nút gọi AI", enabled = enabled, onClick = ::addTile)
                     AgentSettingsRow("Mobile Agent", "Quản lý Accessibility", enabled = !agentRunning,
@@ -1303,6 +1308,7 @@ class AssistantActivity : ComponentActivity() {
                 if (mode != Mode.CHAT && skillEnabled(Mode.VOICE)) AgentSettingsGroup {
                   AgentSettingsRow("Giọng nói", "Ghi âm và nhận dạng", enabled = enabled, onClick = { switchMode(Mode.VOICE) })
                 }
+                TextButton(enabled = enabled, onClick = { page = Page.SKILLS }) { Text("Quản lý công cụ") }
                 if (mode != Mode.CHAT) TextButton(enabled = enabled, onClick = { switchMode(Mode.CHAT) }) { Text("Về hội thoại") }
               }
               Page.SKILLS -> {
@@ -1351,6 +1357,25 @@ class AssistantActivity : ComponentActivity() {
         }
       }
     }
+    }
+    if (attachmentMenu) ModalBottomSheet(onDismissRequest = { attachmentMenu = false }) {
+      Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Text("Đính kèm", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(12.dp))
+        if (skillEnabled(Mode.SCREEN)) {
+          AgentSettingsRow("Ảnh", "", enabled = enabled, onClick = { attachmentMenu = false; imagePicker.launch("image/*") })
+          SettingsDivider()
+          AgentSettingsRow("PDF", "", enabled = enabled, onClick = { attachmentMenu = false; pdfPicker.launch(arrayOf("application/pdf")) })
+        }
+        if (skillEnabled(Mode.TEXT)) {
+          if (skillEnabled(Mode.SCREEN)) SettingsDivider()
+          AgentSettingsRow("Tệp văn bản", "TXT, Word, Excel", enabled = enabled, onClick = {
+            attachmentMenu = false; textPicker.launch(AttachmentReader.documentTypes)
+          })
+        }
+        if (!skillEnabled(Mode.SCREEN) && !skillEnabled(Mode.TEXT)) Text("Bật công cụ đọc ảnh hoặc tài liệu trong menu bên.",
+          modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium)
+        Spacer(Modifier.height(16.dp))
+      }
     }
     if (settingsStartMenu && page == Page.SETTINGS) AgentSelectionSheet("Màn hình khởi động",
       listOf("Gần đây", "Hội thoại mới"), if (startRecent) "Gần đây" else "Hội thoại mới",
