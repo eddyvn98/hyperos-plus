@@ -56,13 +56,14 @@ internal data class GoalHandoff(val goalId:String,val stepId:String,val engine:G
         HorizontalDivider()
         Text(g.objective.take(120),style=MaterialTheme.typography.titleMedium)
         val done=g.steps.count{it.phase==GoalStepPhase.DONE}
-        Text(done.toString()+"/"+g.steps.size+" bước · "+g.attempts+"/"+g.maxAttempts+" lượt đã dùng · "+when{
+        val status=when{
           g.complete->"Đã thực thi kế hoạch"
           g.steps.any{it.phase==GoalStepPhase.WAITING}->"Cần bàn giao"
           g.attempts>=g.maxAttempts->"Hết lượt"
           g.paused->"Tạm dừng"
           else->"Đang chờ/chạy"
-        })
+        }
+        Text(done.toString()+"/"+g.steps.size+" bước · "+g.attempts+"/"+g.maxAttempts+" lượt đã dùng · "+status)
         LinearProgressIndicator(progress={done.toFloat()/g.steps.size},modifier=Modifier.fillMaxWidth())
         Text((if(g.adaptive)"Thích nghi: bật" else "Thích nghi: tắt")+" · "+g.revisions.size+"/"+GoalAdaptive.MAX_REVISIONS+" điều chỉnh",style=MaterialTheme.typography.labelSmall)
         Row{
@@ -74,22 +75,35 @@ internal data class GoalHandoff(val goalId:String,val stepId:String,val engine:G
         }
         if(expanded==g.id){
           if(g.paused&&!g.complete)TextButton(enabled=enabled&&!busy,onClick={confirm=g to (if(g.adaptive)"adaptive-off" else "adaptive-on")}){
-            Text(if(g.adaptive)"Tắt tự điều chỉnh"else "Duyệt tự điều chỉnh")
+            val adaptLabel=if(g.adaptive)
+                "Tắt tự điều chỉnh"
+              else
+                "Duyệt tự điều chỉnh"
+            Text(adaptLabel)
           }
           if(g.revisions.isNotEmpty()){
             Text("Nhật ký thay đổi kế hoạch",style=MaterialTheme.typography.titleSmall)
             g.revisions.asReversed().forEach{r->
-              val before=r.before.label+(if(r.beforeArg.isBlank())""else " · "+r.beforeArg)
-              val after=r.after.label+(if(r.afterArg.isBlank())""else " · "+r.afterArg)
+              val beforeSuffix=if(r.beforeArg.isBlank())
+                  ""
+                else
+                  " · "+r.beforeArg
+              val before=r.before.label+beforeSuffix
+              val afterSuffix=if(r.afterArg.isBlank())
+                  ""
+                else
+                  " · "+r.afterArg
+              val after=r.after.label+afterSuffix
               Text(r.stepId+" · "+before+" → "+after,style=MaterialTheme.typography.labelMedium)
               Text(r.reason+"\n"+r.previous,style=MaterialTheme.typography.bodySmall)
             }
           }
           g.steps.forEach{s->
-            Text(s.id+" · "+s.engine.label+" · "+when(s.phase){
+            val phaseLabel=when(s.phase){
               GoalStepPhase.PENDING->"Chờ";GoalStepPhase.RUNNING->"Đang chạy";GoalStepPhase.WAITING->"Cần dữ liệu"
               GoalStepPhase.BLOCKED->"Chưa hoàn tất";GoalStepPhase.DONE->"Đã có kết quả"
-            },style=MaterialTheme.typography.titleSmall)
+            }
+            Text(s.id+" · "+s.engine.label+" · "+phaseLabel,style=MaterialTheme.typography.titleSmall)
             Text(s.instruction,style=MaterialTheme.typography.bodySmall)
             if(s.dependencies.isNotEmpty())Text("Phụ thuộc: "+s.dependencies.joinToString(),style=MaterialTheme.typography.labelSmall)
             if(s.arg.isNotBlank())Text(s.arg,style=MaterialTheme.typography.labelSmall)
