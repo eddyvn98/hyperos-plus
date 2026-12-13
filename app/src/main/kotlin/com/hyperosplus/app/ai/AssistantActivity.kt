@@ -622,7 +622,7 @@ class AssistantActivity : ComponentActivity() {
         }
         if(terminal!=null)saveAgentWebNow()
       }
-      catch (error: CancellationException) { throw error }
+      catch (error: CancellationException) { terminal=null;throw error }
       catch (error: AiFailure) { if (work === coroutineContext[Job]) { status = error.message ?: "Yêu cầu thất bại.";if(notifyResult)terminal=TaskNotifications.Kind.FAILED } }
       catch (_: Exception) { if (work === coroutineContext[Job]) { status = "Không xử lý được yêu cầu. Kiểm tra kết nối, quyền hoặc dữ liệu. Kết quả có thể chưa đầy đủ.";if(notifyResult)terminal=TaskNotifications.Kind.FAILED } }
       finally {
@@ -986,6 +986,11 @@ class AssistantActivity : ComponentActivity() {
   private fun recoverVideo(job:VideoJob){
     if(busy||parallelBusy()||historyChanging||pendingPlan.isNotEmpty()||!agentWebHistoryReady)return
     if(job.owner!=activeConversationId&&agentWebConversations.any{it.id==job.owner}){openResultChat(job.owner);return}
+    val marker=CreativeArtifacts.marker(job.artifact)
+    if(history.any{it.assistant.contains(marker)}){
+      lifecycleScope.launch{try{historyMutex.withLock{saveLocked()};withContext(Dispatchers.IO){VideoRecovery.forget(this@AssistantActivity,job.id)};status="Video đã có trong hội thoại.";refreshVideoJobs()}catch(e:CancellationException){throw e}catch(_:Exception){status="Chưa lưu được trạng thái video."}}
+      return
+    }
     val cfg=config()?:return
     page=Page.MAIN
     startWork(notifyResult=true,initialMascot=MascotState.WORK){

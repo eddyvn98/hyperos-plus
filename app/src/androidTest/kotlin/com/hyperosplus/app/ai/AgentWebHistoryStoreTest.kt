@@ -1,6 +1,8 @@
 package com.hyperosplus.app.ai
 
-import androidx.test.core.app.ApplicationProvider
+import android.content.Context
+import android.content.ContextWrapper
+import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -12,9 +14,14 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class AgentWebHistoryStoreTest {
-  private val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+  // Test APK storage only. Never delete a real user conversation database.
+  private val instrumentation=InstrumentationRegistry.getInstrumentation()
+  private val context=object:ContextWrapper(instrumentation.context){
+    override fun getApplicationContext():Context=this
+  }
 
   @Before @After fun clean() {
+    check(context.packageName!=instrumentation.targetContext.packageName){"Refusing to touch production storage"}
     context.deleteFile("agentweb_history.json")
     context.deleteFile("agentweb_history.json.bak")
     context.deleteDatabase("agent_sessions.db")
@@ -37,18 +44,18 @@ class AgentWebHistoryStoreTest {
     store.upsert(AgentWebConversation(id = id, title = "Synthetic", draft = "draft",
       turns = listOf(ChatTurn("question", "answer"))))
 
-    val reloaded = AgentWebHistoryStore(context).load().single()
+    val reloaded = AgentWebHistoryStore(context).let{reader->try{reader.load().single()}finally{reader.close()}}
     assertEquals(id, reloaded.id)
     assertEquals("draft", reloaded.draft)
     assertEquals("answer", reloaded.turns.single().assistant)
 
     store.rename(id, "Renamed")
     store.setPinned(id, true)
-    val updated = AgentWebHistoryStore(context).load().single()
+    val updated = AgentWebHistoryStore(context).let{reader->try{reader.load().single()}finally{reader.close()}}
     assertEquals("Renamed", updated.title)
     assertTrue(updated.pinned && updated.titleLocked)
 
     store.remove(id)
-    assertTrue(AgentWebHistoryStore(context).load().isEmpty())
+    assertTrue(store.load().isEmpty());store.close()
   }
 }

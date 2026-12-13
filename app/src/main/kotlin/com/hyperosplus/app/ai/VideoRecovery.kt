@@ -40,5 +40,5 @@ internal object VideoRecovery {
       VideoJob(id,o.getString("owner"),o.getString("question"),o.getString("origin"),o.getLong("created"),
         o.optString("task"),o.optString("terminal")).also{require(it.task.isBlank()||validTask(it.task))}
     }.sortedByDescending{it.created}
-  fun forget(ctx:Context,id:String){record(ctx,id).delete()}
+  fun forget(ctx:Context,id:String){val file=record(ctx,id);file.delete();check(!file.baseFile.exists())}
 }

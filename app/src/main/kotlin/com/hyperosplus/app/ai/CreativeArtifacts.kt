@@ -122,7 +122,10 @@ internal object CreativeArtifacts {
       }else{
         require(request.prompt.length<=5000&&owner.isNotBlank())
         val initial=VideoJob(artifact.id,owner,question,origin(cfg),System.currentTimeMillis())
-        withContext(Dispatchers.IO){VideoRecovery.save(ctx,initial)}
+        withContext(Dispatchers.IO){
+          if(VideoRecovery.list(ctx).any{it.owner==owner&&it.question==question&&it.terminal.isBlank()})throw AiFailure("Yêu cầu video giống nhau đang chờ lấy kết quả; kiểm tra Tác vụ trước khi gửi mới.")
+          VideoRecovery.save(ctx,initial)
+        }
         progress("Đang gửi yêu cầu tạo video Wan…")
         val body=JSONObject().put("model","wan2.7-t2v").put("input",JSONObject().put("prompt",request.prompt))
           .put("parameters",JSONObject().put("resolution","720P").put("ratio","16:9").put("duration",5).put("watermark",true))
