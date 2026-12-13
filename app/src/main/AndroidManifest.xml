@@ -40,6 +40,13 @@
                 <data android:mimeType="text/plain"/>
             </intent-filter>
         </activity>
+        <service android:name=".agent.MobileAgentService" android:exported="true"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+            android:label="@string/mobile_agent_label">
+            <intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/mobile_agent_service"/>
+        </service>
+        <receiver android:name=".agent.AgentStopReceiver" android:exported="false"/>
         <service android:name=".ai.ScreenCaptureService" android:exported="false"
             android:foregroundServiceType="mediaProjection"/>
         <receiver android:name=".ai.ReminderReceiver" android:exported="false"/>

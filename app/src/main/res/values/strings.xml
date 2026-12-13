@@ -1,4 +1,6 @@
 <resources>
     <string name="app_name">HyperOS AI</string>
     <string name="assistant_tile">AI Assistant</string>
+    <string name="mobile_agent_label">HyperOS AI · Mobile Agent</string>
+    <string name="mobile_agent_description">Optional user-started YouTube search tasks. Reads search controls, types the provided query and stops when finished or canceled. Search-control information is sent to DashScope during an active task. No password entry, messages, purchases or continuous monitoring.</string>
 </resources>

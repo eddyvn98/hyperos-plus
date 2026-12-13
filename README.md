@@ -20,3 +20,6 @@ See docs/AI_ASSISTANT_TEST_PLAN.md. No live API or device tests have been perfor
 Streaming chat/vision (SSE with opt-out), in-memory conversations (up to five archived), bounded local DOCX/XLSX text/cached value extraction, selected PDF page via Android PdfRenderer (not full-document OCR). PDF temporary cache is deleted after render. Files are never uploaded automatically. See the extended test plan.
 
 Agent supports up to five independent allowlisted steps. Review each step and confirm separately, stop on error or cancellation. No automatic next step or verification of external-app actions.
+
+## Alpha03 Mobile Agent
+Opt-in Accessibility Service for a bounded YouTube search task. The model sees only classified search controls, never arbitrary screen text. The supplied query is typed locally. Explicit start, ongoing stop notification, max 10 steps and 90-second coroutine deadline (blocking HTTP cancellation can take longer; no late action after stop). No arbitrary cross-app clicking, screenshot upload, scrolling, or global actions yet. YouTube resource IDs and IME submission must be validated on device; unsupported UI fails closed. Separate private prototype, not a Google Play compliance claim.
