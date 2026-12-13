@@ -2,7 +2,10 @@ package com.hyperosplus.app.ai
 
 import kotlinx.coroutines.Job
 
-internal data class QueuedChat(val id:String,val user:String,val config:AiConfig,val web:Boolean)
+internal data class QueuedChat(val id:String,val user:String,val config:AiConfig,val web:Boolean,
+  val input:String=user,val image:ByteArray?=null,val creative:CreativeRequest?=null,val documentText:String="",val recovery:VideoJob?=null){
+  val plain get()=image==null&&input==user&&creative==null&&recovery==null
+}
 internal class ConversationRun(val owner:String,initial:AgentWebConversation){
   val pending=ArrayDeque<QueuedChat>()
   var job:Job?=null
@@ -16,6 +19,8 @@ internal class ConversationRun(val owner:String,initial:AgentWebConversation){
   var mascot=MascotState.RECEIVE
   var stopped=false
   var finishing=false
+  var current:QueuedChat?=null
+  var lastSaved:AgentWebConversation?=null
   fun snapshot(base:AgentWebConversation):AgentWebConversation{
     val title=if(base.titleLocked)base.title else (history.firstOrNull()?.user?:user).replace(Regex("\\s+")," ").trim().take(64).ifBlank{"New chat"}
     return base.copy(title=title,updatedAt=System.currentTimeMillis(),draft=draft,turns=history,activeUser=user,activeAnswer=answer,digest=digest,queued=pending.map{it.user})
