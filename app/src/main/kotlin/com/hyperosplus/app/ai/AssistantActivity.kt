@@ -144,6 +144,7 @@ class AssistantActivity : ComponentActivity() {
   private var apps by mutableStateOf<List<AppEntry>>(emptyList())
   private var work: Job? = null
   private var memoryJob: Job? = null
+  private var planMemoryRevision = -1L
   private var busy by mutableStateOf(false)
   private var recording by mutableStateOf(false)
   private var capture: VoiceCapture? = null
@@ -633,9 +634,9 @@ class AssistantActivity : ComponentActivity() {
     tokens = null
     val memorySource = "chat:$activeConversationId"
     startWork {
-      val memoryRevision = try { MemoryEngine.load(this@AssistantActivity).revision }
-        catch (e: CancellationException) { throw e } catch (_: Exception) { -1L }
+      val memoryRevision = MemoryEngine.revision(this@AssistantActivity)
       if (currentMode == Mode.AGENT) {
+        planMemoryRevision = memoryRevision
         val reply = DashScopeClient.chat(cfg, combined, system = MemoryEngine.system(this@AssistantActivity,ActionParser.SYSTEM,user))
         tokens = reply.tokens
         val plan = ActionParser.parsePlan(reply.text)
@@ -669,7 +670,8 @@ class AssistantActivity : ComponentActivity() {
         if (useHistory) history = (history + ChatTurn(user, answer)).takeLast(20)
         // Only explicit user chat/voice text; never learn attachments, screen or notification data.
         if ((useHistory || currentMode == Mode.VOICE) && memoryRevision >= 0 && memoryJob?.isActive != true) {
-          memoryJob = lifecycleScope.launch { MemoryEngine.learn(this@AssistantActivity,cfg,user,memorySource,memoryRevision) }
+          val completedAnswer = answer
+          memoryJob = lifecycleScope.launch { MemoryEngine.learn(this@AssistantActivity,cfg,user,memorySource,memoryRevision,completedAnswer) }
         }
       }
     }
@@ -873,6 +875,11 @@ class AssistantActivity : ComponentActivity() {
       else if (ok) "Đã mở ứng dụng/trang theo yêu cầu; việc gửi, gọi hoặc lưu bản nháp chưa được xác nhận."
       else "Không thực hiện được thao tác. Đã dừng kế hoạch."
     if (ok && pendingPlan.isNotEmpty()) status += " Trở về HyperOS AI và bấm bước tiếp theo."
+    if (ok && action is PhoneAction.Remind && planMemoryRevision >= 0) {
+      val revision = planMemoryRevision
+      lifecycleScope.launch { MemoryEngine.record(this@AssistantActivity,MemoryKind.TASK,"Nhắc: "+action.label.take(70),
+        "Đã đặt nhắc việc "+action.label+" sau khoảng "+action.minutes+" phút tại thời điểm ghi nhận. Chưa xác minh đã chạy; có thể mất sau reboot.", "operation:reminder",revision) }
+    }
   }
 
   private fun openAccessibilitySettings() {

@@ -41,7 +41,8 @@ internal fun MemorySettings() {
       finally { busy=false }
     }
   }
-  LaunchedEffect(Unit) {
+  val changes by MemoryEngine.changes.collectAsState()
+  LaunchedEffect(changes) {
     try { state=MemoryEngine.load(ctx) }
     catch (e: CancellationException) { throw e }
     catch (_: Exception) { error="Không mở được kho ký ức mã hóa. Không tự tạo kho thay thế." }
@@ -60,6 +61,11 @@ internal fun MemorySettings() {
         Text("Một lượt DashScope bổ sung sau câu trả lời; tối đa 20 lượt/giờ mỗi tiến trình.",style=MaterialTheme.typography.bodySmall)
       }
       Switch(current.automatic,{ value -> perform { MemoryEngine.settings(ctx,current.enabled,value) } },enabled=current.enabled&&!busy)
+    }
+    SettingsDivider()
+    Row(Modifier.fillMaxWidth().padding(16.dp),verticalAlignment=Alignment.CenterVertically) {
+      Column(Modifier.weight(1f)) { Text("Tích lũy kiến thức AI"); Text("Ghi chú từ câu trả lời, luôn đánh dấu chưa kiểm chứng.",style=MaterialTheme.typography.bodySmall) }
+      Switch(current.learnKnowledge,{ value -> perform { MemoryEngine.settings(ctx,current.enabled,current.automatic,value) } },enabled=current.enabled&&current.automatic&&!busy)
     }
   }
   Text("Ký ức được mã hóa trên máy. Khi bật, phần liên quan có thể gửi tới DashScope trong yêu cầu mới. Tắt không xóa ký ức. Không tự nhập hội thoại cũ, email hay màn hình.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
@@ -81,7 +87,7 @@ internal fun MemorySettings() {
   else AgentSettingsGroup {
     matches.forEachIndexed { index,e ->
       if(index>0) SettingsDivider()
-      AgentSettingsRow(e.topic,e.kind.label+" · "+e.text,enabled=!busy,onClick={
+      AgentSettingsRow(e.topic,e.kind.label+(if(e.source.startsWith("ai:"))" · Chưa kiểm chứng" else "")+" · "+e.text,enabled=!busy,onClick={
         editing=e;kind=e.kind;topic=e.topic;body=e.text;edit=true
       })
     }
@@ -96,7 +102,7 @@ internal fun MemorySettings() {
         TextButton(onClick={kind=MemoryKind.entries[(kind.ordinal+1)%MemoryKind.entries.size]}) { Text("Loại: "+kind.label+" ▾") }
         OutlinedTextField(topic,{topic=it.take(80)},label={Text("Chủ đề")})
         OutlinedTextField(body,{body=it.take(600)},label={Text("Nội dung")},minLines=3)
-        editing?.let { Text(if(it.manual)"Nguồn: bạn đã lưu" else "Nguồn: "+it.source.substringBefore(':')+
+        editing?.let { Text(if(it.manual)"Nguồn: bạn đã lưu" else if(it.source.startsWith("ai:"))"Nguồn: câu trả lời AI, chưa kiểm chứng" else "Nguồn: "+it.source.substringBefore(':')+
           " · "+if(it.evidence.isBlank())"thao tác đã ghi nhận" else "phát biểu của bạn",style=MaterialTheme.typography.bodySmall) }
         if(editing!=null) TextButton(onClick={remove=editing;edit=false}) { Text("Xóa ký ức này",color=MaterialTheme.colorScheme.error) }
       }

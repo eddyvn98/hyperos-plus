@@ -1,6 +1,8 @@
 package com.hyperosplus.app.agent
 
 import android.accessibilityservice.AccessibilityService
+import com.hyperosplus.app.memory.MemoryEngine
+import com.hyperosplus.app.memory.MemoryKind
 import android.annotation.SuppressLint
 import android.app.KeyguardManager
 import android.app.NotificationChannel
@@ -212,6 +214,7 @@ class MobileAgentService : AccessibilityService() {
   }
 
   private suspend fun runSearch(config: AiConfig, query: String, id: String): String {
+    val revision = MemoryEngine.revision(this)
     var typed = false
     var submitted = false
     var waits = 0
@@ -239,7 +242,11 @@ class MobileAgentService : AccessibilityService() {
       if (fresh.window != observed.window || fresh.controls != observed.controls ||
         !AgentPolicy.permits(decision, fresh.controls, typed, submitted, fresh.queryMatches)) return "Lệnh không phù hợp màn hình hiện tại."
       if (decision.action == SearchAction.STOP) return "Agent dừng do không tìm thấy thao tác phù hợp."
-      if (decision.action == SearchAction.DONE) return "Đã gửi tìm kiếm và nhận diện vùng kết quả cùng từ khóa. Kiểm tra YouTube."
+      if (decision.action == SearchAction.DONE) {
+        if (revision >= 0) MemoryEngine.record(this,MemoryKind.EPISODE,"Tìm video: "+query.take(65),
+          "Đã gửi tìm kiếm YouTube và nhận diện vùng kết quả cùng từ khóa: $query. Chưa đọc kết quả video.", "operation:video",revision)
+        return "Đã gửi tìm kiếm và nhận diện vùng kết quả cùng từ khóa. Kiểm tra YouTube."
+      }
       if (decision.action == SearchAction.WAIT) {
         if (++waits > 2) return "Màn hình chưa sẵn sàng."
         delay(650); continue

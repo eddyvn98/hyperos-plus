@@ -1,6 +1,8 @@
 package com.hyperosplus.app.calendar
 
 import android.Manifest
+import com.hyperosplus.app.memory.MemoryEngine
+import com.hyperosplus.app.memory.MemoryKind
 import android.content.ContentValues
 import android.content.pm.PackageManager
 import android.os.Bundle
@@ -82,6 +84,7 @@ class CalendarActivity : ComponentActivity() {
     val name = title.trim().takeIf { it.isNotBlank() && it.length <= 200 } ?: return
     busy = true
     lifecycleScope.launch {
+      val revision = MemoryEngine.revision(this@CalendarActivity)
       val uri = withContext(Dispatchers.IO) {
         runCatching {
           if (query().none { it == target }) return@runCatching null
@@ -98,6 +101,9 @@ class CalendarActivity : ComponentActivity() {
       saved = uri != null
       status = if (saved) "Đã tạo sự kiện trên lịch Android. Đồng bộ lên máy chủ chưa được xác minh." else "Không tạo được lịch. Kiểm tra quyền và tài khoản."
       busy = false
+      if (saved && revision >= 0) MemoryEngine.record(this@CalendarActivity,MemoryKind.EPISODE,
+        "Lịch: "+name.take(55)+" "+pair.first.toLocalDate(),
+        "Đã tạo sự kiện Android: $name, "+pair.first+" đến "+pair.second+". Chưa xác minh đồng bộ cloud.", "operation:calendar",revision)
     }
   }
   @Composable private fun Screen() {

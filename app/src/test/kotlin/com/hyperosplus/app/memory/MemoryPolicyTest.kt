@@ -41,4 +41,18 @@ class MemoryPolicyTest {
     assertTrue(MemoryPolicy.retrieve(merged,"Morphe").size<=10)
     assertTrue(MemoryPolicy.context(merged,"Morphe").length<=MemoryPolicy.MAX_CONTEXT)
   }
+  @Test fun tentativeKnowledgeRequiresExactAssistantEvidenceAndCannotOverwriteUser() {
+    val raw="""{"memories":[{"kind":"KNOWLEDGE","topic":"RAG","text":"RAG tìm tài liệu","evidence":"RAG tìm tài liệu","origin":"assistant"}]}"""
+    assertTrue(MemoryPolicy.candidates(raw,"Giải thích RAG","chat:x",1).isEmpty())
+    val candidate=MemoryPolicy.candidates(raw,"Giải thích RAG","chat:x",2,"RAG tìm tài liệu").single()
+    assertEquals("ai:chat:x",candidate.source)
+    val verified=entry("RAG","Tôi đã xác nhận RAG",MemoryKind.KNOWLEDGE)
+    assertEquals(listOf(verified),MemoryPolicy.merge(listOf(verified),listOf(candidate)))
+    assertTrue(MemoryPolicy.context(listOf(candidate),"RAG").contains("AI_UNVERIFIED"))
+  }
+  @Test fun taskRecallDoesNotRequireMatchingExactWords() {
+    val task=entry("Du lịch","Đang chuẩn bị chuyến Hà Nội",MemoryKind.TASK)
+    assertEquals(listOf(task),MemoryPolicy.retrieve(listOf(task),"Công việc đang làm"))
+  }
+
 }
