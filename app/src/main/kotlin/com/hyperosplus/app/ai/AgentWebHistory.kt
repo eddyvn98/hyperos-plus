@@ -272,6 +272,13 @@ internal class AgentWebHistoryStore(context: Context) {
       buildList{while(c.moveToNext())add(TaskCheckpoint(c.getString(0),c.getString(1),c.getString(2),c.getString(3),c.getString(4),c.getString(5),c.getString(6),c.getInt(7)!=0,c.getInt(8)!=0))}
     }
   }
+  suspend fun browserNotes(id:String,owner:String):String=mutex.withLock{
+    db().rawQuery("SELECT notes FROM task_journal WHERE id=? AND owner=? AND kind='browser-agent'",arrayOf(id,owner)).use{c->if(c.moveToFirst())c.getString(0) else ""}
+  }
+  suspend fun checkpointBrowser(id:String,owner:String,notes:String)=mutex.withLock{
+    require(notes.length<=BrowserAgent.MAX_CHECKPOINT)
+    check(db().update("task_journal",ContentValues().apply{put("notes",notes);put("updated",System.currentTimeMillis())},"id=? AND owner=? AND kind='browser-agent'",arrayOf(id,owner))==1)
+  }
   suspend fun skillNotes(id:String,owner:String):String=mutex.withLock{
     db().rawQuery("SELECT notes FROM task_journal WHERE id=? AND owner=? AND kind='skill'",arrayOf(id,owner)).use{c->if(c.moveToFirst())c.getString(0) else ""}
   }

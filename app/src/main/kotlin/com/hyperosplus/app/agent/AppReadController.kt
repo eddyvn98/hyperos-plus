@@ -84,7 +84,8 @@ internal class AppReadController(private val service:AccessibilityService,privat
           val maxPages=AppReadPolicy.pages(current.instruction)
           val seen=current.collected.filter{it.first.startsWith(name+" · màn hình ")}.map{it.second}.toMutableSet()
           var priorText:String?=null
-          while(current.page<maxPages){
+          var attempts=0
+          while(current.page<maxPages&&attempts++<maxPages*2){
             ensureActive()
             if(ticket!=generation)return@launch
             if(!allowed()||service.rootInActiveWindow?.packageName?.toString()!=pkg){pause("Đã mất cửa sổ "+name+".");return@launch}

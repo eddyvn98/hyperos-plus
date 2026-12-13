@@ -187,6 +187,16 @@ internal object AgentBackground {
             AppReadAnalysis.run(cfg,request.input,request.appReadParts,{state,message->run.mascot=state;run.status=message;publish(run)},
               {text->run.answer=text;run.mascot=MascotState.WRITE;streamProgress()},
               {count->run.tokens=count;streamProgress(true)})
+          }else if(request.plain&&BrowserAgent.requested(request.user)){
+            if(!request.web)throw AiFailure("Bật web trước khi dùng browser agent.")
+            val query=BrowserAgent.query(request.user)?:throw AiFailure("Dùng: browser agent: https://... yêu cầu")
+            val saved=withContext(Dispatchers.IO){db.browserNotes(request.id,run.owner)}
+            BrowserAgent.run(cfg,query,saved,
+              {notes->withContext(Dispatchers.IO){db.checkpointBrowser(request.id,run.owner,notes)}},
+              {state,message->run.mascot=state;run.status=message;publish(run)},
+              {text->run.answer=text;run.mascot=MascotState.WRITE;streamProgress()},
+              {count->run.tokens=count;streamProgress(true)})
+            usedWeb=true
           }else if(request.plain&&PublicPageBrowser.requested(request.user)){
             if(!request.web)throw AiFailure("Bật web trước khi dùng browser độc lập.")
             val query=PublicPageBrowser.query(request.user)?:throw AiFailure("Dùng: đọc web: https://... (chỉ trang công khai).")
@@ -296,6 +306,7 @@ internal object AgentBackground {
           // Save answer and retire request together before optional compaction.
           run.finishedRequestId=request.id
           run.current=null;run.mascot=MascotState.DONE
+          run.status=""
           persist(run)
           val completed=run.history;val digest=run.digest
           run.digest=withContext(Dispatchers.Default){SessionContext.afterCompleted(completed,digest)}

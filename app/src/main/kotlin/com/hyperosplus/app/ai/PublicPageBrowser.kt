@@ -64,14 +64,15 @@ internal object PublicPageBrowser {
     }.distinctBy{it.second}.take(25).toList()
     return BrowserPage(url,doc.title().take(300),text.take(15000),links,text.length>15000)
   }
-  suspend fun read(query:BrowserQuery):BrowserPage{
-    val doc=fetch(query)
+  suspend fun read(query:BrowserQuery,scopeHost:String?=null):BrowserPage{
+    val doc=fetch(query,scopeHost)
     return if(doc.type=="text/plain")BrowserPage(doc.url,"",doc.content.take(15000),emptyList(),doc.content.length>15000) else extract(doc.url,doc.content)
   }
-  suspend fun fetch(query:BrowserQuery):BrowserDocument=runInterruptible(Dispatchers.IO){
+  suspend fun fetch(query:BrowserQuery,scopeHost:String?=null):BrowserDocument=runInterruptible(Dispatchers.IO){
     var url=validated(query.url)?:throw AiFailure("URL công khai HTTPS không hợp lệ.")
     val visited=mutableSetOf<String>()
     repeat(5){
+      if(scopeHost!=null&&url.host!=scopeHost)throw AiFailure("Browser agent không tự chuyển sang tên miền khác.")
       if(!visited.add(url.toString()))throw AiFailure("Trang chuyển hướng vòng lặp.")
       val request=Request.Builder().url(url).get().header("Accept","text/html,application/xhtml+xml,text/plain").header("User-Agent","HyperOS-Agent/1.0").build()
       client.newCall(request).execute().use{response->
