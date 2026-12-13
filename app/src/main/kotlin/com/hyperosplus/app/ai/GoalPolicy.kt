@@ -16,7 +16,8 @@ internal data class GoalStep(val id:String,val engine:GoalEngine,val instruction
   val result:String="",val checkpoint:String="",val runId:String="",val started:Long=0)
 internal data class GoalRecord(val id:String=UUID.randomUUID().toString(),val objective:String,val binding:String,
   val model:String,val web:Boolean,val maxAttempts:Int,val steps:List<GoalStep>,val attempts:Int=0,
-  val paused:Boolean=false,val alert:Boolean=false,val updated:Long=System.currentTimeMillis()){
+  val paused:Boolean=false,val alert:Boolean=false,val updated:Long=System.currentTimeMillis(),
+  val adaptive:Boolean=false,val revisions:List<GoalRevision> = emptyList()){
   val complete get()=steps.all{it.phase==GoalStepPhase.DONE}
   val ready get()=!paused&&!complete&&steps.none{it.phase in setOf(GoalStepPhase.RUNNING,GoalStepPhase.WAITING,GoalStepPhase.BLOCKED)}&&attempts<maxAttempts
 }
@@ -38,6 +39,8 @@ internal object GoalPolicy{
     require(uuid(g.id)&&validObjective(g.objective)&&g.binding.matches(Regex("[0-9a-f]{64}"))&&AiPolicy.validModel(g.model))
     require(g.steps.size in 2..MAX_STEPS&&g.maxAttempts in g.steps.size..(g.steps.size+8)&&g.attempts in 0..g.maxAttempts)
     require(g.steps.map{it.id}.distinct().size==g.steps.size&&g.updated>0)
+    require(g.revisions.size<=GoalAdaptive.MAX_REVISIONS)
+    g.revisions.forEach(GoalAdaptive::validateRevision)
     val prior=linkedSetOf<String>()
     g.steps.forEachIndexed{i,s->
       require(id.matches(s.id)&&s.instruction.length in 1..1500&&s.dependencies.distinct().size==s.dependencies.size&&s.dependencies.all{it in prior})
@@ -123,6 +126,7 @@ internal object GoalPolicy{
     validate(g)
     return JSONObject().put("v",1).put("id",g.id).put("objective",g.objective).put("binding",g.binding).put("model",g.model)
       .put("web",g.web).put("max",g.maxAttempts).put("attempts",g.attempts).put("paused",g.paused).put("alert",g.alert).put("updated",g.updated)
+      .put("adaptive",g.adaptive).put("revisions",JSONArray(g.revisions.map(GoalAdaptive::encodeRevision)))
       .put("steps",JSONArray(g.steps.map{s->JSONObject().put("id",s.id).put("engine",s.engine.name).put("instruction",s.instruction)
         .put("dependencies",JSONArray(s.dependencies)).put("arg",s.arg).put("phase",s.phase.name).put("result",s.result)
         .put("checkpoint",s.checkpoint).put("run",s.runId).put("started",s.started)})).toString()
@@ -135,7 +139,10 @@ internal object GoalPolicy{
     val steps=List(a.length()){i->val s=a.getJSONObject(i);val d=s.getJSONArray("dependencies");require(d.length()<=MAX_STEPS)
       GoalStep(s.getString("id"),GoalEngine.valueOf(s.getString("engine")),s.getString("instruction"),List(d.length()){d.getString(it)},
         s.getString("arg"),GoalStepPhase.valueOf(s.getString("phase")),s.getString("result"),s.getString("checkpoint"),s.getString("run"),s.getLong("started"))}
+    val events=o.optJSONArray("revisions")?:JSONArray()
+    require(events.length()<=GoalAdaptive.MAX_REVISIONS)
+    val revisions=List(events.length()){GoalAdaptive.decodeRevision(events.getJSONObject(it))}
     return GoalRecord(o.getString("id"),o.getString("objective"),o.getString("binding"),o.getString("model"),o.getBoolean("web"),
-      o.getInt("max"),steps,o.getInt("attempts"),o.getBoolean("paused"),o.getBoolean("alert"),o.getLong("updated")).also(::validate)
+      o.getInt("max"),steps,o.getInt("attempts"),o.getBoolean("paused"),o.getBoolean("alert"),o.getLong("updated"),o.optBoolean("adaptive",false),revisions).also(::validate)
   }
 }

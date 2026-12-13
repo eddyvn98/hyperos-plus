@@ -64,6 +64,7 @@ internal data class GoalHandoff(val goalId:String,val stepId:String,val engine:G
           else->"Đang chờ/chạy"
         })
         LinearProgressIndicator(progress={done.toFloat()/g.steps.size},modifier=Modifier.fillMaxWidth())
+        Text((if(g.adaptive)"Thích nghi: bật" else "Thích nghi: tắt")+" · "+g.revisions.size+"/"+GoalAdaptive.MAX_REVISIONS+" điều chỉnh",style=MaterialTheme.typography.labelSmall)
         Row{
           if(!g.complete&&!g.paused)TextButton(enabled=!busy,onClick={confirm=g to "pause"}){Text("Dừng")}
           if(g.paused&&!g.complete&&g.attempts<g.maxAttempts&&g.steps.none{it.phase==GoalStepPhase.WAITING})
@@ -72,6 +73,18 @@ internal data class GoalHandoff(val goalId:String,val stepId:String,val engine:G
           TextButton(enabled=!busy,onClick={confirm=g to "delete"}){Text("Xóa")}
         }
         if(expanded==g.id){
+          if(g.paused&&!g.complete)TextButton(enabled=enabled&&!busy,onClick={confirm=g to (if(g.adaptive)"adaptive-off" else "adaptive-on")}){
+            Text(if(g.adaptive)"Tắt tự điều chỉnh"else "Duyệt tự điều chỉnh")
+          }
+          if(g.revisions.isNotEmpty()){
+            Text("Nhật ký thay đổi kế hoạch",style=MaterialTheme.typography.titleSmall)
+            g.revisions.asReversed().forEach{r->
+              val before=r.before.label+(if(r.beforeArg.isBlank())""else " · "+r.beforeArg)
+              val after=r.after.label+(if(r.afterArg.isBlank())""else " · "+r.afterArg)
+              Text(r.stepId+" · "+before+" → "+after,style=MaterialTheme.typography.labelMedium)
+              Text(r.reason+"\n"+r.previous,style=MaterialTheme.typography.bodySmall)
+            }
+          }
           g.steps.forEach{s->
             Text(s.id+" · "+s.engine.label+" · "+when(s.phase){
               GoalStepPhase.PENDING->"Chờ";GoalStepPhase.RUNNING->"Đang chạy";GoalStepPhase.WAITING->"Cần dữ liệu"
@@ -95,10 +108,12 @@ internal data class GoalHandoff(val goalId:String,val stepId:String,val engine:G
     editing=false;initial=""
     mutate{withContext(Dispatchers.IO){GoalStore(ctx).use{it.add(g)}};GoalWorker.kick(ctx);"Đã lưu mục tiêu và đăng ký xử lý."}
   }
-  confirm?.let{(g,action)->AlertDialog(onDismissRequest={confirm=null},title={Text(when(action){"pause"->"Dừng mục tiêu?";"resume"->"Tiếp tục mục tiêu?";else->"Xóa mục tiêu?"})},
-    text={Text(when(action){"resume"->"Duyệt lượt mới cho bước chưa hoàn tất; giữ checkpoint đã có. Lượt trước có thể đã phát sinh phí.";"pause"->"Dừng các bước tiếp theo; lời gọi đang gửi có thể vẫn hoàn tất.";else->"Xóa kế hoạch, checkpoint và kết quả riêng của mục tiêu, không xóa chat."})},
+  confirm?.let{(g,action)->AlertDialog(onDismissRequest={confirm=null},title={Text(when(action){"pause"->"Dừng mục tiêu?";"resume"->"Tiếp tục mục tiêu?";"adaptive-on"->"Cho Mimi tự điều chỉnh?";"adaptive-off"->"Tắt tự điều chỉnh?";else->"Xóa mục tiêu?"})},
+    text={Text(when(action){"resume"->"Duyệt lượt mới cho bước chưa hoàn tất; giữ checkpoint đã có. Lượt trước có thể đã phát sinh phí.";"pause"->"Dừng các bước tiếp theo; lời gọi đang gửi có thể vẫn hoàn tất.";"adaptive-on"->"Cho phép tối đa 3 điều chỉnh trong ngân sách đã duyệt: thay công cụ nội bộ, đổi sang URL khác đã cung cấp, hoặc thêm bước phân tích sau phản biện. Có thể thêm lời gọi lập kế hoạch; không mở quyền MCP, điện thoại hay web mới. Mục tiêu vẫn tạm dừng tới khi bạn tiếp tục.";"adaptive-off"->"Không tự thay đổi kế hoạch nữa; giữ lịch sử điều chỉnh.";else->"Xóa kế hoạch, checkpoint và kết quả riêng của mục tiêu, không xóa chat."})},
     confirmButton={TextButton(onClick={confirm=null;mutate{
-      val ok=withContext(Dispatchers.IO){GoalStore(ctx).use{it.change(g.id,action)}}
+      val ok=withContext(Dispatchers.IO){GoalStore(ctx).use{store->
+        if(action in setOf("adaptive-on","adaptive-off"))store.setAdaptive(g.id,g.updated,action=="adaptive-on")else store.change(g.id,action)
+      }}
       if(ok&&action=="resume")GoalWorker.kick(ctx)
       if(ok) "Đã cập nhật." else "Không cập nhật được."
     }}){Text("Xác nhận")}},dismissButton={TextButton(onClick={confirm=null}){Text("Hủy")}})}
@@ -131,6 +146,7 @@ internal data class GoalHandoff(val goalId:String,val stepId:String,val engine:G
   var notice by remember{mutableStateOf("")}
   var approved by remember{mutableStateOf(false)}
   var extra by remember{mutableStateOf(2)}
+  var adaptive by remember{mutableStateOf(false)}
   AlertDialog(onDismissRequest=onDismiss,title={Text("Kế hoạch tự chủ")},
     text={Column(Modifier.heightIn(max=480.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
       OutlinedTextField(objective,{objective=it.take(3000);candidate=null;approved=false},enabled=!busy,label={Text("Mục tiêu")},modifier=Modifier.fillMaxWidth(),maxLines=5)
@@ -158,11 +174,13 @@ internal data class GoalHandoff(val goalId:String,val stepId:String,val engine:G
           if(s.arg.isNotBlank())Text(s.arg)
           if(s.dependencies.isNotEmpty())Text("Phụ thuộc: "+s.dependencies.joinToString())
         }
-        Text("Lượt dự phòng (thử lại thủ công): "+extra)
+        Row{Checkbox(adaptive,{adaptive=it;approved=false});Text("Cho tự điều chỉnh trong phạm vi đã duyệt")}
+        if(adaptive)Text("Tối đa 3 điều chỉnh: đổi phương pháp nội bộ hoặc URL đã duyệt khi lỗi xác định, thêm bước phân tích nếu phản biện thấy thiếu. Không tự phát lại lỗi mạng, timeout hoặc bước có checkpoint. Có thể thêm lời gọi lập kế hoạch.")
+        Text("Lượt dự phòng (thử lại / bổ sung): "+extra)
         Slider(extra.toFloat(),{extra=it.toInt();approved=false},valueRange=0f..8f,steps=7)
         Text("Một bước Graph/Skill có thể gọi model nhiều lần. Đây là giới hạn lượt bước, không phải giới hạn token/tiền. Dữ liệu mục tiêu và kết quả lưu cục bộ riêng với chat.")
         Row{Checkbox(approved,{approved=it});Text("Tôi duyệt kế hoạch, dữ liệu, quyền đọc URL và ngân sách lượt bước. Có thể chạy khi đóng app.")}
       }
-    }},confirmButton={TextButton(enabled=candidate!=null&&approved&&!busy,onClick={candidate?.let{onSave(it.copy(maxAttempts=it.steps.size+extra))}}){Text("Duyệt và chạy")}},
+    }},confirmButton={TextButton(enabled=candidate!=null&&approved&&!busy,onClick={candidate?.let{onSave(it.copy(maxAttempts=it.steps.size+extra,adaptive=adaptive))}}){Text("Duyệt và chạy")}},
     dismissButton={TextButton(onClick=onDismiss){Text("Hủy")}})
 }

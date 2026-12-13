@@ -44,6 +44,26 @@ internal class GoalStore(ctx:Context):AutoCloseable{
     val n=GoalPolicy.finish(g,run,result,ok,now)?:return@tx false
     put(db,n);true
   }
+  fun repairCandidate(id:String,run:String):GoalRecord?=synchronized(lock){
+    val g=get(helper.readableDatabase,id)?:return@synchronized null
+    val step=g.steps.firstOrNull{it.phase==GoalStepPhase.RUNNING&&it.runId==run}?:return@synchronized null
+    g.takeIf{GoalAdaptive.repairOptions(it,step).isNotEmpty()}
+  }
+  fun repair(id:String,run:String,alternative:GoalAlternative,failure:String,now:Long)=tx{db->
+    val g=get(db,id)?:return@tx false
+    val next=GoalAdaptive.repair(g,run,alternative,failure,now)?:return@tx false
+    put(db,next);true
+  }
+  fun review(id:String,run:String,decision:GoalReviewDecision,now:Long)=tx{db->
+    val g=get(db,id)?:return@tx false
+    val next=GoalAdaptive.review(g,run,decision,now)?:return@tx false
+    put(db,next);true
+  }
+  fun setAdaptive(id:String,expectedUpdated:Long,enabled:Boolean)=tx{db->
+    val g=get(db,id)?:return@tx false
+    if(g.updated!=expectedUpdated||!g.paused||g.complete||g.steps.any{it.phase==GoalStepPhase.RUNNING})return@tx false
+    put(db,g.copy(adaptive=enabled,updated=System.currentTimeMillis()));true
+  }
   fun supply(id:String,step:String,data:String)=tx{db->
     val g=get(db,id)?:return@tx false
     val n=GoalPolicy.supply(g,step,data,System.currentTimeMillis())?:return@tx false

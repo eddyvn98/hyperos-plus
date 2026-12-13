@@ -30,4 +30,28 @@ class GoalStoreTest{
       assertTrue(db.list().isEmpty())
     }
   }
+  @Test fun revisionIsAtomicAndSurvivesReopen(){
+    val now=System.currentTimeMillis()
+    val goal=GoalRecord(objective="Synthetic adaptive goal",binding="a".repeat(64),model="qwen4-max",web=false,maxAttempts=4,
+      steps=listOf(GoalStep("a",GoalEngine.SKILL,"Analyze",emptyList(),"ANALYSIS"),GoalStep("b",GoalEngine.REVIEW,"Review",listOf("a"))),
+      adaptive=true)
+    val started=GoalStore(context).use{it.add(goal);checkNotNull(it.claim(now))}
+    val run=started.steps.first().runId
+    val alternative=GoalAlternative(GoalEngine.ANALYZE,"","Alternative")
+    GoalStore(context).use{db->
+      assertNotNull(db.repairCandidate(goal.id,run))
+      assertTrue(db.repair(goal.id,run,alternative,"failed draft",now+1))
+      assertFalse(db.finish(goal.id,run,"late",true,now+2))
+    }
+    GoalStore(context).use{db->
+      val saved=db.list().single()
+      assertEquals(1,saved.revisions.size)
+      assertEquals(GoalEngine.ANALYZE,saved.steps.first().engine)
+      val next=checkNotNull(db.claim(now+3))
+      assertEquals(2,next.attempts)
+      assertTrue(db.change(goal.id,"pause"))
+      assertNull(db.repairCandidate(goal.id,next.steps.first().runId))
+      assertFalse(db.repair(goal.id,next.steps.first().runId,alternative,"late",now+4))
+    }
+  }
 }
