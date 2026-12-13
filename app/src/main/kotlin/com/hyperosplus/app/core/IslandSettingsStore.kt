@@ -29,6 +29,7 @@ data class IslandSettings(
   val position: IslandPosition = IslandPosition.CAMERA_AREA,
   val chargingAnimation: Boolean = true,
   val notificationPackages: Set<String> = emptySet(),
+  val mediaEnabled: Boolean = false,
 )
 
 class IslandSettingsStore(context: Context) {
@@ -46,6 +47,7 @@ class IslandSettingsStore(context: Context) {
         position = preferences[POSITION],
         chargingAnimation = preferences[CHARGING_ANIMATION] ?: true,
         notificationPackages = preferences[NOTIFICATION_PACKAGES].orEmpty(),
+        mediaEnabled = preferences[MEDIA_ENABLED] ?: false,
       )
     }
     .distinctUntilChanged()
@@ -89,6 +91,14 @@ class IslandSettingsStore(context: Context) {
     }
   }
 
+  suspend fun setMediaEnabled(enabled: Boolean) {
+    try {
+      dataStore.edit { it[MEDIA_ENABLED] = enabled }
+    } catch (_: IOException) {
+      // Keep the previous committed setting.
+    }
+  }
+
   suspend fun reset() {
     try {
       dataStore.edit { it.clear() }
@@ -112,6 +122,7 @@ class IslandSettingsStore(context: Context) {
     val POSITION = stringPreferencesKey("position")
     val CHARGING_ANIMATION = booleanPreferencesKey("charging_animation")
     val NOTIFICATION_PACKAGES = stringSetPreferencesKey("notification_packages")
+    val MEDIA_ENABLED = booleanPreferencesKey("media_enabled")
   }
 }
 
@@ -122,6 +133,7 @@ internal fun sanitizeIslandSettings(
   position: String?,
   chargingAnimation: Boolean,
   notificationPackages: Set<String> = emptySet(),
+  mediaEnabled: Boolean = false,
 ): IslandSettings = IslandSettings(
   widthDp = widthDp.coerceIn(MIN_WIDTH_DP, MAX_WIDTH_DP),
   heightDp = heightDp.coerceIn(MIN_HEIGHT_DP, MAX_HEIGHT_DP),
@@ -129,6 +141,7 @@ internal fun sanitizeIslandSettings(
   position = IslandPosition.entries.firstOrNull { it.name == position } ?: IslandPosition.CAMERA_AREA,
   chargingAnimation = chargingAnimation,
   notificationPackages = notificationPackages.filter { it in NotificationApps.labels }.toSet(),
+  mediaEnabled = mediaEnabled,
 )
 
 private const val MIN_WIDTH_DP = 120

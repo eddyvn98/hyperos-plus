@@ -128,6 +128,14 @@ fun MainScreen() {
           scope.launch { store.setNotificationApp(pkg, selected) }
         },
       )
+      MediaIslandSettings(
+        enabled = settings.mediaEnabled,
+        accessGranted = hasListenerAccess,
+        connected = listenerConnected,
+        running = isRunning,
+        onEnabled = { enabled -> scope.launch { store.setMediaEnabled(enabled) } },
+        onShow = { IslandForegroundService.showMedia(appContext) },
+      )
     },
     onGrantOverlay = {
       val intent = android.content.Intent(
@@ -700,5 +708,44 @@ private fun NotificationIslandSettings(
       }
     }
     Text("Reset defaults clears the selected apps.", style = MaterialTheme.typography.bodySmall)
+  }
+}
+
+@Composable
+private fun MediaIslandSettings(
+  enabled: Boolean,
+  accessGranted: Boolean,
+  connected: Boolean,
+  running: Boolean,
+  onEnabled: (Boolean) -> Unit,
+  onShow: () -> Unit,
+) {
+  SettingsSection(
+    title = "Media Island",
+    subtitle = "Optional now-playing controls below the status bar.",
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth().toggleable(
+        value = enabled, role = Role.Switch, onValueChange = onEnabled,
+      ).padding(vertical = 4.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Text("Show media controls", modifier = Modifier.weight(1f))
+      Switch(checked = enabled, onCheckedChange = null)
+    }
+    Text(
+      text = "Shows the current track and artist only while the island is running and unlocked. " +
+        "Uses Notification Access. No playback history or network transfer.",
+      style = MaterialTheme.typography.bodyMedium,
+    )
+    OutlinedButton(
+      onClick = onShow,
+      enabled = enabled && accessGranted && connected && running,
+      modifier = Modifier.fillMaxWidth(),
+    ) { Text("Show current media") }
+    if (enabled && (!accessGranted || !connected)) {
+      Text("Grant Notification Access above and wait for the listener to connect.",
+        style = MaterialTheme.typography.bodySmall)
+    }
   }
 }

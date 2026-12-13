@@ -28,6 +28,8 @@ import com.hyperosplus.app.island.IslandState
 import com.hyperosplus.app.island.IslandMode
 import com.hyperosplus.app.notification.NotificationApps
 import com.hyperosplus.app.notification.NotificationIslandBridge
+import com.hyperosplus.app.media.MediaSessionMonitor
+import com.hyperosplus.app.media.MediaSnapshot
 import com.hyperosplus.app.island.IslandStateMachine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -60,14 +62,24 @@ class IslandForegroundService : Service() {
   private var latestStartId = 0
   private var notificationTicket: IslandEventTicket? = null
   private var notificationPackage: String? = null
+  private lateinit var mediaMonitor: MediaSessionMonitor
+  private var activeTicket: IslandEventTicket? = null
+  private var activeKind: ActiveKind? = null
+
+  private enum class ActiveKind { PREVIEW, CHARGING, NOTIFICATION, MEDIA }
 
   private val eventReceiver = object : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
       when (intent.action) {
-        Intent.ACTION_SCREEN_OFF -> invalidateTransientEvent()
+        Intent.ACTION_SCREEN_OFF -> {
+          invalidateTransientEvent()
+          mediaMonitor.stop()
+        }
         Intent.ACTION_SCREEN_ON -> {
           if (keyguardManager.isKeyguardLocked) invalidateTransientEvent()
+          syncMediaMonitor()
         }
+        Intent.ACTION_USER_PRESENT -> syncMediaMonitor()
         Intent.ACTION_BATTERY_CHANGED -> {
           val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, 0)
           val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
@@ -99,6 +111,7 @@ class IslandForegroundService : Service() {
   private val componentCallbacks = object : ComponentCallbacks {
     override fun onConfigurationChanged(newConfig: Configuration) {
       invalidateTransientEvent()
+      syncMediaMonitor()
     }
 
     @Deprecated("Deprecated in Java")
@@ -112,6 +125,7 @@ class IslandForegroundService : Service() {
     appOpsManager = getSystemService(AppOpsManager::class.java)
     keyguardManager = getSystemService(KeyguardManager::class.java)
     powerManager = getSystemService(PowerManager::class.java)
+    mediaMonitor = MediaSessionMonitor(this, ::onMediaChanged)
     createNotificationChannel()
     startForeground(NOTIFICATION_ID, buildNotification())
     registerReceiver(
@@ -120,6 +134,7 @@ class IslandForegroundService : Service() {
         addAction(Intent.ACTION_BATTERY_CHANGED)
         addAction(Intent.ACTION_SCREEN_OFF)
         addAction(Intent.ACTION_SCREEN_ON)
+        addAction(Intent.ACTION_USER_PRESENT)
       },
     )
     receiverRegistered = true
@@ -137,6 +152,13 @@ class IslandForegroundService : Service() {
         if (notificationPackage?.let { it !in settings.notificationPackages } == true) {
           invalidateTransientEvent()
         }
+        syncMediaMonitor()
+      }
+    }
+    serviceScope.launch {
+      NotificationIslandBridge.connected.collect { connected ->
+        if (!connected && activeKind == ActiveKind.MEDIA) invalidateTransientEvent()
+        syncMediaMonitor()
       }
     }
   }
@@ -149,6 +171,10 @@ class IslandForegroundService : Service() {
     }
     when (intent?.action) {
       ACTION_STOP -> stopIsland()
+      ACTION_MEDIA -> {
+        syncMediaMonitor()
+        if (canUseMedia()) mediaMonitor.current()?.let(::onMediaChanged)
+      }
       ACTION_PREVIEW -> {
         clearNotificationTracking()
         val ticket = eventCoordinator.beginPreview(nowMs())
@@ -156,7 +182,7 @@ class IslandForegroundService : Service() {
         if (canAcceptTransientEvent()) {
           showState(stateMachine.preview(lastBatteryPercent), ticket)
         } else {
-          finishEvent(ticket)
+          invalidateTransientEvent()
         }
       }
       else -> {
@@ -164,6 +190,8 @@ class IslandForegroundService : Service() {
           pendingShowJob?.cancel()
           pendingShowJob = null
           eventCoordinator.startRunning()
+          activeTicket = null
+          activeKind = null
           overlayController.dismiss(immediate = true)
           publishRunningState()
           NotificationIslandBridge.startSession(
@@ -172,6 +200,7 @@ class IslandForegroundService : Service() {
               if (notificationTicket != null) invalidateTransientEvent()
             },
           )
+          syncMediaMonitor()
         }
       }
     }
@@ -179,6 +208,7 @@ class IslandForegroundService : Service() {
   }
 
   override fun onDestroy() {
+    mediaMonitor.stop()
     NotificationIslandBridge.stopSession()
     clearNotificationTracking()
     pendingShowJob?.cancel()
@@ -225,7 +255,55 @@ class IslandForegroundService : Service() {
     notificationPackage = null
   }
 
+  private fun canUseMedia(): Boolean =
+    eventCoordinator.mode == IslandServiceMode.RUNNING &&
+      cachedSettings.value?.mediaEnabled == true &&
+      NotificationIslandBridge.connected.value &&
+      NotificationIslandBridge.hasAccess(this) &&
+      canAcceptTransientEvent()
+
+  private fun syncMediaMonitor() {
+    if (canUseMedia()) {
+      mediaMonitor.start()
+    } else {
+      if (activeKind == ActiveKind.MEDIA) invalidateTransientEvent()
+      mediaMonitor.stop()
+    }
+  }
+
+  private fun onMediaChanged(snapshot: MediaSnapshot?) {
+    if (!canUseMedia() || snapshot == null) {
+      if (activeKind == ActiveKind.MEDIA) invalidateTransientEvent()
+      return
+    }
+    // Notifications, charging, and explicitly requested Preview take priority.
+    if (activeKind != null && activeKind != ActiveKind.MEDIA) return
+    val settings = cachedSettings.value ?: return
+    val ticket = eventCoordinator.beginRunningEvent(nowMs()) ?: return
+    pendingShowJob?.cancel()
+    pendingShowJob = null
+    activeTicket = ticket
+    activeKind = ActiveKind.MEDIA
+    val shown = overlayController.showMedia(
+      snapshot, settings,
+      onCommand = { command ->
+        // A stale control must not affect a newly selected media session.
+        if (activeTicket == ticket && canUseMedia()) {
+          mediaMonitor.execute(snapshot.token, command)
+        }
+      },
+      onFinished = { finishEvent(ticket) },
+    )
+    if (!shown) finishEvent(ticket)
+  }
+
   private fun showState(state: IslandState, ticket: IslandEventTicket) {
+    activeTicket = ticket
+    activeKind = when (state.mode) {
+      IslandMode.PREVIEW -> ActiveKind.PREVIEW
+      IslandMode.CHARGING -> ActiveKind.CHARGING
+      IslandMode.NOTIFICATION -> ActiveKind.NOTIFICATION
+    }
     pendingShowJob?.cancel()
     val job = serviceScope.launch {
       val settings = withTimeoutOrNull(SETTINGS_WAIT_TIMEOUT_MS) {
@@ -254,6 +332,10 @@ class IslandForegroundService : Service() {
   }
 
   private fun finishEvent(ticket: IslandEventTicket) {
+    if (activeTicket == ticket) {
+      activeTicket = null
+      activeKind = null
+    }
     if (notificationTicket == ticket) clearNotificationTracking()
     if (eventCoordinator.complete(ticket)) {
       publishRunningState()
@@ -262,6 +344,8 @@ class IslandForegroundService : Service() {
   }
 
   private fun invalidateTransientEvent() {
+    activeTicket = null
+    activeKind = null
     clearNotificationTracking()
     pendingShowJob?.cancel()
     pendingShowJob = null
@@ -272,6 +356,9 @@ class IslandForegroundService : Service() {
   }
 
   private fun stopIsland() {
+    mediaMonitor.stop()
+    activeTicket = null
+    activeKind = null
     NotificationIslandBridge.stopSession()
     clearNotificationTracking()
     pendingShowJob?.cancel()
@@ -314,7 +401,7 @@ class IslandForegroundService : Service() {
     return NotificationCompat.Builder(this, CHANNEL_ID)
       .setSmallIcon(R.drawable.ic_island_status)
       .setContentTitle("HyperIsland is ready")
-      .setContentText("Charging events will appear near the camera")
+      .setContentText("Charging, notifications and optional media controls")
       .setContentIntent(openIntent)
       .setCategory(NotificationCompat.CATEGORY_SERVICE)
       .setOngoing(true)
@@ -329,6 +416,7 @@ class IslandForegroundService : Service() {
     private const val SETTINGS_WAIT_TIMEOUT_MS = 5_000L
     private const val ACTION_PREVIEW = "com.hyperosplus.app.action.PREVIEW"
     private const val ACTION_STOP = "com.hyperosplus.app.action.STOP"
+    private const val ACTION_MEDIA = "com.hyperosplus.app.action.MEDIA"
     private val _isRunning = MutableStateFlow(false)
     val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
     private val _serviceMode = MutableStateFlow(IslandServiceMode.STOPPED)
@@ -344,6 +432,14 @@ class IslandForegroundService : Service() {
       ContextCompat.startForegroundService(
         context,
         Intent(context, IslandForegroundService::class.java).setAction(ACTION_PREVIEW),
+      )
+    }
+
+    @JvmStatic
+    fun showMedia(context: Context) {
+      if (serviceMode.value != IslandServiceMode.RUNNING) return
+      context.startService(
+        Intent(context, IslandForegroundService::class.java).setAction(ACTION_MEDIA),
       )
     }
 

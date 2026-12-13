@@ -19,6 +19,9 @@ import android.view.animation.AccelerateInterpolator
 import android.view.animation.DecelerateInterpolator
 import com.hyperosplus.app.core.IslandPosition
 import com.hyperosplus.app.core.IslandSettings
+import com.hyperosplus.app.media.MediaSnapshot
+import com.hyperosplus.app.media.MediaCommand
+import com.hyperosplus.app.media.MediaIslandView
 
 class IslandOverlayController(private val context: Context) {
   private val windowManager = context.getSystemService(WindowManager::class.java)
@@ -26,7 +29,7 @@ class IslandOverlayController(private val context: Context) {
   private val powerManager = context.getSystemService(PowerManager::class.java)
   private val geometryResolver = OverlayGeometryResolver()
   private val handler = Handler(Looper.getMainLooper())
-  private var islandView: IslandView? = null
+  private var islandView: View? = null
   private var layoutParams: WindowManager.LayoutParams? = null
   private var sizeAnimator: ValueAnimator? = null
   private var onFinished: (() -> Unit)? = null
@@ -107,6 +110,56 @@ class IslandOverlayController(private val context: Context) {
     return true
   }
 
+  /** Media uses a stable, bounded native control surface below the status bar. */
+  fun showMedia(
+    snapshot: MediaSnapshot,
+    settings: IslandSettings,
+    onCommand: (MediaCommand) -> Unit,
+    onFinished: () -> Unit,
+  ): Boolean {
+    dismiss(immediate = true)
+    if (!Settings.canDrawOverlays(context) || keyguardManager.isKeyguardLocked ||
+      !powerManager.isInteractive ||
+      context.resources.configuration.orientation != Configuration.ORIENTATION_PORTRAIT
+    ) return false
+
+    val mediaSettings = settings.copy(
+      position = IslandPosition.BELOW_STATUS_BAR,
+      widthDp = 304,
+      heightDp = 112,
+    )
+    val resolution = resolveGeometry(mediaSettings, IslandPosition.BELOW_STATUS_BAR)
+    val bounds = resolution.bounds ?: return false
+    if (!resolution.visible) return false
+
+    val view = MediaIslandView(context, snapshot, onCommand) {
+      dismiss(immediate = true, notifyFinished = true)
+    }
+    val params = WindowManager.LayoutParams(
+      bounds.width, bounds.height,
+      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+      PixelFormat.TRANSLUCENT,
+    ).apply {
+      gravity = Gravity.TOP or Gravity.LEFT
+      x = bounds.left
+      y = bounds.top
+      layoutInDisplayCutoutMode =
+        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER
+    }
+
+    if (!safeAddView(view, params)) return false
+    islandView = view
+    layoutParams = params
+    this.onFinished = onFinished
+    handler.postDelayed({
+      dismiss(immediate = true, notifyFinished = true)
+    }, MEDIA_VISIBLE_DURATION)
+    return true
+  }
+
   fun dismiss(immediate: Boolean = false, notifyFinished: Boolean = false) {
     handler.removeCallbacksAndMessages(null)
     sizeAnimator?.removeAllListeners()
@@ -124,7 +177,7 @@ class IslandOverlayController(private val context: Context) {
       removeView(view, notifyFinished)
       return
     }
-    if (immediate) {
+    if (immediate || view is MediaIslandView) {
       removeView(view, notifyFinished)
       return
     }
@@ -215,7 +268,7 @@ class IslandOverlayController(private val context: Context) {
   }
 
   private fun animateWidth(
-    view: IslandView,
+    view: View,
     params: WindowManager.LayoutParams,
     from: Int,
     to: Int,
@@ -243,7 +296,7 @@ class IslandOverlayController(private val context: Context) {
     }
   }
 
-  private fun safeAddView(view: IslandView, params: WindowManager.LayoutParams): Boolean =
+  private fun safeAddView(view: View, params: WindowManager.LayoutParams): Boolean =
     try {
       windowManager.addView(view, params)
       true
@@ -253,7 +306,7 @@ class IslandOverlayController(private val context: Context) {
       false
     }
 
-  private fun safeUpdateView(view: IslandView, params: WindowManager.LayoutParams): Boolean {
+  private fun safeUpdateView(view: View, params: WindowManager.LayoutParams): Boolean {
     if (islandView !== view) return false
     return try {
       windowManager.updateViewLayout(view, params)
@@ -269,7 +322,7 @@ class IslandOverlayController(private val context: Context) {
     }
   }
 
-  private fun safeRemoveView(view: IslandView) {
+  private fun safeRemoveView(view: View) {
     view.visibility = View.INVISIBLE
     try {
       windowManager.removeViewImmediate(view)
@@ -280,7 +333,7 @@ class IslandOverlayController(private val context: Context) {
     }
   }
 
-  private fun removeView(view: IslandView, notifyFinished: Boolean) {
+  private fun removeView(view: View, notifyFinished: Boolean) {
     view.animate().cancel()
     sizeAnimator?.removeAllListeners()
     sizeAnimator?.cancel()
@@ -295,7 +348,7 @@ class IslandOverlayController(private val context: Context) {
     }
   }
 
-  private fun logWindowPlacement(view: IslandView, resolution: OverlayGeometryResult) {
+  private fun logWindowPlacement(view: View, resolution: OverlayGeometryResult) {
     handler.postDelayed({
       val location = IntArray(2)
       view.getLocationOnScreen(location)
@@ -305,7 +358,7 @@ class IslandOverlayController(private val context: Context) {
           "reason=${resolution.fallbackReason} " +
           "bounds=(${location[0]},${location[1]},${view.width},${view.height}) " +
           "resolved=${resolution.bounds} alpha=${view.alpha} shown=${view.isShown} " +
-          "layout=${view.layoutDiagnostics}",
+          "layout=${(view as? IslandView)?.layoutDiagnostics ?: "media"}",
       )
     }, APPEAR_DURATION)
   }
@@ -325,5 +378,6 @@ class IslandOverlayController(private val context: Context) {
     const val APPEAR_DURATION = 240L
     const val DISMISS_DURATION = 180L
     const val VISIBLE_DURATION = 3_000L
+    const val MEDIA_VISIBLE_DURATION = 8_000L
   }
 }
