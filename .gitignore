@@ -28,3 +28,6 @@ docs/*.png
 !docs/overlay-charging-simulated.png
 !docs/post-fix-screen-off.png
 !docs/notification-stop-after.png
+!docs/r01b-hyperos4-app.png
+!docs/r01b-below-status-100.png
+!docs/r01b-camera-100.png

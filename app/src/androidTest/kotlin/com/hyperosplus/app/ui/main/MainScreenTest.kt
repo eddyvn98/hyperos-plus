@@ -2,16 +2,17 @@ package com.hyperosplus.app.ui.main
 
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
-import androidx.compose.ui.test.hasSetProgressAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.onAllNodes
-import androidx.compose.ui.test.onNodeWithRole
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
 import com.hyperosplus.app.core.IslandPosition
 import com.hyperosplus.app.core.IslandSettings
 import com.hyperosplus.app.ui.theme.HyperOSPlusTheme
@@ -22,7 +23,8 @@ import org.junit.Test
 /** UI tests for the permission-independent HyperIsland settings content. */
 class MainScreenTest {
 
-  @get:Rule val composeTestRule = createAndroidComposeRule<ComponentActivity>()
+  @get:Rule
+  val composeTestRule = createAndroidComposeRule<ComponentActivity>()
 
   @Test
   fun defaultContent_displaysSettingsAndAllDimensionSliders() {
@@ -41,7 +43,27 @@ class MainScreenTest {
     composeTestRule.onNodeWithText("Vertical offset").assertExists()
     composeTestRule.onNodeWithText("4 dp").assertExists()
     composeTestRule.onNodeWithText("Reset defaults").assertExists()
-    composeTestRule.onAllNodes(hasSetProgressAction()).assertCountEquals(3)
+    composeTestRule.onAllNodes(
+      SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress),
+    ).assertCountEquals(3)
+  }
+
+  @Test
+  fun widthSlider_dragUpdatesDisplayedValueAndCommitsOnlyOnce() {
+    val widthWrites = mutableListOf<Int>()
+    setMainScreenContent(onWidthChange = { widthWrites += it })
+
+    composeTestRule.onAllNodes(
+      SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress),
+    )[0].performScrollTo().performTouchInput {
+      down(center)
+      moveTo(centerRight)
+      moveTo(center)
+      up()
+    }
+
+    assertEquals(1, widthWrites.size)
+    composeTestRule.onNodeWithText("${widthWrites.single()} dp").assertExists()
   }
 
   @Test
@@ -109,7 +131,9 @@ class MainScreenTest {
     )
 
     composeTestRule.onNodeWithText("Below status bar").performScrollTo().performClick()
-    composeTestRule.onNodeWithRole(Role.Switch).performScrollTo().performClick()
+    composeTestRule.onNode(
+      SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch),
+    ).performScrollTo().performClick()
 
     assertEquals(IslandPosition.BELOW_STATUS_BAR, selectedPosition)
     assertEquals(false, chargingAnimation)
@@ -137,6 +161,7 @@ class MainScreenTest {
     onPreview: () -> Unit = {},
     onChargingAnimationChange: (Boolean) -> Unit = {},
     onPositionChange: (IslandPosition) -> Unit = {},
+    onWidthChange: (Int) -> Unit = {},
     onReset: () -> Unit = {},
   ) {
     composeTestRule.setContent {
@@ -153,6 +178,7 @@ class MainScreenTest {
           onPreview = onPreview,
           onChargingAnimationChange = onChargingAnimationChange,
           onPositionChange = onPositionChange,
+          onWidthChange = onWidthChange,
           onReset = onReset,
         )
       }

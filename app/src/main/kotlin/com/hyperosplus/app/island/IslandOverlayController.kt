@@ -3,7 +3,9 @@ package com.hyperosplus.app.island
 import android.animation.ValueAnimator
 import android.app.KeyguardManager
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -21,82 +23,108 @@ class IslandOverlayController(private val context: Context) {
   private val windowManager = context.getSystemService(WindowManager::class.java)
   private val keyguardManager = context.getSystemService(KeyguardManager::class.java)
   private val powerManager = context.getSystemService(PowerManager::class.java)
+  private val geometryResolver = OverlayGeometryResolver()
   private val handler = Handler(Looper.getMainLooper())
   private var islandView: IslandView? = null
   private var layoutParams: WindowManager.LayoutParams? = null
   private var sizeAnimator: ValueAnimator? = null
+  private var onFinished: (() -> Unit)? = null
 
-  fun show(state: IslandState, settings: IslandSettings) {
+  fun show(
+    state: IslandState,
+    settings: IslandSettings,
+    onFinished: () -> Unit,
+  ): Boolean {
+    dismiss(immediate = true)
     if (
       !Settings.canDrawOverlays(context) ||
       keyguardManager.isKeyguardLocked ||
-      !powerManager.isInteractive
+      !powerManager.isInteractive ||
+      context.resources.configuration.orientation != Configuration.ORIENTATION_PORTRAIT
     ) {
-      dismiss(immediate = true)
-      return
+      return false
     }
 
-    dismiss(immediate = true)
-    handler.removeCallbacksAndMessages(null)
-    val view = IslandView(context).apply {
-      bind(
-        state,
-        settings.chargingAnimation,
-        windowManager.currentWindowMetrics.windowInsets.displayCutout?.boundingRects.orEmpty(),
+    val resolution = resolveGeometry(settings, settings.position)
+    if (!resolution.visible || resolution.effectivePosition == null || resolution.bounds == null) {
+      Log.w(
+        TAG,
+        "Overlay hidden: requested=${resolution.requestedPosition} " +
+          "reason=${resolution.fallbackReason}",
       )
-      setOnClickListener { dismiss() }
+      return false
     }
-    val collapsedWidth = dp(56)
-    val params = WindowManager.LayoutParams(
-      collapsedWidth,
-      dp(settings.heightDp),
-      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-      PixelFormat.TRANSLUCENT,
-    ).apply {
-      gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-      y = dp(settings.verticalOffsetDp) + when (settings.position) {
-        IslandPosition.CAMERA_AREA -> 0
-        IslandPosition.BELOW_STATUS_BAR -> statusBarHeightPx()
+
+    this.onFinished = onFinished
+    var effectiveResolution = resolution
+    var attached = attach(state, settings, effectiveResolution)
+    if (!attached && resolution.effectivePosition == IslandPosition.CAMERA_AREA) {
+      Log.w(TAG, "Camera overlay attachment failed; falling back below status bar")
+      effectiveResolution = resolveGeometry(settings, IslandPosition.BELOW_STATUS_BAR).copy(
+        requestedPosition = settings.position,
+        fallbackReason = OverlayFallbackReason.CAMERA_ATTACHMENT_FAILED,
+      )
+      if (effectiveResolution.visible && effectiveResolution.bounds != null) {
+        attached = attach(state, settings, effectiveResolution)
       }
-      layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+    }
+    if (!attached) {
+      this.onFinished = null
+      Log.w(
+        TAG,
+        "Overlay attachment failed: requested=${settings.position} " +
+          "effective=${effectiveResolution.effectivePosition} " +
+          "reason=${effectiveResolution.fallbackReason}",
+      )
+      return false
     }
 
-    try {
-      windowManager.addView(view, params)
-    } catch (error: RuntimeException) {
-      Log.w(TAG, "Unable to add HyperIsland overlay", error)
-      return
-    }
-    islandView = view
-    layoutParams = params
-    view.alpha = 0f
-
+    val view = islandView ?: return false
+    val params = layoutParams ?: return false
+    val bounds = effectiveResolution.bounds ?: return false
+    val collapsedWidth = dp(56)
     if (settings.chargingAnimation || state.mode == IslandMode.PREVIEW) {
-      animateWidth(view, params, collapsedWidth, dp(settings.widthDp), APPEAR_DURATION) {
-        handler.postDelayed({ dismiss() }, VISIBLE_DURATION)
+      animateWidth(
+        view = view,
+        params = params,
+        from = collapsedWidth,
+        to = bounds.width,
+        centerX = bounds.left + bounds.width / 2,
+        duration = APPEAR_DURATION,
+      ) {
+        handler.postDelayed({ dismiss(notifyFinished = true) }, VISIBLE_DURATION)
       }
       view.animate().alpha(1f).setDuration(APPEAR_DURATION).start()
     } else {
-      params.width = dp(settings.widthDp)
+      params.width = bounds.width
+      params.x = bounds.left
+      if (!safeUpdateView(view, params)) return false
       view.alpha = 1f
-      windowManager.updateViewLayout(view, params)
-      handler.postDelayed({ dismiss() }, VISIBLE_DURATION)
+      handler.postDelayed({ dismiss(notifyFinished = true) }, VISIBLE_DURATION)
     }
-    logWindowPlacement(view, settings)
+    logWindowPlacement(view, effectiveResolution)
+    return true
   }
 
-  fun dismiss(immediate: Boolean = false) {
+  fun dismiss(immediate: Boolean = false, notifyFinished: Boolean = false) {
     handler.removeCallbacksAndMessages(null)
     sizeAnimator?.removeAllListeners()
     sizeAnimator?.cancel()
     sizeAnimator = null
-    val view = islandView ?: return
-    val params = layoutParams ?: return
+    val view = islandView
+    if (view == null) {
+      val completion = onFinished
+      onFinished = null
+      if (notifyFinished) completion?.invoke()
+      return
+    }
+    val params = layoutParams
+    if (params == null) {
+      removeView(view, notifyFinished)
+      return
+    }
     if (immediate) {
-      removeView(view)
+      removeView(view, notifyFinished)
       return
     }
     view.animate().cancel()
@@ -105,13 +133,15 @@ class IslandOverlayController(private val context: Context) {
       interpolator = AccelerateInterpolator()
       addUpdateListener {
         if (islandView === view) {
+          val centerX = params.x + view.width / 2
           params.width = it.animatedValue as Int
-          runCatching { windowManager.updateViewLayout(view, params) }
+          params.x = centerX - params.width / 2
+          safeUpdateView(view, params)
         }
       }
       addListener(object : android.animation.AnimatorListenerAdapter() {
         override fun onAnimationEnd(animation: android.animation.Animator) {
-          if (islandView === view) removeView(view)
+          if (islandView === view) removeView(view, notifyFinished)
         }
       })
       sizeAnimator = this
@@ -120,11 +150,75 @@ class IslandOverlayController(private val context: Context) {
     view.animate().alpha(0f).setDuration(DISMISS_DURATION).start()
   }
 
+  private fun attach(
+    state: IslandState,
+    settings: IslandSettings,
+    resolution: OverlayGeometryResult,
+  ): Boolean {
+    val bounds = resolution.bounds ?: return false
+    val cutouts = windowManager.currentWindowMetrics.windowInsets.displayCutout?.boundingRects.orEmpty()
+    val view = IslandView(context).apply {
+      bind(state, settings.chargingAnimation, cutouts)
+      alpha = 0f
+      setOnClickListener { dismiss(notifyFinished = true) }
+    }
+    val collapsedWidth = dp(56)
+    val params = WindowManager.LayoutParams(
+      collapsedWidth,
+      bounds.height,
+      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+      PixelFormat.TRANSLUCENT,
+    ).apply {
+      gravity = Gravity.TOP or Gravity.LEFT
+      x = bounds.left + (bounds.width - collapsedWidth) / 2
+      y = bounds.top
+      layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+    }
+
+    if (!safeAddView(view, params)) return false
+    islandView = view
+    layoutParams = params
+    return true
+  }
+
+  private fun resolveGeometry(
+    settings: IslandSettings,
+    requestedPosition: IslandPosition,
+  ): OverlayGeometryResult {
+    val metrics = windowManager.currentWindowMetrics
+    val screen = metrics.bounds
+    val statusBarTop = metrics.windowInsets
+      .getInsetsIgnoringVisibility(WindowInsets.Type.statusBars()).top
+    return geometryResolver.resolve(
+      OverlayGeometryRequest(
+        requestedPosition = requestedPosition,
+        orientation = context.resources.configuration.orientation.toOverlayOrientation(),
+        screenBounds = screen.toOverlayRect(),
+        statusBarBounds = OverlayRect(
+          left = screen.left,
+          top = screen.top,
+          right = screen.right,
+          bottom = screen.top + statusBarTop,
+        ),
+        cutoutBounds = metrics.windowInsets.displayCutout?.boundingRects.orEmpty()
+          .map { it.toOverlayRect() },
+        availableBounds = screen.toOverlayRect(),
+        widthPx = dp(settings.widthDp),
+        heightPx = dp(settings.heightDp),
+        verticalOffsetPx = dp(settings.verticalOffsetDp),
+      ),
+    )
+  }
+
   private fun animateWidth(
     view: IslandView,
     params: WindowManager.LayoutParams,
     from: Int,
     to: Int,
+    centerX: Int,
     duration: Long,
     onEnd: () -> Unit,
   ) {
@@ -134,7 +228,8 @@ class IslandOverlayController(private val context: Context) {
       addUpdateListener {
         if (islandView === view) {
           params.width = it.animatedValue as Int
-          runCatching { windowManager.updateViewLayout(view, params) }
+          params.x = centerX - params.width / 2
+          safeUpdateView(view, params)
         }
       }
       addListener(object : android.animation.AnimatorListenerAdapter() {
@@ -147,33 +242,77 @@ class IslandOverlayController(private val context: Context) {
     }
   }
 
-  private fun removeView(view: IslandView) {
+  private fun safeAddView(view: IslandView, params: WindowManager.LayoutParams): Boolean =
+    try {
+      windowManager.addView(view, params)
+      true
+    } catch (error: RuntimeException) {
+      Log.w(TAG, "Unable to add HyperIsland overlay", error)
+      safeRemoveView(view)
+      false
+    }
+
+  private fun safeUpdateView(view: IslandView, params: WindowManager.LayoutParams): Boolean {
+    if (islandView !== view) return false
+    return try {
+      windowManager.updateViewLayout(view, params)
+      true
+    } catch (error: RuntimeException) {
+      Log.w(TAG, "Unable to update HyperIsland overlay; cleaning up", error)
+      handler.removeCallbacksAndMessages(null)
+      sizeAnimator?.removeAllListeners()
+      sizeAnimator?.cancel()
+      sizeAnimator = null
+      removeView(view, notifyFinished = true)
+      false
+    }
+  }
+
+  private fun safeRemoveView(view: IslandView) {
+    try {
+      windowManager.removeView(view)
+    } catch (error: RuntimeException) {
+      Log.w(TAG, "Unable to remove HyperIsland overlay cleanly", error)
+    }
+  }
+
+  private fun removeView(view: IslandView, notifyFinished: Boolean) {
     view.animate().cancel()
-    runCatching { windowManager.removeView(view) }
+    sizeAnimator?.removeAllListeners()
+    sizeAnimator?.cancel()
+    sizeAnimator = null
+    safeRemoveView(view)
     if (islandView === view) {
       islandView = null
       layoutParams = null
-      sizeAnimator = null
+      val completion = onFinished
+      onFinished = null
+      if (notifyFinished) completion?.invoke()
     }
   }
 
-  private fun logWindowPlacement(view: IslandView, settings: IslandSettings) {
-    view.post {
+  private fun logWindowPlacement(view: IslandView, resolution: OverlayGeometryResult) {
+    handler.postDelayed({
       val location = IntArray(2)
       view.getLocationOnScreen(location)
-      val cutouts = windowManager.currentWindowMetrics.windowInsets.displayCutout
-        ?.boundingRects?.joinToString { it.toShortString() } ?: "none"
       Log.i(
         TAG,
-        "placement=${settings.position} bounds=(${location[0]},${location[1]},${view.width},${view.height}) " +
-          "statusBar=${statusBarHeightPx()} cutouts=$cutouts",
+        "requested=${resolution.requestedPosition} effective=${resolution.effectivePosition} " +
+          "reason=${resolution.fallbackReason} " +
+          "bounds=(${location[0]},${location[1]},${view.width},${view.height}) " +
+          "resolved=${resolution.bounds} alpha=${view.alpha} shown=${view.isShown} " +
+          "layout=${view.layoutDiagnostics}",
       )
-    }
+    }, APPEAR_DURATION)
   }
 
-  private fun statusBarHeightPx(): Int =
-    windowManager.currentWindowMetrics.windowInsets
-      .getInsetsIgnoringVisibility(WindowInsets.Type.statusBars()).top
+  private fun Int.toOverlayOrientation(): OverlayOrientation = when (this) {
+    Configuration.ORIENTATION_PORTRAIT -> OverlayOrientation.PORTRAIT
+    Configuration.ORIENTATION_LANDSCAPE -> OverlayOrientation.LANDSCAPE
+    else -> OverlayOrientation.UNDEFINED
+  }
+
+  private fun Rect.toOverlayRect(): OverlayRect = OverlayRect(left, top, right, bottom)
 
   private fun dp(value: Int): Int = (value * context.resources.displayMetrics.density).toInt()
 

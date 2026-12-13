@@ -4,36 +4,51 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.Shader
 import android.text.TextPaint
 import android.text.TextUtils
 import android.view.View
 import android.view.animation.LinearInterpolator
+import kotlin.math.max
 
 class IslandView(context: Context) : View(context) {
+  private val layoutCalculator = IslandLayoutCalculator()
   private val backgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-    color = Color.rgb(16, 17, 22)
+    color = Color.argb(238, 13, 16, 19)
     style = Paint.Style.FILL
   }
+  private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    color = Color.argb(38, 255, 255, 255)
+    style = Paint.Style.STROKE
+    strokeWidth = max(1f, resources.displayMetrics.density * 0.5f)
+  }
+  private val lightPaint = Paint(Paint.ANTI_ALIAS_FLAG)
   private val accentPaint = Paint(Paint.ANTI_ALIAS_FLAG)
   private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
     color = Color.WHITE
-    textSize = 13 * resources.displayMetrics.scaledDensity
     typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
   }
   private val secondaryTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-    color = Color.rgb(210, 213, 222)
-    textSize = 12 * resources.displayMetrics.scaledDensity
+    color = Color.rgb(218, 222, 226)
   }
+  private val measurePaint = Paint(Paint.ANTI_ALIAS_FLAG)
   private val bounds = RectF()
   private val bolt = Path()
   private var state = IslandState(IslandMode.PREVIEW, 100)
   private var chargingAnimation = true
   private var displayCutouts: List<Rect> = emptyList()
   private var cameraGap: RectF? = null
+  private var currentLayout: IslandLayout? = null
+  internal val layoutDiagnostics: String
+    get() = currentLayout?.let {
+      "capsule=${it.capsuleBounds} icon=${it.icon != null} percent=${it.percent} cameraGap=$cameraGap"
+    } ?: "null cameraGap=$cameraGap"
   private var pulse = 0f
   private val pulseAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
     duration = 900
@@ -53,13 +68,13 @@ class IslandView(context: Context) : View(context) {
       IslandMode.CHARGING -> "Charging, battery ${newState.batteryPercent} percent"
       IslandMode.PREVIEW -> "HyperIsland preview, battery ${newState.batteryPercent} percent"
     }
-    updatePulseAnimation()
+    updateLayout()
     invalidate()
   }
 
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
-    updatePulseAnimation()
+    updateLayout()
   }
 
   override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
@@ -77,6 +92,7 @@ class IslandView(context: Context) : View(context) {
         cutout.bottom - location[1].toFloat(),
       )
     }
+    updateLayout()
   }
 
   override fun onDetachedFromWindow() {
@@ -86,86 +102,173 @@ class IslandView(context: Context) : View(context) {
 
   override fun onDraw(canvas: Canvas) {
     super.onDraw(canvas)
-    val density = resources.displayMetrics.density
-    val horizontalInset = density
-    bounds.set(horizontalInset, horizontalInset, width - horizontalInset, height - horizontalInset)
-    canvas.drawRoundRect(bounds, height / 2f, height / 2f, backgroundPaint)
-
+    updateLayout()
+    val layout = currentLayout ?: return
+    bounds.set(
+      layout.capsuleBounds.left,
+      layout.capsuleBounds.top,
+      layout.capsuleBounds.right,
+      layout.capsuleBounds.bottom,
+    )
+    val radius = bounds.height() / 2f
     val accentColor = when (state.mode) {
-      IslandMode.CHARGING -> Color.rgb(126, 255, 155)
-      IslandMode.PREVIEW -> Color.rgb(112, 222, 255)
+      IslandMode.CHARGING -> Color.rgb(126, 239, 155)
+      IslandMode.PREVIEW -> Color.rgb(112, 213, 230)
     }
-    val centerY = height / 2f
-    val iconX = height * 0.48f
-    val radius = height * 0.19f
+    canvas.drawRoundRect(bounds, radius, radius, backgroundPaint)
+    drawDynamicLight(canvas, layout, accentColor, radius)
+    borderPaint.shader = LinearGradient(
+      bounds.left,
+      bounds.top,
+      bounds.right,
+      bounds.bottom,
+      Color.argb(48, 255, 255, 255),
+      Color.argb(16, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor)),
+      Shader.TileMode.CLAMP,
+    )
+    canvas.drawRoundRect(bounds, radius, radius, borderPaint)
+    layout.icon?.let { drawIcon(canvas, it, accentColor) }
+    drawText(canvas, layout)
+  }
+
+  private fun updateLayout() {
+    if (width <= 0 || height <= 0) {
+      currentLayout = null
+      updatePulseAnimation()
+      return
+    }
+    val density = resources.displayMetrics.density
+    val label = when (state.mode) {
+      IslandMode.CHARGING -> "Charging"
+      IslandMode.PREVIEW -> "HyperIsland"
+    }
     val percent = "${state.batteryPercent}%"
-    val gap = cameraGap
-    val label = when {
-      gap != null && state.mode == IslandMode.PREVIEW -> "Island"
-      state.mode == IslandMode.CHARGING -> "Charging"
-      else -> "HyperIsland"
+    measurePaint.textSize = LABEL_TEXT_SIZE_SP * density
+    val labelWidth = measurePaint.measureText(label)
+    measurePaint.textSize = PERCENT_TEXT_SIZE_SP * density
+    measurePaint.typeface = textPaint.typeface
+    val percentWidth = measurePaint.measureText(percent)
+    currentLayout = layoutCalculator.calculate(
+      IslandLayoutInput(
+        measuredWidthPx = width,
+        measuredHeightPx = height,
+        cameraGap = cameraGap?.toIslandRect(),
+        density = density,
+        scaledDensity = density * resources.configuration.fontScale,
+        fontScale = resources.configuration.fontScale,
+        labelWidthAtDensityPx = labelWidth,
+        percentWidthAtDensityPx = percentWidth,
+      ),
+    )
+    updatePulseAnimation()
+  }
+
+  private fun drawDynamicLight(canvas: Canvas, layout: IslandLayout, accentColor: Int, radius: Float) {
+    val icon = layout.icon ?: return
+    lightPaint.shader = RadialGradient(
+      icon.centerX,
+      icon.centerY,
+      bounds.height() * 1.2f,
+      Color.argb(54, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor)),
+      Color.TRANSPARENT,
+      Shader.TileMode.CLAMP,
+    )
+    lightPaint.alpha = if (state.mode == IslandMode.CHARGING && chargingAnimation) {
+      (190 + pulse * 65).toInt()
+    } else {
+      190
     }
-    val labelBaseline = centerY - (textPaint.descent() + textPaint.ascent()) / 2f
-    val hasFullWidth = width >= 135 * density
-    val percentWidth = textPaint.measureText(percent)
-    val percentX = width - percentWidth - height * 0.38f
-    val percentIsClear = gap == null || percentX >= gap.right + 8 * density
+    canvas.drawRoundRect(bounds, radius, radius, lightPaint)
+  }
 
-    if (gap == null) drawIcon(canvas, iconX, centerY, radius, accentColor)
-
-    if (hasFullWidth) {
-      val textX = if (gap == null) iconX + radius + 9 * density else 14 * density
-      val availableWidth = when {
-        gap != null -> gap.left - textX - 8 * density
-        else -> percentX - textX - 8 * density
+  private fun drawText(canvas: Canvas, layout: IslandLayout) {
+    layout.label?.let { region ->
+      val label = when (state.mode) {
+        IslandMode.CHARGING -> "Charging"
+        IslandMode.PREVIEW -> "HyperIsland"
       }
-      if (availableWidth > 0) {
-        val fittedLabel = TextUtils.ellipsize(label, secondaryTextPaint, availableWidth, TextUtils.TruncateAt.END)
-        canvas.drawText(fittedLabel.toString(), textX, labelBaseline, secondaryTextPaint)
+      secondaryTextPaint.textSize = region.textSizePx
+      val fitted = TextUtils.ellipsize(
+        label,
+        secondaryTextPaint,
+        region.maxWidthPx,
+        TextUtils.TruncateAt.END,
+      )
+      if (fitted.isNotEmpty()) {
+        canvas.drawText(
+          fitted.toString(),
+          region.left,
+          region.centerY - (secondaryTextPaint.descent() + secondaryTextPaint.ascent()) / 2f,
+          secondaryTextPaint,
+        )
       }
-      if (percentIsClear) canvas.drawText(percent, percentX, labelBaseline, textPaint)
-    } else if (gap == null) {
-      canvas.drawText(percent, iconX + radius + 9 * density, labelBaseline, textPaint)
+    }
+    layout.percent?.let { region ->
+      textPaint.textSize = region.textSizePx
+      canvas.drawText(
+        "${state.batteryPercent}%",
+        region.left,
+        region.centerY - (textPaint.descent() + textPaint.ascent()) / 2f,
+        textPaint,
+      )
     }
   }
 
-  private fun drawIcon(canvas: Canvas, iconX: Float, centerY: Float, radius: Float, accentColor: Int) {
+  private fun drawIcon(canvas: Canvas, icon: IslandIconRegion, accentColor: Int) {
     val density = resources.displayMetrics.density
+    val pulseOffset = if (state.mode == IslandMode.CHARGING && chargingAnimation) {
+      pulse * 1.5f * density
+    } else {
+      0f
+    }
     accentPaint.style = Paint.Style.STROKE
     accentPaint.strokeWidth = 2 * density
     accentPaint.color = accentColor
     accentPaint.alpha = if (state.mode == IslandMode.CHARGING && chargingAnimation) {
-      (255 * (1f - pulse * 0.55f)).toInt()
+      (255 * (1f - pulse * 0.45f)).toInt()
     } else {
       255
     }
-    canvas.drawCircle(iconX, centerY, radius + pulse * 2 * density, accentPaint)
+    canvas.drawCircle(icon.centerX, icon.centerY, icon.radiusPx + pulseOffset, accentPaint)
 
     accentPaint.style = Paint.Style.FILL
     accentPaint.alpha = 255
     when (state.mode) {
       IslandMode.CHARGING -> {
-        val unit = radius / 5f
+        val unit = icon.radiusPx / 5f
         bolt.reset()
-        bolt.moveTo(iconX + unit, centerY - radius * 0.75f)
-        bolt.lineTo(iconX - radius * 0.48f, centerY + unit)
-        bolt.lineTo(iconX - unit * 0.3f, centerY + unit)
-        bolt.lineTo(iconX - unit, centerY + radius * 0.75f)
-        bolt.lineTo(iconX + radius * 0.48f, centerY - unit)
-        bolt.lineTo(iconX + unit * 0.3f, centerY - unit)
+        bolt.moveTo(icon.centerX + unit, icon.centerY - icon.radiusPx * 0.75f)
+        bolt.lineTo(icon.centerX - icon.radiusPx * 0.48f, icon.centerY + unit)
+        bolt.lineTo(icon.centerX - unit * 0.3f, icon.centerY + unit)
+        bolt.lineTo(icon.centerX - unit, icon.centerY + icon.radiusPx * 0.75f)
+        bolt.lineTo(icon.centerX + icon.radiusPx * 0.48f, icon.centerY - unit)
+        bolt.lineTo(icon.centerX + unit * 0.3f, icon.centerY - unit)
         bolt.close()
         canvas.drawPath(bolt, accentPaint)
       }
-      IslandMode.PREVIEW -> canvas.drawCircle(iconX, centerY, radius * 0.52f, accentPaint)
+      IslandMode.PREVIEW -> {
+        canvas.drawCircle(icon.centerX, icon.centerY, icon.radiusPx * 0.52f, accentPaint)
+      }
     }
   }
 
   private fun updatePulseAnimation() {
-    if (isAttachedToWindow && state.mode == IslandMode.CHARGING && chargingAnimation) {
+    val shouldAnimate = isAttachedToWindow &&
+      state.mode == IslandMode.CHARGING &&
+      chargingAnimation &&
+      currentLayout?.icon != null
+    if (shouldAnimate) {
       if (!pulseAnimator.isStarted) pulseAnimator.start()
     } else {
       pulseAnimator.cancel()
       pulse = 0f
     }
+  }
+
+  private fun RectF.toIslandRect(): IslandRectF = IslandRectF(left, top, right, bottom)
+
+  private companion object {
+    const val LABEL_TEXT_SIZE_SP = 12f
+    const val PERCENT_TEXT_SIZE_SP = 13f
   }
 }

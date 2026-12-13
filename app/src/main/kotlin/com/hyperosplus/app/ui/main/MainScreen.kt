@@ -8,6 +8,7 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,7 +35,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -365,7 +368,11 @@ private fun IslandHeroPreview(settings: IslandSettings) {
         .height(280.dp)
         .background(
           Brush.linearGradient(
-            colors = listOf(Color(0xFF17171C), Color(0xFF3D3D52)),
+            colors = listOf(
+              Color(0xFF101416),
+              Color(0xFF1C2A28),
+              Color(0xFF252436),
+            ),
           ),
         ),
     ) {
@@ -398,7 +405,23 @@ private fun IslandHeroPreview(settings: IslandSettings) {
           .padding(top = topOffset.dp)
           .width(settings.widthDp.dp)
           .height(settings.heightDp.dp)
-          .background(Color(0xFF09090B), CircleShape)
+          .border(
+            width = 1.dp,
+            brush = Brush.linearGradient(
+              colors = listOf(
+                Color.White.copy(alpha = 0.22f),
+                Color(0xFF66E39A).copy(alpha = 0.32f),
+                Color.White.copy(alpha = 0.08f),
+              ),
+            ),
+            shape = CircleShape,
+          )
+          .background(
+            Brush.horizontalGradient(
+              colors = listOf(Color(0xF20B1110), Color(0xE6141B1D)),
+            ),
+            CircleShape,
+          )
           .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
@@ -545,6 +568,11 @@ private fun DimensionSlider(
   steps: Int,
   onValueChange: (Int) -> Unit,
 ) {
+  var displayedValue by remember { mutableFloatStateOf(value.toFloat()) }
+  LaunchedEffect(value) {
+    displayedValue = value.toFloat()
+  }
+
   Column {
     Row(
       modifier = Modifier.fillMaxWidth(),
@@ -561,7 +589,7 @@ private fun DimensionSlider(
         color = MaterialTheme.colorScheme.secondaryContainer,
       ) {
         Text(
-          text = "$value dp",
+          text = "${displayedValue.roundToInt()} dp",
           modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
           style = MaterialTheme.typography.labelMedium,
           color = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -569,8 +597,9 @@ private fun DimensionSlider(
       }
     }
     Slider(
-      value = value.toFloat(),
-      onValueChange = { onValueChange(it.roundToInt()) },
+      value = displayedValue,
+      onValueChange = { displayedValue = it },
+      onValueChangeFinished = { onValueChange(displayedValue.roundToInt()) },
       valueRange = valueRange,
       steps = steps,
     )

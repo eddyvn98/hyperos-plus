@@ -1,61 +1,105 @@
 package com.hyperosplus.app.service
 
+import android.app.AppOpsManager
+import android.app.KeyguardManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.BroadcastReceiver
+import android.content.ComponentCallbacks
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.Configuration
 import android.os.BatteryManager
 import android.os.IBinder
+import android.os.SystemClock
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.hyperosplus.app.MainActivity
 import com.hyperosplus.app.R
+import com.hyperosplus.app.core.IslandSettings
 import com.hyperosplus.app.core.IslandSettingsStore
 import com.hyperosplus.app.island.IslandOverlayController
 import com.hyperosplus.app.island.IslandState
 import com.hyperosplus.app.island.IslandStateMachine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 class IslandForegroundService : Service() {
   private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private val stateMachine = IslandStateMachine()
+  private val eventCoordinator = IslandEventCoordinator()
+  private val cachedSettings = MutableStateFlow<IslandSettings?>(null)
   private lateinit var settingsStore: IslandSettingsStore
   private lateinit var overlayController: IslandOverlayController
+  private lateinit var appOpsManager: AppOpsManager
+  private lateinit var keyguardManager: KeyguardManager
+  private var pendingShowJob: Job? = null
   private var receiverRegistered = false
+  private var watchingAppOps = false
+  private var callbacksRegistered = false
   private var lastBatteryPercent = 100
+  private var latestStartId = 0
 
   private val eventReceiver = object : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
       when (intent.action) {
-        Intent.ACTION_SCREEN_OFF -> overlayController.dismiss(immediate = true)
+        Intent.ACTION_SCREEN_OFF -> invalidateTransientEvent()
+        Intent.ACTION_SCREEN_ON -> {
+          if (keyguardManager.isKeyguardLocked) invalidateTransientEvent()
+        }
         Intent.ACTION_BATTERY_CHANGED -> {
           val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, 0)
           val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
           lastBatteryPercent = if (scale > 0) level * 100 / scale else 0
           val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
-          stateMachine.onBatteryChanged(plugged, lastBatteryPercent)?.let(::showState)
+          val state = stateMachine.onBatteryChanged(plugged, lastBatteryPercent)
+          if (state != null) {
+            eventCoordinator.beginRunningEvent(nowMs())?.let { ticket ->
+              showState(state, ticket)
+            }
+          }
         }
       }
     }
   }
 
+  private val appOpsListener = AppOpsManager.OnOpChangedListener { op, packageName ->
+    if (op == AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW && packageName == this.packageName) {
+      serviceScope.launch {
+        if (!Settings.canDrawOverlays(this@IslandForegroundService)) stopIsland()
+      }
+    }
+  }
+
+  private val componentCallbacks = object : ComponentCallbacks {
+    override fun onConfigurationChanged(newConfig: Configuration) {
+      invalidateTransientEvent()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onLowMemory() = Unit
+  }
+
   override fun onCreate() {
     super.onCreate()
-    _isRunning.value = true
     settingsStore = IslandSettingsStore(this)
     overlayController = IslandOverlayController(this)
+    appOpsManager = getSystemService(AppOpsManager::class.java)
+    keyguardManager = getSystemService(KeyguardManager::class.java)
     createNotificationChannel()
     startForeground(NOTIFICATION_ID, buildNotification())
     registerReceiver(
@@ -63,27 +107,58 @@ class IslandForegroundService : Service() {
       IntentFilter().apply {
         addAction(Intent.ACTION_BATTERY_CHANGED)
         addAction(Intent.ACTION_SCREEN_OFF)
+        addAction(Intent.ACTION_SCREEN_ON)
       },
     )
     receiverRegistered = true
+    appOpsManager.startWatchingMode(
+      AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW,
+      packageName,
+      appOpsListener,
+    )
+    watchingAppOps = true
+    registerComponentCallbacks(componentCallbacks)
+    callbacksRegistered = true
+    serviceScope.launch {
+      settingsStore.settings.collect { settings -> cachedSettings.value = settings }
+    }
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    latestStartId = startId
     when (intent?.action) {
-      ACTION_STOP -> {
-        stopSelf()
-        return START_NOT_STICKY
+      ACTION_STOP -> stopIsland()
+      ACTION_PREVIEW -> {
+        val ticket = eventCoordinator.beginPreview(nowMs())
+        publishRunningState()
+        showState(stateMachine.preview(lastBatteryPercent), ticket)
       }
-      ACTION_PREVIEW -> showState(stateMachine.preview(lastBatteryPercent))
+      else -> {
+        if (eventCoordinator.mode != IslandServiceMode.RUNNING) {
+          eventCoordinator.startRunning()
+          publishRunningState()
+        }
+      }
     }
-    return START_STICKY
+    return START_NOT_STICKY
   }
 
   override fun onDestroy() {
-    _isRunning.value = false
+    pendingShowJob?.cancel()
+    pendingShowJob = null
+    eventCoordinator.stop()
+    publishRunningState()
     if (receiverRegistered) {
       runCatching { unregisterReceiver(eventReceiver) }
       receiverRegistered = false
+    }
+    if (watchingAppOps) {
+      appOpsManager.stopWatchingMode(appOpsListener)
+      watchingAppOps = false
+    }
+    if (callbacksRegistered) {
+      unregisterComponentCallbacks(componentCallbacks)
+      callbacksRegistered = false
     }
     overlayController.dismiss(immediate = true)
     serviceScope.cancel()
@@ -92,11 +167,59 @@ class IslandForegroundService : Service() {
 
   override fun onBind(intent: Intent?): IBinder? = null
 
-  private fun showState(state: IslandState) {
-    serviceScope.launch {
-      overlayController.show(state, settingsStore.settings.first())
+  private fun showState(state: IslandState, ticket: IslandEventTicket) {
+    pendingShowJob?.cancel()
+    val job = serviceScope.launch {
+      val settings = withTimeoutOrNull(SETTINGS_WAIT_TIMEOUT_MS) {
+        cachedSettings.filterNotNull().first()
+      }
+      if (settings == null) {
+        finishEvent(ticket)
+        return@launch
+      }
+      if (!eventCoordinator.isValid(ticket, nowMs())) return@launch
+      val shown = overlayController.show(state, settings) {
+        finishEvent(ticket)
+      }
+      if (!shown) finishEvent(ticket)
+    }
+    pendingShowJob = job
+    job.invokeOnCompletion {
+      if (pendingShowJob === job) pendingShowJob = null
     }
   }
+
+  private fun finishEvent(ticket: IslandEventTicket) {
+    if (eventCoordinator.complete(ticket)) {
+      publishRunningState()
+      stopSelfResult(latestStartId)
+    }
+  }
+
+  private fun invalidateTransientEvent() {
+    pendingShowJob?.cancel()
+    pendingShowJob = null
+    val shouldStop = eventCoordinator.invalidateTransientEvent()
+    publishRunningState()
+    overlayController.dismiss(immediate = true)
+    if (shouldStop) stopSelfResult(latestStartId)
+  }
+
+  private fun stopIsland() {
+    pendingShowJob?.cancel()
+    pendingShowJob = null
+    eventCoordinator.stop()
+    publishRunningState()
+    overlayController.dismiss(immediate = true)
+    stopSelf()
+  }
+
+  private fun publishRunningState() {
+    _serviceMode.value = eventCoordinator.mode
+    _isRunning.value = eventCoordinator.mode == IslandServiceMode.RUNNING
+  }
+
+  private fun nowMs(): Long = SystemClock.elapsedRealtime()
 
   private fun createNotificationChannel() {
     val channel = NotificationChannel(
@@ -135,10 +258,13 @@ class IslandForegroundService : Service() {
   companion object {
     private const val CHANNEL_ID = "hyperisland_service"
     private const val NOTIFICATION_ID = 41
+    private const val SETTINGS_WAIT_TIMEOUT_MS = 5_000L
     private const val ACTION_PREVIEW = "com.hyperosplus.app.action.PREVIEW"
     private const val ACTION_STOP = "com.hyperosplus.app.action.STOP"
     private val _isRunning = MutableStateFlow(false)
     val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
+    private val _serviceMode = MutableStateFlow(IslandServiceMode.STOPPED)
+    val serviceMode: StateFlow<IslandServiceMode> = _serviceMode.asStateFlow()
 
     @JvmStatic
     fun start(context: Context) {

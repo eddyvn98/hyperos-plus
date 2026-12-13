@@ -3,10 +3,13 @@ package com.hyperosplus.app.core
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import java.io.IOException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
@@ -28,38 +31,60 @@ data class IslandSettings(
 class IslandSettingsStore(context: Context) {
   private val dataStore = context.applicationContext.islandDataStore
 
-  val settings: Flow<IslandSettings> = dataStore.data.map { preferences ->
-    IslandSettings(
-      widthDp = preferences[WIDTH_DP] ?: 160,
-      heightDp = preferences[HEIGHT_DP] ?: 32,
-      verticalOffsetDp = preferences[VERTICAL_OFFSET_DP] ?: 4,
-      position = preferences[POSITION]?.let { value ->
-        runCatching { IslandPosition.valueOf(value) }.getOrDefault(IslandPosition.CAMERA_AREA)
-      } ?: IslandPosition.CAMERA_AREA,
-      chargingAnimation = preferences[CHARGING_ANIMATION] ?: true,
-    )
-  }.distinctUntilChanged()
+  val settings: Flow<IslandSettings> = dataStore.data
+    .catch { error ->
+      if (error is IOException) emit(emptyPreferences()) else throw error
+    }
+    .map { preferences ->
+      sanitizeIslandSettings(
+        widthDp = preferences[WIDTH_DP] ?: 160,
+        heightDp = preferences[HEIGHT_DP] ?: 32,
+        verticalOffsetDp = preferences[VERTICAL_OFFSET_DP] ?: 4,
+        position = preferences[POSITION],
+        chargingAnimation = preferences[CHARGING_ANIMATION] ?: true,
+      )
+    }
+    .distinctUntilChanged()
 
-  suspend fun setWidthDp(value: Int) = updateInt(WIDTH_DP, value.coerceIn(120, 260))
+  suspend fun setWidthDp(value: Int) =
+    updateInt(WIDTH_DP, value.coerceIn(MIN_WIDTH_DP, MAX_WIDTH_DP))
 
-  suspend fun setHeightDp(value: Int) = updateInt(HEIGHT_DP, value.coerceIn(28, 56))
+  suspend fun setHeightDp(value: Int) =
+    updateInt(HEIGHT_DP, value.coerceIn(MIN_HEIGHT_DP, MAX_HEIGHT_DP))
 
-  suspend fun setVerticalOffsetDp(value: Int) = updateInt(VERTICAL_OFFSET_DP, value.coerceIn(0, 32))
+  suspend fun setVerticalOffsetDp(value: Int) =
+    updateInt(VERTICAL_OFFSET_DP, value.coerceIn(MIN_VERTICAL_OFFSET_DP, MAX_VERTICAL_OFFSET_DP))
 
   suspend fun setPosition(value: IslandPosition) {
-    dataStore.edit { it[POSITION] = value.name }
+    try {
+      dataStore.edit { it[POSITION] = value.name }
+    } catch (_: IOException) {
+      Unit
+    }
   }
 
   suspend fun setChargingAnimation(value: Boolean) {
-    dataStore.edit { it[CHARGING_ANIMATION] = value }
+    try {
+      dataStore.edit { it[CHARGING_ANIMATION] = value }
+    } catch (_: IOException) {
+      Unit
+    }
   }
 
   suspend fun reset() {
-    dataStore.edit { it.clear() }
+    try {
+      dataStore.edit { it.clear() }
+    } catch (_: IOException) {
+      Unit
+    }
   }
 
   private suspend fun updateInt(key: androidx.datastore.preferences.core.Preferences.Key<Int>, value: Int) {
-    dataStore.edit { it[key] = value }
+    try {
+      dataStore.edit { it[key] = value }
+    } catch (_: IOException) {
+      Unit
+    }
   }
 
   private companion object {
@@ -70,3 +95,24 @@ class IslandSettingsStore(context: Context) {
     val CHARGING_ANIMATION = booleanPreferencesKey("charging_animation")
   }
 }
+
+internal fun sanitizeIslandSettings(
+  widthDp: Int,
+  heightDp: Int,
+  verticalOffsetDp: Int,
+  position: String?,
+  chargingAnimation: Boolean,
+): IslandSettings = IslandSettings(
+  widthDp = widthDp.coerceIn(MIN_WIDTH_DP, MAX_WIDTH_DP),
+  heightDp = heightDp.coerceIn(MIN_HEIGHT_DP, MAX_HEIGHT_DP),
+  verticalOffsetDp = verticalOffsetDp.coerceIn(MIN_VERTICAL_OFFSET_DP, MAX_VERTICAL_OFFSET_DP),
+  position = IslandPosition.entries.firstOrNull { it.name == position } ?: IslandPosition.CAMERA_AREA,
+  chargingAnimation = chargingAnimation,
+)
+
+private const val MIN_WIDTH_DP = 120
+private const val MAX_WIDTH_DP = 260
+private const val MIN_HEIGHT_DP = 28
+private const val MAX_HEIGHT_DP = 56
+private const val MIN_VERTICAL_OFFSET_DP = 0
+private const val MAX_VERTICAL_OFFSET_DP = 32
