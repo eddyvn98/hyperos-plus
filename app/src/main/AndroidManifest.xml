@@ -1,5 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>
     <uses-permission android:name="android.permission.READ_CALENDAR"/>
     <uses-permission android:name="android.permission.WRITE_CALENDAR"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
@@ -42,6 +43,13 @@
                 <data android:mimeType="text/plain"/>
             </intent-filter>
         </activity>
+        <activity android:name=".context.ContextSettingsActivity" android:exported="false"/>
+        <service android:name=".context.ContextService" android:exported="true"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+            android:label="@string/context_service_label">
+            <intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/context_service"/>
+        </service>
         <activity android:name=".inbox.InboxActivity" android:exported="false"/>
         <activity android:name=".calendar.CalendarActivity" android:exported="false"/>
         <service android:name=".inbox.InboxListener" android:exported="false"

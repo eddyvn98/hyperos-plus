@@ -962,6 +962,9 @@ class AssistantActivity : ComponentActivity() {
                 HorizontalDivider()
                 Text("Tích hợp Android", style = MaterialTheme.typography.titleLarge)
                 OutlinedButton(enabled = enabled, onClick = {
+                  openIntent(Intent(this@AssistantActivity, com.hyperosplus.app.context.ContextSettingsActivity::class.java))
+                }, modifier = Modifier.fillMaxWidth()) { Text("Trợ lý nổi · chụp màn hình · quyền theo app") }
+                OutlinedButton(enabled = enabled, onClick = {
                   openIntent(Intent(this@AssistantActivity, com.hyperosplus.app.inbox.InboxActivity::class.java))
                 }, modifier = Modifier.fillMaxWidth()) { Text("Hộp thư AI và quyền từng ứng dụng") }
                 OutlinedButton(enabled = enabled, onClick = ::requestAssistantRole, modifier = Modifier.fillMaxWidth()) {
@@ -982,6 +985,9 @@ class AssistantActivity : ComponentActivity() {
               }
               Page.TOOLS -> {
                 Text("Chọn cách làm việc", style = MaterialTheme.typography.headlineSmall)
+                FilledTonalButton(enabled = enabled, onClick = {
+                  openIntent(Intent(this@AssistantActivity, com.hyperosplus.app.context.ContextSettingsActivity::class.java))
+                }, modifier = Modifier.fillMaxWidth()) { Text("Trợ lý nổi và ảnh chụp màn hình") }
                 OutlinedButton(enabled = enabled, onClick = { openIntent(Intent(this@AssistantActivity, com.hyperosplus.app.calendar.CalendarActivity::class.java)) }, modifier = Modifier.fillMaxWidth()) { Text("Tạo lịch trực tiếp") }
                 FilledTonalButton(enabled = enabled, onClick = {
                   openIntent(Intent(this@AssistantActivity, com.hyperosplus.app.inbox.InboxActivity::class.java))
