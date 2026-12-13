@@ -75,8 +75,20 @@ internal class ContextSession(private val ctx: Context) : VoiceInteractionSessio
     super.onShow(args, showFlags)
     reset()
     shown = true
-    message = if (unlocked()) "Đang nhận nội dung màn hình từ Android…" else "Mở khóa máy để dùng trợ lý."
+    message = when {
+      !unlocked() -> "Mở khóa máy để dùng trợ lý."
+      showFlags and SHOW_WITH_ASSIST == 0 -> "Android chưa cấp nội dung màn hình. Có thể mở chat hoặc chia sẻ nội dung thủ công."
+      else -> "Đang nhận nội dung màn hình từ Android…"
+    }
     render()
+    val ticket = generation
+    scope.launch {
+      delay(2500)
+      if (shown && generation == ticket && source == null && message == "Đang nhận nội dung màn hình từ Android…") {
+        message = "Android chưa gửi nội dung màn hình. Có thể mở chat hoặc chia sẻ thủ công."
+        render()
+      }
+    }
   }
 
   override fun onHandleAssist(state: AssistState) {
@@ -84,7 +96,9 @@ internal class ContextSession(private val ctx: Context) : VoiceInteractionSessio
     val structure = state.assistStructure
     val pkg = runCatching { structure?.activityComponent?.packageName }.getOrNull()
     if (pkg == null || !ContextPolicy.permits(pkg) || structure == null) {
-      reading?.cancel(); request?.cancel()
+      generation++
+      reading?.cancel(); reading = null
+      request?.cancel(); request = null
       source = null; text = ""; output = ""
       message = "Màn hình này không có dữ liệu được hỗ trợ hoặc Android không cấp quyền."
       render()
