@@ -39,6 +39,10 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 @OptIn(ExperimentalComposeUiApi::class)
 class AgentWebComposerTest {
+  @org.junit.Before fun requireExplicitOptIn(){
+    org.junit.Assume.assumeTrue("Experimental Compose internals tests disabled by default on MIUI",
+      androidx.test.platform.app.InstrumentationRegistry.getArguments().getString("mimiExperimentalCompose")=="true")
+  }
   private class Host(
     val scenario:ActivityScenario<MimiComposeTestActivity>,
     val root:ViewRootForTest
