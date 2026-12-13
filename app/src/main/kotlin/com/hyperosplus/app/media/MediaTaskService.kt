@@ -116,7 +116,12 @@ class MediaTaskService:Service() {
           MediaTasks.state.value=end
           active=null;job=null
           stopForeground(STOP_FOREGROUND_REMOVE)
-          runCatching{manager().notify(NOTIFICATION,notification(end,false))}
+          if(end.phase!="cancelled"){
+            val alerted=com.hyperosplus.app.ai.TaskNotifications.post(this@MediaTaskService,end.id,
+              if(end.phase=="done")com.hyperosplus.app.ai.TaskNotifications.Kind.VIDEO else com.hyperosplus.app.ai.TaskNotifications.Kind.FAILED,
+              Intent(this@MediaTaskService,MediaTaskActivity::class.java).putExtra("id",end.id).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP))
+            if(!alerted)runCatching{manager().notify(NOTIFICATION,notification(end,false))}
+          }
           stopSelf()
         }
       }

@@ -91,7 +91,7 @@ class MobileAgentService : AccessibilityService() {
   internal fun pauseRead(reason:String="Đã tạm dừng để bạn điều khiển.")=reader.pause(reason)
   internal fun cancelRead()=reader.cancel()
   /** Called only by the foreground Activity after a visible user confirmation. */
-  internal fun startTask(config: AiConfig, query: String, target:String=AgentPolicy.TARGET, launch: () -> Boolean): Boolean {
+  internal fun startTask(config: AiConfig, query: String, target:String=AgentPolicy.TARGET, owner:String="", launch: () -> Boolean): Boolean {
     if (job != null || AgentSession.running.value || !available() || !AgentPolicy.validQuery(query) || target !in AgentPolicy.VIDEO_TARGETS) return false
     videoTarget=target
     val id = UUID.randomUUID().toString()
@@ -117,6 +117,9 @@ class MobileAgentService : AccessibilityService() {
           AgentSession.running.value = false
           AgentSession.status.value = result
           notificationManager().cancel(NOTIFICATION)
+          com.hyperosplus.app.ai.TaskNotifications.post(this@MobileAgentService,id,
+            if(result.startsWith("Đã gửi tìm kiếm"))com.hyperosplus.app.ai.TaskNotifications.Kind.SEARCH else com.hyperosplus.app.ai.TaskNotifications.Kind.FAILED,
+            com.hyperosplus.app.ai.TaskNotifications.chatIntent(this@MobileAgentService,owner))
           if(result.startsWith("Đã gửi tìm kiếm") && unlocked() && rootInActiveWindow?.packageName?.toString()==videoTarget){
             runCatching { startActivity(Intent(this@MobileAgentService,com.hyperosplus.app.ai.AssistantActivity::class.java)
               .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)) }

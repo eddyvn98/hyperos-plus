@@ -91,7 +91,9 @@ internal class AppReadController(private val service:AccessibilityService,privat
           if(observed&&service.rootInActiveWindow?.packageName?.toString()!=target){pause("Bạn đã chuyển ứng dụng.");return@launch}
           val done=current.copy(phase="review",status="Đã thu nội dung hiển thị. Xem lại trước khi gửi AI.")
           AppReadSession.state.value=done;AgentSession.running.value=false;job=null
-          notify(done,false)
+          val alerted=com.hyperosplus.app.ai.TaskNotifications.post(service,done.id,com.hyperosplus.app.ai.TaskNotifications.Kind.APP_READ,
+            com.hyperosplus.app.ai.TaskNotifications.chatIntent(service,done.owner))
+          if(alerted)nm().cancel(NOTIFICATION) else notify(done,false)
           // Best-effort return only when still on the last explicitly selected app.
           if(allowed()&&target!=null&&service.rootInActiveWindow?.packageName?.toString()==target){
             runCatching{service.startActivity(Intent(service,AssistantActivity::class.java)
