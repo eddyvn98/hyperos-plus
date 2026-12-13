@@ -7,6 +7,24 @@ import android.media.projection.MediaProjectionManager
 import android.graphics.BitmapFactory
 import android.view.WindowManager
 import androidx.compose.foundation.Image
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.style.TextAlign
+import com.hyperosplus.app.agent.AgentSession
+import com.hyperosplus.app.agent.AgentPolicy
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.asImageBitmap
@@ -64,8 +82,9 @@ import kotlinx.coroutines.runInterruptible
 import java.util.Locale
 
 private enum class Mode(val title: String) {
-  CHAT("Chat"), SCREEN("Màn hình"), TEXT("Văn bản"), VOICE("Giọng nói"), SEARCH("Tìm kiếm"), AGENT("Phone Agent")
+  CHAT("Chat"), SCREEN("Màn hình"), TEXT("Văn bản"), VOICE("Giọng nói"), SEARCH("Tìm kiếm"), AGENT("Phone Agent"), COMPUTER("Thao tác app")
 }
+private enum class Page { MAIN, SETTINGS, TOOLS, HISTORY }
 
 class AssistantActivity : ComponentActivity() {
   private var mode by mutableStateOf(Mode.CHAT)
@@ -73,7 +92,10 @@ class AssistantActivity : ComponentActivity() {
   private var key by mutableStateOf("")
   private var textModel by mutableStateOf("qwen-plus")
   private var visionModel by mutableStateOf("qwen3-vl-plus")
-  private var configOpen by mutableStateOf(true)
+  private var page by mutableStateOf(Page.MAIN)
+  private var taskConfirmation by mutableStateOf(false)
+  private var computerQuery by mutableStateOf("")
+  private var lastUser by mutableStateOf("")
   private var prompt by mutableStateOf("")
   private var source by mutableStateOf("")
   private var image by mutableStateOf<ByteArray?>(null)
@@ -154,7 +176,7 @@ class AssistantActivity : ComponentActivity() {
     vault = CredentialVault(this)
     vault.load()?.let {
       key = it.key; endpoint = it.endpoint; textModel = it.textModel; visionModel = it.visionModel
-      credentialSaved = true; configOpen = false
+      credentialSaved = true
     }
     cacheDir.listFiles()?.filter { it.isFile && it.name.startsWith("ai_pdf_") && it.name.endsWith(".pdf") }
       ?.forEach { runCatching { it.delete() } }
@@ -170,6 +192,7 @@ class AssistantActivity : ComponentActivity() {
             if (result.jpeg != null) {
               image = result.jpeg
               mode = Mode.SCREEN
+              page = Page.MAIN
               answer = ""
               proposal = null
             }
@@ -217,8 +240,10 @@ class AssistantActivity : ComponentActivity() {
   }
 
   private fun switchMode(next: Mode) {
-    if (busy || recording || captureRunning || capturePending) return
+    if (busy || recording || captureRunning || capturePending || AgentSession.running.value) return
     mode = next
+    page = Page.MAIN
+    lastUser = ""
     pendingPlan = emptyList()
     proposal = null
     selectedApp = null
@@ -235,6 +260,9 @@ class AssistantActivity : ComponentActivity() {
       return
     }
     if (incoming == null || incoming.action !in setOf(Intent.ACTION_SEND, Intent.ACTION_PROCESS_TEXT)) return
+    AgentSession.service?.stopTask("Đã dừng vì mở nội dung chia sẻ mới.")
+    page = Page.MAIN
+    lastUser = ""
     work?.cancel()
     work = null
     busy = false
@@ -265,7 +293,7 @@ class AssistantActivity : ComponentActivity() {
   }
 
   private fun startWork(block: suspend () -> Unit) {
-    if (busy || recording || captureRunning || capturePending) return
+    if (busy || recording || captureRunning || capturePending || AgentSession.running.value) return
     busy = true
     status = ""
     val job = lifecycleScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
@@ -323,16 +351,17 @@ class AssistantActivity : ComponentActivity() {
     if (AiPolicy.endpoint(value.endpoint) == null || !AiPolicy.validKey(value.key) ||
       !AiPolicy.validModel(value.textModel) || !AiPolicy.validModel(value.visionModel)) {
       status = "Nhập API key, endpoint Singapore và tên model hợp lệ."
-      configOpen = true
+      page = Page.SETTINGS
       return null
     }
     return value
   }
 
   private fun send(instruction: String = prompt) {
-    if (busy || recording || captureRunning || capturePending) return
+    if (busy || recording || captureRunning || capturePending || AgentSession.running.value) return
     val cfg = config() ?: return
     val currentMode = mode
+    if (currentMode == Mode.COMPUTER) return
     val user = instruction.trim()
     val attachment = if (currentMode == Mode.SCREEN) image else null
     if (currentMode == Mode.SCREEN && attachment == null) { status = "Chọn hoặc chia sẻ ảnh trước."; return }
@@ -353,6 +382,8 @@ class AssistantActivity : ComponentActivity() {
     selectedApp = null
     appMatches = emptyList()
     answer = ""
+    lastUser = user.ifBlank { if (attachment != null) "Phân tích ảnh" else "Tóm tắt văn bản" }
+    prompt = ""
     tokens = null
     startWork {
       if (currentMode == Mode.AGENT) {
@@ -590,77 +621,131 @@ class AssistantActivity : ComponentActivity() {
     if (ok && pendingPlan.isNotEmpty()) status += " Trở về HyperOS AI và bấm bước tiếp theo."
   }
 
+  private fun openAccessibilitySettings() {
+    if (!openIntent(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))) {
+      status = "Không mở được trang Accessibility. Mở Cài đặt Android thủ công."
+    }
+  }
+
+  private fun requestComputerTask() {
+    if (busy || recording || captureRunning || capturePending || AgentSession.running.value) return
+    if (!AgentSession.connected.value) { status = "Bật Mobile Agent trong Accessibility trước."; return }
+    if (!Reminders.allowed(this)) {
+      notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+      return
+    }
+    if (!AgentPolicy.validQuery(computerQuery.trim())) { status = "Nhập từ khóa tìm kiếm (tối đa 160 ký tự)."; return }
+    if (config() == null) return
+    taskConfirmation = true
+  }
+
+  private fun startComputerTask() {
+    taskConfirmation = false
+    if (busy || recording || captureRunning || capturePending ||
+      !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+    val cfg = config() ?: return
+    val query = computerQuery.trim()
+    if (!AgentPolicy.validQuery(query)) return
+    val target = AppCatalog.list(this).firstOrNull { it.component.substringBefore('/') == AgentPolicy.TARGET }
+    if (target == null) { status = "Chưa tìm thấy ứng dụng YouTube."; return }
+    val ok = AgentSession.service?.startTask(cfg, query) { AppCatalog.launch(this, target.component) } == true
+    status = if (ok) "" else "Không bắt đầu được tác vụ. Kiểm tra quyền và thông báo."
+  }
+
   @Composable
   private fun Screen() {
-    val enabled = !busy && !recording && !captureRunning && !capturePending
-    Scaffold { padding ->
-      Column(
-        Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState())
-          .padding(horizontal = 20.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-      ) {
-        Text("HYPEROS AI · DASHSCOPE", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-        Text("Trợ lý điện thoại", style = MaterialTheme.typography.headlineLarge)
-        Text("Không cần Island, root hay Accessibility. Chỉ gửi dữ liệu bạn chọn khi bấm gửi.", style = MaterialTheme.typography.bodyMedium)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          OutlinedButton(enabled = enabled, onClick = { configOpen = !configOpen }, modifier = Modifier.weight(1f)) {
-            Text(if (configOpen) "Ẩn cấu hình" else "Cấu hình AI")
-          }
-          OutlinedButton(enabled = enabled, onClick = ::addTile, modifier = Modifier.weight(1f)) { Text("Thêm QS tile") }
-        }
-        OutlinedButton(enabled = enabled, onClick = ::requestAssistantRole, modifier = Modifier.fillMaxWidth()) {
-          Text(if (roleHeld) "Đã chọn trợ lý mặc định" else "Chọn làm trợ lý Android")
-        }
-        if (configOpen) {
-          Text("Singapore · Mặc định API key chỉ giữ trong RAM. Có thể lưu mã hóa bằng Android Keystore. Dữ liệu gửi tới Alibaba Cloud, có thể tính phí.")
-          OutlinedTextField(endpoint, { endpoint = it.take(240) }, label = { Text("DashScope base URL") }, singleLine = true, enabled = enabled, modifier = Modifier.fillMaxWidth())
-          OutlinedTextField(key, { key = it.take(512) }, label = { Text("API key") }, singleLine = true,
-            visualTransformation = PasswordVisualTransformation(), enabled = enabled, modifier = Modifier.fillMaxWidth())
-          OutlinedTextField(textModel, { textModel = it.take(100) }, label = { Text("Text model") }, singleLine = true, enabled = enabled, modifier = Modifier.fillMaxWidth())
-          OutlinedTextField(visionModel, { visionModel = it.take(100) }, label = { Text("Vision model") }, singleLine = true, enabled = enabled, modifier = Modifier.fillMaxWidth())
-          Text("ASR: qwen3-asr-flash. Model tùy theo quyền workspace.")
-          FilterChip(selected = streamEnabled, enabled = enabled, onClick = { streamEnabled = !streamEnabled }, label = { Text("Streaming") })
-          Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(enabled = enabled, onClick = {
-              config()?.let { cfg ->
-                val saved = vault.save(cfg)
-                if (saved) credentialSaved = true
-                status = if (saved) "Đã lưu cấu hình mã hóa trên máy." else "Không lưu được cấu hình."
+    val connected by AgentSession.connected.collectAsState()
+    val agentRunning by AgentSession.running.collectAsState()
+    val agentStatus by AgentSession.status.collectAsState()
+    val enabled = !busy && !recording && !captureRunning && !capturePending && !agentRunning
+    val scroll = rememberScrollState()
+    BackHandler(page != Page.MAIN) { page = Page.MAIN }
+    LaunchedEffect(lastUser, answer.length, page) {
+      if (page == Page.MAIN && (lastUser.isNotBlank() || answer.isNotBlank())) scroll.scrollTo(scroll.maxValue)
+    }
+    Scaffold(
+      topBar = {
+        Surface(color = MaterialTheme.colorScheme.background) {
+          Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+            Row(
+              Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+              horizontalArrangement = Arrangement.spacedBy(4.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              TextButton(onClick = { page = if (page == Page.MAIN) Page.HISTORY else Page.MAIN }) {
+                Text(if (page == Page.MAIN) "Lịch sử" else "Quay lại")
               }
-            }, modifier = Modifier.weight(1f)) { Text("Lưu mã hóa") }
-            OutlinedButton(enabled = enabled, onClick = {
-              val erased = vault.forget(); key = ""; credentialSaved = !erased
-              status = if (erased) "Đã xóa cấu hình đã lưu." else "Không xác nhận được xóa cấu hình. Kiểm tra dữ liệu ứng dụng."
-            }, modifier = Modifier.weight(1f)) { Text("Quên API key") }
-          }
-          Text(if (credentialSaved) "Có cấu hình lưu mã hóa." else "Không lưu cấu hình giữa các phiên.")
-        }
-        Mode.entries.chunked(3).forEach { group ->
-          Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            group.forEach { item ->
-              FilterChip(selected = mode == item, onClick = { switchMode(item) }, enabled = enabled,
-                label = { Text(item.title) }, modifier = Modifier.weight(1f))
+              Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(when (page) {
+                  Page.MAIN -> "HyperOS AI"
+                  Page.SETTINGS -> "Cài đặt"
+                  Page.TOOLS -> "Công cụ"
+                  Page.HISTORY -> "Hội thoại"
+                }, style = MaterialTheme.typography.titleLarge)
+                if (page == Page.MAIN) Text(if (mode == Mode.COMPUTER) "Mobile Agent" else mode.title,
+                  style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+              }
+              TextButton(onClick = { page = if (page == Page.SETTINGS) Page.MAIN else Page.SETTINGS }) {
+                Text(if (page == Page.SETTINGS) "Xong" else "Cài đặt")
+              }
             }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
           }
         }
-        if (mode == Mode.CHAT) {
-          Text("Hội thoại · ${history.size} lượt · chỉ gửi tối đa 4 lượt gần nhất", style = MaterialTheme.typography.titleMedium)
-          OutlinedButton(enabled = enabled, onClick = {
-            if (history.isNotEmpty()) archived = (archived + listOf(history)).takeLast(5)
-            history = emptyList(); prompt = ""; answer = ""; tokens = null
-          }, modifier = Modifier.fillMaxWidth()) { Text("Hội thoại mới") }
-          archived.forEachIndexed { index, turns ->
-            OutlinedButton(enabled = enabled, onClick = {
-              val remaining = archived.filterIndexed { i, _ -> i != index }
-              archived = (if (history.isEmpty()) remaining else remaining + listOf(history)).takeLast(5)
-              history = turns; answer = turns.lastOrNull()?.assistant.orEmpty(); prompt = ""; tokens = null
-            }, modifier = Modifier.fillMaxWidth()) { Text(turns.firstOrNull()?.user?.take(90) ?: "Hội thoại") }
-          }
-          history.dropLast(if (answer.isNotBlank()) 1 else 0).forEach { turn ->
-            Text("Bạn: ${turn.user}", style = MaterialTheme.typography.labelLarge)
-            SelectionContainer { Text(turn.assistant) }
-          }
-        }
+      },
+    ) { padding ->
+      Column(Modifier.fillMaxSize().padding(padding).imePadding()) {
+        if (page == Page.MAIN) {
+          Column(
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(horizontal = 20.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            if (agentRunning) {
+              Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                  Text("Agent đang làm việc", style = MaterialTheme.typography.titleMedium)
+                  Text(agentStatus)
+                  LinearProgressIndicator(Modifier.fillMaxWidth())
+                  OutlinedButton(onClick = { AgentSession.service?.stopTask() }) { Text("Dừng Agent") }
+                }
+              }
+            } else if (lastUser.isBlank() && answer.isBlank() && history.isEmpty() && mode != Mode.COMPUTER) {
+              Spacer(Modifier.height(36.dp))
+              Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
+                  Box(Modifier.padding(18.dp)) { Text("✦", style = MaterialTheme.typography.headlineLarge,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer) }
+                }
+                Text("Bạn cần gì hôm nay?", style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+                Text("Trò chuyện, phân tích nội dung hoặc thao tác trên điện thoại.",
+                  style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant)
+              }
+              Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(enabled = enabled, modifier = Modifier.weight(1f), onClick = { switchMode(Mode.COMPUTER) }) { Text("Thao tác app") }
+                FilledTonalButton(enabled = enabled, modifier = Modifier.weight(1f), onClick = { page = Page.TOOLS }) { Text("Công cụ AI") }
+              }
+            }
+            if (mode == Mode.CHAT) {
+              val latestCompleted = !busy && answer.isNotBlank() && history.lastOrNull()?.assistant == answer &&
+                history.lastOrNull()?.user == lastUser
+              val previous = if (latestCompleted) history.dropLast(1) else history
+              previous.forEach { turn ->
+                UserBubble(turn.user)
+                SelectionContainer { Text(turn.assistant, style = MaterialTheme.typography.bodyLarge) }
+                Spacer(Modifier.height(8.dp))
+              }
+            }
+            if (mode == Mode.COMPUTER) {
+              Text("Thao tác YouTube", style = MaterialTheme.typography.headlineSmall)
+              Text("Agent mở YouTube, tìm Search, nhập từ khóa bạn cung cấp và xác minh vùng kết quả. Đây là luồng xuyên ứng dụng đầu tiên.")
+              Text(if (connected) "Accessibility đã kết nối" else "Chưa kết nối Accessibility",
+                color = MaterialTheme.colorScheme.primary)
+              if (!connected) FilledTonalButton(onClick = ::openAccessibilitySettings) { Text("Bật Mobile Agent") }
+              Text("Chỉ gửi cấu trúc điều khiển tìm kiếm tới DashScope. Không gửi ảnh hay nội dung màn hình.")
+              if (!agentRunning) Text(agentStatus, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
         if (mode == Mode.SCREEN) {
           Text("Chụp màn hình bằng Android rồi chia sẻ vào HyperOS AI, hoặc chọn ảnh. Không tự đọc màn hình ứng dụng khác.")
           Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -785,45 +870,167 @@ class AssistantActivity : ComponentActivity() {
           }
           Text("Ví dụ: Nhắc uống nước sau 10 phút mỗi ngày; sau 30 phút nhắc sạc nếu pin dưới 20%. Kiểm tra điều kiện khi đến hạn, không giám sát nền liên tục.")
         }
-        OutlinedTextField(prompt, { prompt = it.take(AiPolicy.MAX_TEXT) }, label = { Text("Yêu cầu của bạn") }, minLines = 2, maxLines = 6,
-          enabled = enabled, modifier = Modifier.fillMaxWidth())
-        Button(enabled = enabled, onClick = { send() }, modifier = Modifier.fillMaxWidth()) {
-          Text(if (mode == Mode.AGENT) "Gửi AI lập kế hoạch" else "Gửi tới DashScope")
-        }
-        if (busy) OutlinedButton(onClick = {
-          work?.cancel(); work = null; busy = false; status = "Đã hủy chờ phản hồi; yêu cầu đã gửi có thể vẫn tính phí."
-        }, modifier = Modifier.fillMaxWidth()) { Text("Hủy") }
-        if (status.isNotBlank()) Text(status, color = MaterialTheme.colorScheme.primary)
-        if (answer.isNotBlank()) {
-          Text("Kết quả", style = MaterialTheme.typography.titleLarge)
-          SelectionContainer { Text(answer) }
+
+            }
+            if (lastUser.isNotBlank()) UserBubble(lastUser)
+            if (busy && answer.isBlank()) {
+              LinearProgressIndicator(Modifier.fillMaxWidth())
+              Text("Đang xử lý…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (answer.isNotBlank()) {
+              SelectionContainer { Text(answer, style = MaterialTheme.typography.bodyLarge) }
+              Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                TextButton(onClick = { copy(answer) }) { Text("Sao chép") }
+                TextButton(onClick = ::speak) { Text("Đọc") }
+                TextButton(onClick = {
+                  openIntent(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
+                    .putExtra(Intent.EXTRA_TEXT, answer), "Chia sẻ kết quả"))
+                }) { Text("Chia sẻ") }
+              }
+              if (replaceTextAllowed && mode == Mode.TEXT) {
+                OutlinedButton(enabled = enabled, onClick = {
+                  setResult(RESULT_OK, Intent().putExtra(Intent.EXTRA_PROCESS_TEXT, answer)); finish()
+                }) { Text("Thay thế văn bản đã chọn") }
+              }
+            }
+            tokens?.let { Text("$it token", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            if (status.isNotBlank()) Text(status, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+          }
+          Surface(color = MaterialTheme.colorScheme.background) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+              verticalArrangement = Arrangement.spacedBy(6.dp)) {
+              Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+                Column(Modifier.fillMaxWidth().padding(8.dp)) {
+                  if (mode == Mode.COMPUTER) {
+                    OutlinedTextField(computerQuery, { computerQuery = it.take(AgentPolicy.MAX_QUERY) },
+                      placeholder = { Text("Tìm gì trên YouTube?") }, enabled = enabled,
+                      minLines = 1, maxLines = 3, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp))
+                  } else {
+                    OutlinedTextField(prompt, { prompt = it.take(AiPolicy.MAX_TEXT) }, placeholder = { Text("Nhắn HyperOS AI…") },
+                      enabled = enabled, minLines = 1, maxLines = 4, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp))
+                  }
+                  Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(enabled = enabled, onClick = { page = Page.TOOLS }) { Text("+ Công cụ") }
+                    TextButton(enabled = enabled, onClick = { switchMode(Mode.VOICE) }) { Text("Mic") }
+                    Spacer(Modifier.weight(1f))
+                    if (agentRunning) Button(onClick = { AgentSession.service?.stopTask() }) { Text("Dừng") }
+                    else if (busy) Button(onClick = {
+                      work?.cancel(); work = null; busy = false; status = "Đã hủy chờ phản hồi; API có thể vẫn tính phí."
+                    }) { Text("Dừng") }
+                    else Button(enabled = enabled, onClick = {
+                      if (mode == Mode.COMPUTER) requestComputerTask() else send()
+                    }) { Text(if (mode == Mode.COMPUTER) "Chạy" else "Gửi") }
+                  }
+                }
+              }
+            }
+          }
+        } else {
+          Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            when (page) {
+              Page.SETTINGS -> {
+                Text("Kết nối DashScope", style = MaterialTheme.typography.headlineSmall)
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+          Text("Singapore · Mặc định API key chỉ giữ trong RAM. Có thể lưu mã hóa bằng Android Keystore. Dữ liệu gửi tới Alibaba Cloud, có thể tính phí.")
+          OutlinedTextField(endpoint, { endpoint = it.take(240) }, label = { Text("DashScope base URL") }, singleLine = true, enabled = enabled, modifier = Modifier.fillMaxWidth())
+          OutlinedTextField(key, { key = it.take(512) }, label = { Text("API key") }, singleLine = true,
+            visualTransformation = PasswordVisualTransformation(), enabled = enabled, modifier = Modifier.fillMaxWidth())
+          OutlinedTextField(textModel, { textModel = it.take(100) }, label = { Text("Text model") }, singleLine = true, enabled = enabled, modifier = Modifier.fillMaxWidth())
+          OutlinedTextField(visionModel, { visionModel = it.take(100) }, label = { Text("Vision model") }, singleLine = true, enabled = enabled, modifier = Modifier.fillMaxWidth())
+          Text("ASR: qwen3-asr-flash. Model tùy theo quyền workspace.")
+          FilterChip(selected = streamEnabled, enabled = enabled, onClick = { streamEnabled = !streamEnabled }, label = { Text("Streaming") })
           Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { copy(answer) }, modifier = Modifier.weight(1f)) { Text("Sao chép") }
-            OutlinedButton(onClick = ::speak, modifier = Modifier.weight(1f)) { Text("Đọc to") }
+            OutlinedButton(enabled = enabled, onClick = {
+              config()?.let { cfg ->
+                val saved = vault.save(cfg)
+                if (saved) credentialSaved = true
+                status = if (saved) "Đã lưu cấu hình mã hóa trên máy." else "Không lưu được cấu hình."
+              }
+            }, modifier = Modifier.weight(1f)) { Text("Lưu mã hóa") }
+            OutlinedButton(enabled = enabled, onClick = {
+              val erased = vault.forget(); key = ""; credentialSaved = !erased
+              status = if (erased) "Đã xóa cấu hình đã lưu." else "Không xác nhận được xóa cấu hình. Kiểm tra dữ liệu ứng dụng."
+            }, modifier = Modifier.weight(1f)) { Text("Quên API key") }
           }
+          Text(if (credentialSaved) "Có cấu hình lưu mã hóa." else "Không lưu cấu hình giữa các phiên.")
         }
-        if (answer.isNotBlank()) {
-          OutlinedButton(onClick = {
-            openIntent(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
-              .putExtra(Intent.EXTRA_TEXT, answer), "Chia sẻ kết quả"))
-          }, modifier = Modifier.fillMaxWidth()) { Text("Chia sẻ kết quả") }
-          if (replaceTextAllowed && mode == Mode.TEXT) {
-            OutlinedButton(onClick = {
-              setResult(RESULT_OK, Intent().putExtra(Intent.EXTRA_PROCESS_TEXT, answer))
-              finish()
-            }, modifier = Modifier.fillMaxWidth()) { Text("Thay thế văn bản đã chọn") }
-          }
-        }
-        tokens?.let { Text("Token báo cáo bởi API: $it", style = MaterialTheme.typography.bodySmall) }
+
+                HorizontalDivider()
+                Text("Tích hợp Android", style = MaterialTheme.typography.titleLarge)
+                OutlinedButton(enabled = enabled, onClick = ::requestAssistantRole, modifier = Modifier.fillMaxWidth()) {
+                  Text(if (roleHeld) "Đã chọn trợ lý mặc định" else "Chọn làm trợ lý Android")
+                }
+                OutlinedButton(enabled = enabled, onClick = ::addTile, modifier = Modifier.fillMaxWidth()) { Text("Thêm nút Control Center") }
+                OutlinedButton(enabled = !agentRunning, onClick = ::openAccessibilitySettings, modifier = Modifier.fillMaxWidth()) {
+                  Text("Quản lý Accessibility Mobile Agent")
+                }
+                Text("Dữ liệu chỉ gửi khi bạn yêu cầu. Agent chỉ đọc điều khiển tìm kiếm khi tác vụ đang chạy.")
         OutlinedButton(enabled = enabled, onClick = {
-          history = emptyList(); prompt = ""; source = ""; image = null; audio = null; answer = ""; proposal = null
+          history = emptyList(); lastUser = ""; prompt = ""; source = ""; image = null; audio = null; answer = ""; proposal = null
           documents = emptyList(); includedDocs = emptySet(); replaceTextAllowed = false
           archived = emptyList(); pendingPlan = emptyList(); pdfUri = null; pdfTotal = null; pdfPage = "1"
           selectedApp = null; appMatches = emptyList(); tokens = null; status = "Đã xóa dữ liệu phiên."
         }, modifier = Modifier.fillMaxWidth()) { Text("Xóa dữ liệu phiên") }
-        Text("Tối đa 8 nhắc việc gần đúng; không duy trì sau reboot. Nhãn và lịch nhắc lưu cục bộ. Không tự khởi động, không theo dõi clipboard/microphone nền, không đọc dữ liệu ứng dụng khác.", style = MaterialTheme.typography.bodySmall)
+
+              }
+              Page.TOOLS -> {
+                Text("Chọn cách làm việc", style = MaterialTheme.typography.headlineSmall)
+                Mode.entries.forEach { item ->
+                  val description = when (item) {
+                    Mode.CHAT -> "Hỏi đáp và trao đổi"
+                    Mode.SCREEN -> "Ảnh, PDF và chụp màn hình"
+                    Mode.TEXT -> "Dịch, tóm tắt và viết lại"
+                    Mode.VOICE -> "Ghi âm và nhận dạng tiếng Việt"
+                    Mode.SEARCH -> "Ứng dụng và tài liệu cục bộ"
+                    Mode.AGENT -> "Lập kế hoạch, nhắc việc và bản nháp"
+                    Mode.COMPUTER -> "Tự thao tác tìm kiếm trong YouTube"
+                  }
+                  Surface(onClick = { switchMode(item) }, enabled = enabled,
+                    shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                      Text(item.title, style = MaterialTheme.typography.titleMedium)
+                      Text(description, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                    }
+                  }
+                }
+              }
+              Page.HISTORY -> {
+                Button(enabled = enabled, onClick = {
+                  if (history.isNotEmpty()) archived = (archived + listOf(history)).takeLast(5)
+                  history = emptyList(); prompt = ""; lastUser = ""; answer = ""; tokens = null
+                  switchMode(Mode.CHAT)
+                }, modifier = Modifier.fillMaxWidth()) { Text("+ Hội thoại mới") }
+                Text("Hội thoại trong phiên", style = MaterialTheme.typography.titleMedium)
+                if (history.isNotEmpty()) OutlinedButton(enabled = enabled, onClick = {
+                  switchMode(Mode.CHAT); lastUser = history.last().user; answer = history.last().assistant
+                }, modifier = Modifier.fillMaxWidth()) { Text(history.first().user.take(90)) }
+                archived.forEachIndexed { index, turns ->
+                  OutlinedButton(enabled = enabled, onClick = {
+                    val remaining = archived.filterIndexed { i, _ -> i != index }
+                    archived = (if (history.isEmpty()) remaining else remaining + listOf(history)).takeLast(5)
+                    history = turns; switchMode(Mode.CHAT)
+                    lastUser = turns.lastOrNull()?.user.orEmpty()
+                    answer = turns.lastOrNull()?.assistant.orEmpty()
+                  }, modifier = Modifier.fillMaxWidth()) { Text(turns.firstOrNull()?.user?.take(90) ?: "Hội thoại") }
+                }
+                Text("Lịch sử chỉ giữ trong RAM, không lưu sau khi ứng dụng bị đóng.")
+              }
+              Page.MAIN -> Unit
+            }
+            if (status.isNotBlank()) Text(status, color = MaterialTheme.colorScheme.primary)
+          }
+        }
       }
     }
+    if (taskConfirmation) AlertDialog(
+      onDismissRequest = { taskConfirmation = false },
+      title = { Text("Cho phép Agent thao tác YouTube?") },
+      text = { Text("Tìm: ${computerQuery.trim()}\nAgent chỉ thao tác điều khiển tìm kiếm trong YouTube. Thông tin loại điều khiển được gửi tới DashScope. Dừng qua thông báo bất cứ lúc nào.") },
+      confirmButton = { TextButton(onClick = ::startComputerTask) { Text("Bắt đầu") } },
+      dismissButton = { TextButton(onClick = { taskConfirmation = false }) { Text("Hủy") } },
+    )
     proposal?.let { action ->
       AlertDialog(
         onDismissRequest = { cancelPlan() },
@@ -859,4 +1066,15 @@ class AssistantActivity : ComponentActivity() {
       )
     }
   }
+  @Composable
+  private fun UserBubble(message: String) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+      Surface(shape = RoundedCornerShape(20.dp, 20.dp, 5.dp, 20.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer) {
+        Text(message, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+          color = MaterialTheme.colorScheme.onSecondaryContainer, style = MaterialTheme.typography.bodyLarge)
+      }
+    }
+  }
+
 }

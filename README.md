@@ -23,3 +23,5 @@ Agent supports up to five independent allowlisted steps. Review each step and co
 
 ## Alpha03 Mobile Agent
 Opt-in Accessibility Service for a bounded YouTube search task. The model sees only classified search controls, never arbitrary screen text. The supplied query is typed locally. Explicit start, ongoing stop notification, max 10 steps and 90-second coroutine deadline (blocking HTTP cancellation can take longer; no late action after stop). No arbitrary cross-app clicking, screenshot upload, scrolling, or global actions yet. YouTube resource IDs and IME submission must be validated on device; unsupported UI fails closed. Separate private prototype, not a Google Play compliance claim.
+
+Alpha03 UI: chat-first layout with bottom composer, separate settings/history/tool pages, neutral warm light/dark theme. Mobile Agent mode exposes the explicit search query and confirmation, with task state/stop in UI and notification. No production screenshot or device verification yet.
