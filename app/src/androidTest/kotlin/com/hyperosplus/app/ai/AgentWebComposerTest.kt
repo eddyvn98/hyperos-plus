@@ -56,4 +56,25 @@ class AgentWebComposerTest {
     compose.onNodeWithText("Bảo mật và quyền").performClick()
     compose.runOnIdle { assertEquals(AgentSettingsSection.SECURITY, selected) }
   }
+  @Test fun compactSettingsValueOpensSelection() {
+    var opened = false
+    compose.setContent {
+      HyperOSPlusTheme {
+        AgentSettingValue("Giao diện", "Hệ thống", onClick = { opened = true })
+      }
+    }
+    compose.onNodeWithText("Giao diện").performClick()
+    compose.runOnIdle { assertEquals(true, opened) }
+  }
+
+  @Test fun headerDoesNotDuplicateVoiceControl() {
+    compose.setContent {
+      HyperOSPlusTheme {
+        AgentWebTopBar("New chat", true) {}
+      }
+    }
+    compose.onNodeWithContentDescription("Open chats").assertExists()
+    compose.onNodeWithContentDescription("Voice input").assertDoesNotExist()
+  }
+
 }

@@ -37,7 +37,7 @@ import androidx.compose.ui.unit.sp
 
 @Composable
 internal fun AgentWebTopBar(
-  title: String, voiceEnabled: Boolean, enabled: Boolean, onMenu: () -> Unit, onVoice: () -> Unit,
+  title: String, enabled: Boolean, onMenu: () -> Unit,
 ) {
   Surface(color = MaterialTheme.colorScheme.background) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
@@ -48,9 +48,7 @@ internal fun AgentWebTopBar(
       if (title != "New chat") Text(title, Modifier.weight(1f), maxLines = 1,
         overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, style = MaterialTheme.typography.titleMedium)
       else Spacer(Modifier.weight(1f))
-      if (voiceEnabled) Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surface) {
-        IconButton(enabled = enabled, onClick = onVoice) { Icon(Icons.Default.Mic, "Voice input") }
-      } else Spacer(Modifier.size(48.dp))
+      Spacer(Modifier.size(48.dp))
     }
   }
 }
@@ -249,14 +247,14 @@ internal fun AgentWebSidebar(
     SidebarAction(Icons.Default.Extension, "Skills", onSkills)
     SidebarAction(Icons.Default.Schedule, "Automation", onAutomation)
     if (searching) OutlinedTextField(query, { query = it.take(100) }, singleLine = true,
-      placeholder = { Text("Search chats") }, leadingIcon = { Icon(Icons.Default.Search, null) },
+      placeholder = { Text("Tìm hội thoại") }, leadingIcon = { Icon(Icons.Default.Search, null) },
       shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
     Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
       val renameDialog: (String, String) -> Unit = { id, _ -> renameTarget = conversations.find { it.id == id } }
       val deleteDialog: (String) -> Unit = { id -> deleteTarget = conversations.find { it.id == id } }
-      ConversationGroup("Pinned", filtered.filter { it.pinned }, activeId, onSelect, onPin, renameDialog, deleteDialog)
-      ConversationGroup("Recent", filtered.filterNot { it.pinned }, activeId, onSelect, onPin, renameDialog, deleteDialog)
-      if (filtered.isEmpty()) Text("No chats found", Modifier.padding(12.dp),
+      ConversationGroup("Đã ghim", filtered.filter { it.pinned }, activeId, onSelect, onPin, renameDialog, deleteDialog)
+      ConversationGroup("Gần đây", filtered.filterNot { it.pinned }, activeId, onSelect, onPin, renameDialog, deleteDialog)
+      if (filtered.isEmpty()) Text("Không có hội thoại", Modifier.padding(12.dp),
         color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -275,18 +273,18 @@ internal fun AgentWebSidebar(
   }
   renameTarget?.let { target ->
     var title by remember(target.id) { mutableStateOf(target.title) }
-    AlertDialog(onDismissRequest = { renameTarget = null }, title = { Text("Rename chat") },
+    AlertDialog(onDismissRequest = { renameTarget = null }, title = { Text("Đổi tên hội thoại") },
       text = { OutlinedTextField(title, { title = it.take(80) }, singleLine = true) },
       confirmButton = { TextButton(enabled = title.isNotBlank(), onClick = {
         onRename(target.id, title); renameTarget = null
-      }) { Text("Save") } },
-      dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("Cancel") } })
+      }) { Text("Lưu") } },
+      dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("Hủy") } })
   }
   deleteTarget?.let { target ->
-    AlertDialog(onDismissRequest = { deleteTarget = null }, title = { Text("Delete chat?") },
-      text = { Text("“${target.title}” will be removed from this device.") },
-      confirmButton = { TextButton(onClick = { onDelete(target.id); deleteTarget = null }) { Text("Delete") } },
-      dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Cancel") } })
+    AlertDialog(onDismissRequest = { deleteTarget = null }, title = { Text("Xóa hội thoại?") },
+      text = { Text("“${target.title}” sẽ bị xóa khỏi thiết bị.") },
+      confirmButton = { TextButton(onClick = { onDelete(target.id); deleteTarget = null }) { Text("Xóa") } },
+      dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Hủy") } })
   }
 }
 
@@ -311,11 +309,11 @@ private fun ConversationGroup(
         Box {
           IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "Chat actions") }
           DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-            DropdownMenuItem(text = { Text(if (item.pinned) "Unpin" else "Pin") }, onClick = {
+            DropdownMenuItem(text = { Text(if (item.pinned) "Bỏ ghim" else "Ghim") }, onClick = {
               onPin(item.id, !item.pinned); menu = false
             })
-            DropdownMenuItem(text = { Text("Rename") }, onClick = { onRename(item.id, item.title); menu = false })
-            DropdownMenuItem(text = { Text("Delete") }, onClick = { onDelete(item.id); menu = false })
+            DropdownMenuItem(text = { Text("Đổi tên") }, onClick = { onRename(item.id, item.title); menu = false })
+            DropdownMenuItem(text = { Text("Xóa") }, onClick = { onDelete(item.id); menu = false })
           }
         }
       }

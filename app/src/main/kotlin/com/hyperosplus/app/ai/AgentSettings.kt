@@ -1,5 +1,6 @@
 package com.hyperosplus.app.ai
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -27,30 +28,36 @@ internal fun AgentSettingsHome(
   model: String, effort: String, theme: String, credentialSaved: Boolean, conversationCount: Int,
   onSelect: (AgentSettingsSection) -> Unit,
 ) {
-  val appearance = when (theme) { "light" -> "Sáng"; "dark" -> "Tối"; else -> "Hệ thống" }
-  Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
-    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-      AgentSettingsRow(AgentSettingsSection.GENERAL.title, "$appearance · $model · $effort", Icons.Default.Tune,
-        onClick = { onSelect(AgentSettingsSection.GENERAL) })
-      SettingsDivider()
-      AgentSettingsRow(AgentSettingsSection.CONNECTION.title, if (credentialSaved) "Đã lưu cấu hình mã hóa" else "API key và model ảnh",
-        Icons.Default.CloudQueue, onClick = { onSelect(AgentSettingsSection.CONNECTION) })
-      SettingsDivider()
-      AgentSettingsRow(AgentSettingsSection.NOTIFICATIONS.title, "Hộp thư AI, nhắc việc và cảnh báo", Icons.Default.Notifications,
-        onClick = { onSelect(AgentSettingsSection.NOTIFICATIONS) })
-      SettingsDivider()
-      AgentSettingsRow(AgentSettingsSection.SECURITY.title, "Trợ lý, Accessibility và quyền Android", Icons.Default.Security,
-        onClick = { onSelect(AgentSettingsSection.SECURITY) })
-      SettingsDivider()
-      AgentSettingsRow(AgentSettingsSection.STORAGE.title, "$conversationCount/50 hội thoại trên máy", Icons.Default.Storage,
-        onClick = { onSelect(AgentSettingsSection.STORAGE) })
-    }
+  AgentSettingsGroup {
+    AgentSettingsRow(AgentSettingsSection.GENERAL.title, "", Icons.Default.Settings,
+      onClick = { onSelect(AgentSettingsSection.GENERAL) })
+    SettingsDivider()
+    AgentSettingsRow(AgentSettingsSection.CONNECTION.title, "", Icons.Default.CloudQueue,
+      onClick = { onSelect(AgentSettingsSection.CONNECTION) })
+    SettingsDivider()
+    AgentSettingsRow(AgentSettingsSection.NOTIFICATIONS.title, "", Icons.Default.Notifications,
+      onClick = { onSelect(AgentSettingsSection.NOTIFICATIONS) })
+    SettingsDivider()
+    AgentSettingsRow(AgentSettingsSection.SECURITY.title, "", Icons.Default.Security,
+      onClick = { onSelect(AgentSettingsSection.SECURITY) })
+    SettingsDivider()
+    AgentSettingsRow(AgentSettingsSection.STORAGE.title, "", Icons.Default.Storage,
+      onClick = { onSelect(AgentSettingsSection.STORAGE) })
   }
 }
 
 @Composable
-private fun SettingsDivider() {
-  HorizontalDivider(Modifier.padding(start = 56.dp), color = MaterialTheme.colorScheme.outlineVariant)
+internal fun AgentSettingsGroup(content: @Composable ColumnScope.() -> Unit) {
+  Surface(shape = RoundedCornerShape(24.dp),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    color = MaterialTheme.colorScheme.surface) {
+    Column(Modifier.fillMaxWidth(), content = content)
+  }
+}
+
+@Composable
+internal fun SettingsDivider() {
+  HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 }
 
 @Composable
@@ -60,12 +67,12 @@ internal fun AgentSettingsRow(
 ) {
   Surface(onClick = onClick, enabled = enabled, color = MaterialTheme.colorScheme.surface,
     shape = RoundedCornerShape(12.dp)) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 12.dp, vertical = 12.dp),
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 10.dp),
       verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
       icon?.let { Icon(it, null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
       Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(title, style = MaterialTheme.typography.titleMedium)
-        Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        if (subtitle.isNotBlank()) Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
           maxLines = 2, overflow = TextOverflow.Ellipsis)
       }
       Icon(Icons.Default.ChevronRight, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -96,6 +103,20 @@ internal fun AgentSettingsTopBar(title: String, onBack: () -> Unit) {
           style = MaterialTheme.typography.titleLarge)
       }
       HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+    }
+  }
+}
+
+@Composable
+internal fun AgentSettingValue(title: String, value: String, enabled: Boolean = true, onClick: () -> Unit) {
+  Surface(onClick = onClick, enabled = enabled, color = MaterialTheme.colorScheme.surface) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 10.dp),
+      verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      Text(title, Modifier.weight(1.15f), style = MaterialTheme.typography.bodyLarge)
+      Text(value, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
+        textAlign = androidx.compose.ui.text.style.TextAlign.End,
+        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+      Icon(Icons.Default.KeyboardArrowDown, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
   }
 }
