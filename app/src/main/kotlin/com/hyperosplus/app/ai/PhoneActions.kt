@@ -49,7 +49,25 @@ internal sealed interface PhoneAction {
 internal object ActionParser {
   const val SYSTEM = """Bạn là bộ lập kế hoạch thao tác điện thoại. Chỉ trả một JSON object thuần, không Markdown.
 Các dạng hợp lệ: {"action":"open_app","name":"tên app"} hoặc {"action":"open_settings","page":"wifi|bluetooth|display|sound|battery|apps"} hoặc {"action":"remind","minutes":10,"label":"nội dung"} hoặc {"action":"remind_daily","minutes":10,"label":"nội dung"} (mỗi khoảng 24 giờ sau lần chạy) hoặc {"action":"remind_if_battery_below","minutes":10,"label":"nội dung","batteryBelow":20} (kiểm tra pin một lần lúc đến hạn, không giám sát liên tục) hoặc {"action":"dial","number":"số điện thoại"} hoặc {"action":"draft_sms","number":"số điện thoại","message":"nội dung"} hoặc {"action":"calendar","title":"tiêu đề","start":"ISO 8601 có offset","end":"ISO 8601 có offset"} hoặc {"action":"web_search","query":"cụm từ"} hoặc {"action":"answer","text":"câu trả lời"}. Chỉ dùng số điện thoại hoặc thời gian rõ ràng do người dùng cung cấp; nếu thiếu thì hỏi lại.
-Chỉ đề xuất một thao tác. Chỉ mở bản nháp trong app gọi/SMS/lịch, không tự gọi hoặc gửi. Không thanh toán, bấm UI, đọc dữ liệu ứng dụng, chạy shell hay thay đổi cài đặt trực tiếp. Nếu yêu cầu không phù hợp, dùng answer. Người dùng phải xác nhận thao tác."""
+Nếu cần nhiều thao tác độc lập, trả {"steps":[object1,object2]} tối đa 5 bước, mỗi object phải thuộc các dạng trên trừ answer. Không lồng kế hoạch, không dựa vào kết quả chưa biết của bước trước. Nếu chỉ cần một thao tác, dùng object đơn. Chỉ mở bản nháp trong app gọi/SMS/lịch, không tự gọi hoặc gửi. Không thanh toán, bấm UI, đọc dữ liệu ứng dụng, chạy shell hay thay đổi cài đặt trực tiếp. Nếu yêu cầu không phù hợp, dùng answer. Người dùng phải xác nhận thao tác."""
+  /** Reject the entire plan if any step is invalid. */
+  fun parsePlan(raw: String): List<PhoneAction>? = try {
+    if (raw.length > 12_000) null else {
+      val tokener = org.json.JSONTokener(raw.trim())
+      val obj = tokener.nextValue() as? JSONObject
+      if (obj == null || tokener.nextClean() != '\u0000') null
+      else if (!obj.has("steps")) parse(raw)?.let { listOf(it) }
+      else {
+        val steps = obj.optJSONArray("steps")
+        if (obj.keys().asSequence().toSet() != setOf("steps") || steps == null || steps.length() !in 1..5) null
+        else {
+          val parsed = (0 until steps.length()).map { steps.optJSONObject(it)?.toString()?.let(::parse) }
+          if (parsed.any { it == null || it is PhoneAction.Answer }) null else parsed.filterNotNull()
+        }
+      }
+    }
+  } catch (_: Exception) { null }
+
   fun parse(raw: String): PhoneAction? = try {
     if (raw.length > 8000) null else {
       val tokener = org.json.JSONTokener(raw.trim())

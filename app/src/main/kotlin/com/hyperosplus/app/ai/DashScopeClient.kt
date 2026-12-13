@@ -68,10 +68,10 @@ internal object DashScopeClient {
       connection.outputStream.use { it.write(bytes) }
       val status = connection.responseCode
       if (status !in 200..299) throw AiFailure("DashScope HTTP $status. Kiểm tra model, key hoặc quota.")
-      val parser = SseReader(connection.inputStream.buffered())
       var done = false
       var length = 0
-      connection.inputStream.use {
+      connection.inputStream.buffered().use { input ->
+        val parser = SseReader(input)
         while (!done) {
           currentCoroutineContext().ensureActive()
           val update = parser.next() ?: break

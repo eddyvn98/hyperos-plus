@@ -23,6 +23,15 @@ class ActionParserTest {
     ).forEach { assertNull(ActionParser.parse(it)) }
   }
 
+  @Test fun plansRequireEveryStepToBeValid() {
+    val valid = ActionParser.parsePlan("""{"steps":[{"action":"open_app","name":"Zalo"},{"action":"remind","minutes":10,"label":"Test"}]}""")
+    assertEquals(listOf(PhoneAction.OpenApp("Zalo"), PhoneAction.Remind(10, "Test")), valid)
+    assertNull(ActionParser.parsePlan("""{"steps":[{"action":"open_app","name":"Zalo"},{"action":"shell","command":"id"}]}"""))
+    assertNull(ActionParser.parsePlan("""{"steps":[]}"""))
+    assertNull(ActionParser.parsePlan("""{"steps":[{"action":"answer","text":"hi"}]}"""))
+    assertNull(ActionParser.parsePlan("""{"steps":[{"steps":[{"action":"open_app","name":"Zalo"}]}]}"""))
+    assertNull(ActionParser.parsePlan("""{"steps":[{"action":"open_app","name":"X"}],"extra":true}"""))
+  }
   @Test fun dailyAndBatteryRulesAreBounded() {
     assertEquals(PhoneAction.Remind(10, "Test", daily = true),
       ActionParser.parse("""{"action":"remind_daily","minutes":10,"label":"Test"}"""))

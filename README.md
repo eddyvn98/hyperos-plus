@@ -18,3 +18,5 @@ See docs/AI_ASSISTANT_TEST_PLAN.md. No live API or device tests have been perfor
 
 ## Alpha02
 Streaming chat/vision (SSE with opt-out), in-memory conversations (up to five archived), bounded local DOCX/XLSX text/cached value extraction, selected PDF page via Android PdfRenderer (not full-document OCR). PDF temporary cache is deleted after render. Files are never uploaded automatically. See the extended test plan.
+
+Agent supports up to five independent allowlisted steps. Review each step and confirm separately, stop on error or cancellation. No automatic next step or verification of external-app actions.

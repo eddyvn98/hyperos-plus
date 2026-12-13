@@ -27,3 +27,5 @@ Return build logs, APK hash, exact commit, actual tests, redacted screenshots, a
 
 ## Alpha02 additions
 A18 streaming text/vision, usage, cancellation, malformed/oversized SSE, truncated streams; no automatic retry. Non-streaming toggle fallback. A19 switch/new chat, bounded RAM histories, clear; no disk persistence. A20 DOCX paragraphs/tables, XLSX shared/inline strings and cached values; no formula evaluation, macros or external links; bounded ZIP/XML, reject corrupt/oversized files. A21 PDF page picker, render selected page, no upload before Send; invalid/password/oversized PDF, page range, cache cleanup. Not full PDF text extraction. Expected JVM 10 with three new SSE tests. Android-only parsers require actual device tests.
+
+A22 five-step plan parsing, reject entire invalid/nested/oversized plan, confirm each step, stop on failure or cancel, return from external app before next explicit tap. No execution of later steps automatically. Expected JVM 11 (7 previous + 3 SSE + 1 plan). Check PDF cache cleanup on restart and stale request status after cancellation. Streaming API reference: https://www.alibabacloud.com/help/en/model-studio/stream
