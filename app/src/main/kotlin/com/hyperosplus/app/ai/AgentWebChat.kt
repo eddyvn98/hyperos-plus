@@ -133,6 +133,7 @@ internal fun AgentWebComposer(
   onModel: (String) -> Unit, onEffort: (String) -> Unit,
   onTools: () -> Unit, onMic: () -> Unit, onSend: () -> Unit, onStop: () -> Unit,
   recording:Boolean=false,attachment:String="",attachmentReady:Boolean=false,onAttachmentPreview:()->Unit={},onRemoveAttachment:()->Unit={},
+  queueAllowed:Boolean=false,toolsEnabled:Boolean=enabled,queued:Int=0,
 ) {
   val focus = LocalFocusManager.current
   val keyboard = LocalSoftwareKeyboardController.current
@@ -140,6 +141,7 @@ internal fun AgentWebComposer(
   var effortMenu by remember { mutableStateOf(false) }
   Surface(modifier = Modifier.fillMaxWidth().testTag("agent-composer"), color = MaterialTheme.colorScheme.background) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)) {
+        if(queued>0)Text("Đang chờ: "+queued+" yêu cầu",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
         if (status.isNotBlank()) Text(
           status,
           Modifier.padding(start = 12.dp, end = 12.dp, bottom = 4.dp), maxLines = 2,
@@ -161,7 +163,7 @@ internal fun AgentWebComposer(
               }
             })
           Row(Modifier.fillMaxWidth().testTag("agent-actions"), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(enabled = enabled, onClick = onTools, modifier = Modifier.size(48.dp)) {
+            IconButton(enabled = toolsEnabled, onClick = onTools, modifier = Modifier.size(48.dp)) {
               Icon(Icons.Default.Add, "Đính kèm")
             }
             TextButton(enabled = enabled, onClick = { focus.clearFocus(); keyboard?.hide(); modelMenu = true },
@@ -183,14 +185,15 @@ internal fun AgentWebComposer(
               modifier = Modifier.size(48.dp).testTag("agent-mic")) {
               Icon(if(recording) Icons.Default.Stop else Icons.Default.Mic, if(recording)"Dừng ghi âm" else "Nhập giọng nói")
             }
-            val canSend = enabled && (value.isNotBlank() || attachmentReady)
-            IconButton(enabled = busy || canSend, onClick = if (busy) onStop else onSend,
+            val canSend = enabled && (value.isNotBlank() || attachmentReady) && (!busy||queueAllowed)
+            val stop=busy&&!canSend
+            IconButton(enabled = busy || canSend, onClick = if (stop) onStop else onSend,
               modifier = Modifier.size(48.dp).testTag("agent-send")) {
               Surface(Modifier.size(36.dp), shape = CircleShape,
                 color = if (busy || canSend) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant) {
                 Box(contentAlignment = Alignment.Center) {
-                  Icon(if (busy) Icons.Default.Stop else Icons.Default.ArrowUpward,
-                    if (busy) "Stop response" else "Send message", Modifier.size(22.dp),
+                  Icon(if (stop) Icons.Default.Stop else Icons.Default.ArrowUpward,
+                    if (stop) "Stop response" else "Send message", Modifier.size(22.dp),
                     tint = if (busy || canSend) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
               }
@@ -238,6 +241,7 @@ internal fun AgentWebSidebar(
   onPin: (String, Boolean) -> Unit, onRename: (String, String) -> Unit, onDelete: (String) -> Unit,
   onAutomation: () -> Unit, onSettings: () -> Unit, enabled:Boolean=true,
   searchHistory: suspend (String) -> Set<String> = { emptySet() },
+  runningIds:Set<String> = emptySet(),
 ) {
   var query by remember { mutableStateOf("") }
   var searching by remember { mutableStateOf(false) }
@@ -254,8 +258,8 @@ internal fun AgentWebSidebar(
     Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
       val renameDialog: (String, String) -> Unit = { id, _ -> renameTarget = conversations.find { it.id == id } }
       val deleteDialog: (String) -> Unit = { id -> deleteTarget = conversations.find { it.id == id } }
-      ConversationGroup("Đã ghim", filtered.filter { it.pinned }, activeId, onSelect, onPin, renameDialog, deleteDialog,enabled)
-      ConversationGroup("Gần đây", filtered.filterNot { it.pinned }, activeId, onSelect, onPin, renameDialog, deleteDialog,enabled)
+      ConversationGroup("Đã ghim", filtered.filter { it.pinned }, activeId, onSelect, onPin, renameDialog, deleteDialog,enabled,runningIds)
+      ConversationGroup("Gần đây", filtered.filterNot { it.pinned }, activeId, onSelect, onPin, renameDialog, deleteDialog,enabled,runningIds)
       if (filtered.isEmpty()) Text("Không có hội thoại", Modifier.padding(12.dp),
         color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
@@ -294,7 +298,7 @@ internal fun AgentWebSidebar(
 private fun ConversationGroup(
   label: String, items: List<AgentWebConversation>, activeId: String,
   onSelect: (String) -> Unit, onPin: (String, Boolean) -> Unit,
-  onRename: (String, String) -> Unit, onDelete: (String) -> Unit,enabled:Boolean,
+  onRename: (String, String) -> Unit, onDelete: (String) -> Unit,enabled:Boolean,runningIds:Set<String>,
 ) {
   if (items.isEmpty()) return
   Text(label, Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
@@ -306,6 +310,7 @@ private fun ConversationGroup(
       else MaterialTheme.colorScheme.surface) {
       Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically) {
+        if(item.id in runningIds){CircularProgressIndicator(Modifier.size(12.dp),strokeWidth=2.dp);Spacer(Modifier.width(8.dp))}
         Text(item.title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
           fontWeight = if (item.id == activeId) FontWeight.SemiBold else FontWeight.Normal)
         Box {
