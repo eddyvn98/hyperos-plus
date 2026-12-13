@@ -15,7 +15,7 @@ internal object AppReadPolicy {
     "com.facebook.katana" to "Facebook",
     "com.twitter.android" to "X"
   )
-  const val MAX_APPS=4
+  val MAX_APPS get()=apps.size
   const val MAX_TEXT=3500
   private val action=Regex("(?i)(đọc|tóm tắt|kiểm tra|xem|read|summarize|inspect)")
   private val context=Regex("(?i)(màn hình|hộp thư|tin nhắn|email|mail|hội thoại|thông báo|trong app|trong ứng dụng|screen|inbox|messages|notifications)")
@@ -23,10 +23,11 @@ internal object AppReadPolicy {
   fun targets(request:String):List<String>{
     if(request.length !in 1..1500 || !action.containsMatchIn(request)||!context.containsMatchIn(request)||forbidden.containsMatchIn(request))return emptyList()
     val normalized=request.lowercase(Locale.ROOT)
-    return apps.filter{(_,name)->
-      if(name=="X")Regex("(?i)(\\bTwitter\\b|\\bapp X\\b|\\bứng dụng X\\b)").containsMatchIn(request)
-      else Regex("(?i)(?<![\\p{L}\\p{N}])"+Regex.escape(name.lowercase(Locale.ROOT))+"(?![\\p{L}\\p{N}])").containsMatchIn(normalized)
-    }.keys.take(MAX_APPS)
+    return apps.mapNotNull{(pkg,name)->
+      val match=if(name=="X")Regex("(?i)(\\bTwitter\\b|\\bapp X\\b|\\bứng dụng X\\b)").find(request)
+        else Regex("(?i)(?<![\\p{L}\\p{N}])"+Regex.escape(name.lowercase(Locale.ROOT))+"(?![\\p{L}\\p{N}])").find(normalized)
+      match?.let{pkg to it.range.first}
+    }.sortedBy{it.second}.map{it.first}
   }
   fun permitted(pkg:String?)=pkg!=null&&pkg in apps
 }

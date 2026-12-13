@@ -45,7 +45,7 @@ class MobileAgentService : AccessibilityService() {
   private var registered = false
   private val screenReceiver = object : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-      if (intent.action == Intent.ACTION_SCREEN_OFF) { stopTask("Đã dừng vì màn hình tắt.");reader.cancel() }
+      if (intent.action == Intent.ACTION_SCREEN_OFF) { stopTask("Đã dừng vì màn hình tắt.");reader.pause("Màn hình đã tắt. Tiến độ đọc được giữ trong RAM.") }
     }
   }
 
@@ -61,9 +61,12 @@ class MobileAgentService : AccessibilityService() {
   }
   override fun onAccessibilityEvent(event: AccessibilityEvent?) {
     // Never retain event content. The explicit reader checks only active-window package changes.
-    if(event?.eventType==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)reader.windowChanged()
+    when(event?.eventType){
+      AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED->reader.windowChanged()
+      AccessibilityEvent.TYPE_VIEW_CLICKED,AccessibilityEvent.TYPE_VIEW_LONG_CLICKED->reader.userInteraction()
+    }
   }
-  override fun onInterrupt() { stopTask("Android đã ngắt Agent.");reader.cancel() }
+  override fun onInterrupt() { stopTask("Android đã ngắt Agent.");reader.pause("Android đã ngắt thao tác. Mở Agent để tiếp tục.") }
   override fun onUnbind(intent: Intent?): Boolean { detach(); return super.onUnbind(intent) }
   override fun onDestroy() {
     detach()
@@ -97,18 +100,19 @@ class MobileAgentService : AccessibilityService() {
     val id = UUID.randomUUID().toString()
     taskId = id
     AgentSession.running.value = true
-    AgentSession.status.value = "Đang mở YouTube..."
-    if (!showNotification(id, "Đang mở YouTube") || !launch()) {
-      stopTask("Không mở được YouTube hoặc thông báo Agent.")
+    val appName=if(target==AgentPolicy.MORPHE)"Morphe" else "YouTube"
+    AgentSession.status.value = "Đang mở "+appName+"..."
+    if (!showNotification(id, "Đang mở "+appName,owner) || !launch()) {
+      stopTask("Không mở được "+appName+" hoặc thông báo Agent.")
       return false
     }
     val started = scope.launch(start = CoroutineStart.LAZY) {
       var result = "Đã dừng."
       try {
-        result = withTimeout(AgentPolicy.MAX_DURATION_MS) { runSearch(config, query, id) }
+        result = withTimeout(AgentPolicy.MAX_DURATION_MS) { runSearch(config, query, id,owner,appName) }
       } catch (_: TimeoutCancellationException) { result = "Hết thời gian tác vụ." }
       catch (e: CancellationException) { throw e }
-      catch (_: Exception) { result = "Agent không thể tiếp tục. Kiểm tra model, quyền và giao diện YouTube." }
+      catch (_: Exception) { result = "Agent không thể tiếp tục. Kiểm tra model, quyền và giao diện "+appName+"." }
       finally {
         if (taskId == id) {
           taskId = null
@@ -120,10 +124,7 @@ class MobileAgentService : AccessibilityService() {
           com.hyperosplus.app.ai.TaskNotifications.post(this@MobileAgentService,id,
             if(result.startsWith("Đã gửi tìm kiếm"))com.hyperosplus.app.ai.TaskNotifications.Kind.SEARCH else com.hyperosplus.app.ai.TaskNotifications.Kind.FAILED,
             com.hyperosplus.app.ai.TaskNotifications.chatIntent(this@MobileAgentService,owner))
-          if(result.startsWith("Đã gửi tìm kiếm") && unlocked() && rootInActiveWindow?.packageName?.toString()==videoTarget){
-            runCatching { startActivity(Intent(this@MobileAgentService,com.hyperosplus.app.ai.AssistantActivity::class.java)
-              .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)) }
-          }
+          // Keep the selected results visible; notification navigates to the original chat.
         }
       }
     }
@@ -133,7 +134,7 @@ class MobileAgentService : AccessibilityService() {
       delay(4500) // bounded launch transition; task itself separately checks the active root
       while (taskId == id && isActive) {
         val inScope = runCatching { available() && rootInActiveWindow?.packageName?.toString() == videoTarget }.getOrDefault(false)
-        if (!inScope) { stopTask("Đã dừng khi rời YouTube hoặc mất quyền.", id); break }
+        if (!inScope) { stopTask("Đã dừng khi rời "+appName+" hoặc mất quyền.", id); break }
         delay(350)
       }
     }
@@ -157,7 +158,7 @@ class MobileAgentService : AccessibilityService() {
 
   private fun notificationManager() = getSystemService(NotificationManager::class.java)
   @SuppressLint("MissingPermission")
-  private fun showNotification(id: String, text: String): Boolean = try {
+  private fun showNotification(id: String, text: String,owner:String): Boolean = try {
     if (!Reminders.allowed(this)) false else {
       val nm = notificationManager()
       nm.createNotificationChannel(NotificationChannel(CHANNEL, "Mobile Agent", NotificationManager.IMPORTANCE_LOW))
@@ -166,7 +167,7 @@ class MobileAgentService : AccessibilityService() {
           Intent(this, AgentStopReceiver::class.java).setData(Uri.parse("hyperos-ai://stop/$id")),
           PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val open = PendingIntent.getActivity(this, 107,
-          Intent(this, com.hyperosplus.app.ai.AssistantActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+          com.hyperosplus.app.ai.TaskNotifications.chatIntent(this,owner).setData(Uri.parse("hyperos-ai://search-open/$id")),
           PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         nm.notify(NOTIFICATION, NotificationCompat.Builder(this, CHANNEL)
           .setSmallIcon(R.drawable.ic_quick_tools).setContentTitle("HyperOS AI · Agent")
@@ -229,7 +230,7 @@ class MobileAgentService : AccessibilityService() {
     return Snapshot(root.windowId, controls, nodes, queryMatches)
   }
 
-  private suspend fun runSearch(config: AiConfig, query: String, id: String): String {
+  private suspend fun runSearch(config: AiConfig, query: String, id: String,owner:String,appName:String): String {
     val revision = MemoryEngine.revision(this)
     var typed = false
     var submitted = false
@@ -240,14 +241,14 @@ class MobileAgentService : AccessibilityService() {
     repeat(5) {
       if (initial == null) { initial = snapshot(query); if (initial == null) delay(500) }
     }
-    if (initial == null) return "Không nhận được màn hình YouTube an toàn. Hãy thử mở ứng dụng trước."
+    if (initial == null) return "Không nhận được màn hình $appName an toàn. Hãy thử mở ứng dụng trước."
     for (step in 1..AgentPolicy.MAX_STEPS) {
       currentCoroutineContext().ensureActive()
       if (taskId != id || !available()) return "Đã dừng vì mất quyền hoặc khóa máy."
       val observed = snapshot(query) ?: return "Đã dừng: màn hình không còn đúng phạm vi hoặc không an toàn."
       val summary = observed.controls.joinToString(", ") { "${it.id}:${it.kind.name}" }
       val message = "Step $step; typed=$typed; submitted=$submitted; queryMatches=${observed.queryMatches}; controls=[$summary]."
-      if (!showNotification(id, "YouTube · bước $step/${AgentPolicy.MAX_STEPS}")) return "Thông báo dừng không khả dụng."
+      if (!showNotification(id, "$appName · bước $step/${AgentPolicy.MAX_STEPS}",owner)) return "Thông báo dừng không khả dụng."
       AgentSession.status.value = "Đang phân tích bước $step..."
       // Only structural search controls are sent; the query itself is typed locally.
       val reply = DashScopeClient.chat(config, message, system = AgentPolicy.SYSTEM)
@@ -260,8 +261,8 @@ class MobileAgentService : AccessibilityService() {
       if (decision.action == SearchAction.STOP) return "Agent dừng do không tìm thấy thao tác phù hợp."
       if (decision.action == SearchAction.DONE) {
         if (revision >= 0) MemoryEngine.record(this,MemoryKind.EPISODE,"Tìm video: "+query.take(65),
-          "Đã gửi tìm kiếm YouTube và nhận diện vùng kết quả cùng từ khóa: $query. Chưa đọc kết quả video.", "operation:video",revision)
-        return "Đã gửi tìm kiếm và nhận diện vùng kết quả cùng từ khóa. Kiểm tra YouTube."
+          "Đã gửi tìm kiếm $appName và nhận diện vùng kết quả cùng từ khóa: $query. Chưa đọc kết quả video.", "operation:video",revision)
+        return "Đã gửi tìm kiếm và nhận diện vùng kết quả cùng từ khóa. Kiểm tra $appName."
       }
       if (decision.action == SearchAction.WAIT) {
         if (++waits > 2) return "Màn hình chưa sẵn sàng."
@@ -284,7 +285,7 @@ class MobileAgentService : AccessibilityService() {
         }
         else -> false
       }
-      if (!ok) return "Android hoặc YouTube từ chối thao tác. Không thử lại tự động."
+      if (!ok) return "Android hoặc $appName từ chối thao tác. Không thử lại tự động."
       if (decision.action == SearchAction.TYPE_QUERY) typed = true
       if (decision.action == SearchAction.SUBMIT) submitted = true
       delay(900)

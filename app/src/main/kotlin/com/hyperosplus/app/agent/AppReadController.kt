@@ -35,7 +35,7 @@ internal class AppReadController(private val service:AccessibilityService,privat
   private var observed=false
   private fun nm()=service.getSystemService(NotificationManager::class.java)
   fun start(owner:String,instruction:String,packages:List<String>):Boolean{
-    if(job!=null||AgentSession.running.value||!allowed()||!Reminders.allowed(service)||
+    if(AppReadSession.state.value!=null||job!=null||AgentSession.running.value||!allowed()||!Reminders.allowed(service)||
       packages.isEmpty()||packages.size>AppReadPolicy.MAX_APPS||packages.any{!AppReadPolicy.permitted(it)})return false
     AppReadSession.state.value=AppReadTask(owner=owner,instruction=instruction.take(1500),packages=packages.distinct())
     return resume()
@@ -61,13 +61,15 @@ internal class AppReadController(private val service:AccessibilityService,privat
           current=current.copy(status="Đang đọc "+name)
           AppReadSession.state.value=current
           if(!notify(current,true)){pause("Mất thông báo điều khiển.");return@launch}
-          val launch=service.packageManager.getLaunchIntentForPackage(pkg)
-          if(launch==null){
-            current=current.copy(collected=current.collected+(name to "Ứng dụng chưa cài hoặc không mở được."),next=current.next+1)
-            AppReadSession.state.value=current;continue
+          if(service.rootInActiveWindow?.packageName?.toString()!=pkg){
+            val launch=service.packageManager.getLaunchIntentForPackage(pkg)
+            if(launch==null){
+              current=current.copy(collected=current.collected+(name to "Ứng dụng chưa cài hoặc không mở được."),next=current.next+1)
+              AppReadSession.state.value=current;continue
+            }
+            try{service.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))}
+            catch(_:RuntimeException){pause("Android không cho mở "+name+".");return@launch}
           }
-          try{service.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))}
-          catch(_:RuntimeException){pause("Android không cho mở "+name+".");return@launch}
           var ready=false
           for(attempt in 0 until 12){
             delay(250)
@@ -94,11 +96,7 @@ internal class AppReadController(private val service:AccessibilityService,privat
           val alerted=com.hyperosplus.app.ai.TaskNotifications.post(service,done.id,com.hyperosplus.app.ai.TaskNotifications.Kind.APP_READ,
             com.hyperosplus.app.ai.TaskNotifications.chatIntent(service,done.owner))
           if(alerted)nm().cancel(NOTIFICATION) else notify(done,false)
-          // Best-effort return only when still on the last explicitly selected app.
-          if(allowed()&&target!=null&&service.rootInActiveWindow?.packageName?.toString()==target){
-            runCatching{service.startActivity(Intent(service,AssistantActivity::class.java)
-              .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))}
-          }
+          // Do not steal the foreground. The notification opens the exact owner conversation.
         }
       }catch(e:CancellationException){throw e}
       catch(_:Exception){if(ticket==generation)pause("Không đọc được ứng dụng.")}
@@ -110,6 +108,9 @@ internal class AppReadController(private val service:AccessibilityService,privat
     if(job?.isActive!=true||!observed)return
     val root=service.rootInActiveWindow?.packageName?.toString() ?: return
     if(root!=target)pause("Đã nhường màn hình khi bạn chuyển ứng dụng.")
+  }
+  fun userInteraction(){
+    if(job?.isActive==true&&observed)pause("Đã tạm dừng khi bạn thao tác trên ứng dụng.")
   }
   fun pause(reason:String){
     val task=AppReadSession.state.value ?: return
@@ -129,7 +130,7 @@ internal class AppReadController(private val service:AccessibilityService,privat
     val root=service.rootInActiveWindow ?: return null
     if(root.packageName?.toString()!=pkg)return null
     val queue=ArrayDeque<AccessibilityNodeInfo>();queue.add(root)
-    val lines=linkedSetOf<String>();var count=0;var length=0
+    val lines=linkedSetOf<String>();var count=0;var length=0;var truncated=false
     while(queue.isNotEmpty()){
       if(++count>500)return null
       val node=queue.removeFirst()
@@ -142,20 +143,28 @@ internal class AppReadController(private val service:AccessibilityService,privat
           val text=raw.trim()
           if(text.isBlank())continue
           if(ContextPolicy.sensitive(text)||!MemoryPolicy.safe(text))return null
-          if(!node.isEditable&&text.length<=500&&length+text.length+1<=AppReadPolicy.MAX_TEXT&&lines.add(text))length+=text.length+1
+          if(!node.isEditable){
+            if(text in lines)continue
+            val remaining=AppReadPolicy.MAX_TEXT-length-1
+            if(remaining<=0){truncated=true;continue}
+            val slice=text.take(remaining)
+            if(slice.length<text.length)truncated=true
+            if(lines.add(slice))length+=slice.length+1
+          }
         }
       }
       if(node.childCount>500||count+queue.size+node.childCount>500)return null
       for(i in 0 until node.childCount)node.getChild(i)?.let(queue::add)
     }
-    return lines.joinToString("\n").ifBlank { null }
+    val result=lines.joinToString("\n").ifBlank{return null}
+    return result+if(truncated)"\n[… Nội dung màn hình còn dài hơn phần đã thu; chưa đọc toàn bộ …]" else ""
   }
   private fun notify(task:AppReadTask,running:Boolean):Boolean=try{
     if(!Reminders.allowed(service))false else{
       nm().createNotificationChannel(NotificationChannel(CHANNEL,"Agent · Điều khiển app",NotificationManager.IMPORTANCE_LOW))
       if(nm().getNotificationChannel(CHANNEL)?.importance==NotificationManager.IMPORTANCE_NONE)false else{
-        val open=PendingIntent.getActivity(service,211,Intent(service,AssistantActivity::class.java)
-          .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val open=PendingIntent.getActivity(service,211,com.hyperosplus.app.ai.TaskNotifications.chatIntent(service,task.owner)
+          .setData(Uri.parse("hyperos-ai://read-open/"+task.id)),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val pause=PendingIntent.getBroadcast(service,212,Intent(service,AgentStopReceiver::class.java)
           .setData(Uri.parse("hyperos-ai://read-pause/"+task.id)),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val cancel=PendingIntent.getBroadcast(service,213,Intent(service,AgentStopReceiver::class.java)
