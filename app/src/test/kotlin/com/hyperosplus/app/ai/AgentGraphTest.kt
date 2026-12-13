@@ -81,4 +81,18 @@ class AgentGraphTest{
     assertTrue(scope.permitted(AgentGraph.Action("skill","PLAN")))
     assertFalse(scope.permitted(AgentGraph.Action("skill","SHELL")))
   }
+  @Test fun legacyCheckpointMigratesWeightedBudget(){
+    val scope=AgentGraph.scope("test",true,true)
+    val old=AgentGraph.State(observations=listOf(
+      AgentGraph.Observation(AgentGraph.Action("search"),true,"a"),
+      AgentGraph.Observation(AgentGraph.Action("memory"),true,"b"),
+      AgentGraph.Observation(AgentGraph.Action("calculate","{}"),false,"c"),
+      AgentGraph.Observation(AgentGraph.Action("invalid"),false,"d")))
+    val legacy=org.json.JSONObject(AgentGraph.encode(old)).apply{
+      put("version",1);remove("budget");remove("queued");remove("toolNotes")
+    }.toString()
+    val restored=AgentGraph.decode(legacy,scope)
+    assertEquals(5,restored.budget)
+    assertEquals(old.observations,restored.observations)
+  }
 }

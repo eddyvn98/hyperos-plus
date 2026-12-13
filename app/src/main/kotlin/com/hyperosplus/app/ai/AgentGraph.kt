@@ -68,8 +68,7 @@ internal object AgentGraph {
     .put("toolNotes",s.toolNotes).put("budget",s.budget).toString().also{require(it.length<=MAX_CHECKPOINT)}
   internal fun decode(raw:String,scope:Scope):State{
     require(raw.length<=MAX_CHECKPOINT)
-    val obj=JSONObject(raw);require(obj.getInt("version") in 1..2)
-    val budget=obj.optInt("budget",MAX_STEPS);require(budget in MAX_STEPS..MAX_BUDGET)
+    val obj=JSONObject(raw);val version=obj.getInt("version");require(version in 1..2)
     val array=obj.getJSONArray("observations");require(array.length()<=MAX_BUDGET)
     val observations=List(array.length()){i->
       val o=array.getJSONObject(i);val action=readAction(o.getJSONObject("action"))
@@ -93,7 +92,13 @@ internal object AgentGraph {
     require(active.distinct().size==active.size&&active.none{a->observations.any{it.action==a}})
     require(active.size<=1||active.all{GraphToolRegistry.definition(it.tool)?.parallel==true})
     require(notes.isEmpty()||(active.size==1&&pending?.tool in setOf("browser","skill")))
-    require(observations.sumOf{GraphToolRegistry.cost(it.action.tool)}+active.sumOf{GraphToolRegistry.cost(it.tool)}<=budget)
+    val reserved=observations.sumOf{GraphToolRegistry.cost(it.action.tool)}+active.sumOf{GraphToolRegistry.cost(it.tool)}
+    // U37.1 counted each action as one step. Preserve its already committed/pending work.
+    val budget=if(version==1){
+      require(observations.size+active.size<=MAX_STEPS)
+      maxOf(MAX_STEPS,reserved)
+    }else obj.getInt("budget")
+    require(budget in MAX_STEPS..MAX_BUDGET&&reserved<=budget)
     require(review==null||plan!=null)
     return State(observations,pending,plan,review,queued,notes,budget)
   }
