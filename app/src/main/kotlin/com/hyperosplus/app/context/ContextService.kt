@@ -310,13 +310,15 @@ class ContextService : AccessibilityService() {
     runCatching {
       val manager = getSystemService(NotificationManager::class.java)
       manager.createNotificationChannel(NotificationChannel("context_screenshot", "Gợi ý sau khi chụp màn hình", NotificationManager.IMPORTANCE_HIGH))
-      val open = PendingIntent.getActivity(this, 552,
-        Intent(this, ContextSettingsActivity::class.java).putExtra("choose_image", true),
+      fun openFor(code: Int, task: String) = PendingIntent.getActivity(this, code,
+        Intent(this, ContextSettingsActivity::class.java).putExtra("choose_image", true).putExtra("image_task", task),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+      val open = openFor(552, "");
       manager.notify(552, NotificationCompat.Builder(this, "context_screenshot").setSmallIcon(R.drawable.ic_quick_tools)
         .setContentTitle("HyperOS AI · Xử lý ảnh chụp?")
         .setContentText("Chọn ảnh để dịch, tóm tắt hoặc giải thích.")
-        .setContentIntent(open).addAction(0, "Chọn ảnh", open).setAutoCancel(true)
+        .setContentIntent(open).addAction(0, "Dịch", openFor(553, "translate"))
+        .addAction(0, "Tóm tắt", openFor(554, "summary")).addAction(0, "Giải thích", openFor(555, "explain")).setAutoCancel(true)
         .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).build())
     }
   }

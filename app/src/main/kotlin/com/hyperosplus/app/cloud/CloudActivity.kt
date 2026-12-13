@@ -62,7 +62,7 @@ class CloudActivity : ComponentActivity() {
     if (!googlePending) return@registerForActivityResult
     googlePending = false
     if (result.resultCode != RESULT_OK || result.data == null) { busy = false; status = "Đã hủy cấp quyền Google."; return@registerForActivityResult }
-    runCatching { Identity.getAuthorizationClient(this).getAuthorizationResultFromIntent(result.data) }
+    runCatching { Identity.getAuthorizationClient(this).getAuthorizationResultFromIntent(result.data ?: error("Missing result")) }
       .onSuccess(::acceptGoogle).onFailure { busy = false; status = "Google không cấp quyền." }
   }
   private val msLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -91,6 +91,9 @@ class CloudActivity : ComponentActivity() {
     super.onCreate(savedInstanceState)
     window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
     enableEdgeToEdge()
+    title = intent.getStringExtra("title").orEmpty().take(200)
+    intent.getStringExtra("start")?.take(40)?.let { start = it }
+    intent.getStringExtra("end")?.take(40)?.let { end = it }
     setContent { HyperOSPlusTheme { Screen() } }
   }
   override fun onDestroy() {
@@ -104,7 +107,8 @@ class CloudActivity : ComponentActivity() {
   }
   private fun connectGoogle() {
     if (busy) return
-    clear(); busy = true; status = ""
+    val event = Triple(title, start, end)
+    clear(); title = event.first; start = event.second; end = event.third; busy = true; status = ""
     val request = AuthorizationRequest.builder().setRequestedScopes(CloudPolicy.googleScopes.map { Scope(it) }).build()
     try {
       Identity.getAuthorizationClient(this).authorize(request)
@@ -128,7 +132,8 @@ class CloudActivity : ComponentActivity() {
     if (busy) return
     val id = runCatching { UUID.fromString(clientId.trim()).toString() }.getOrNull()
     if (id == null) { status = "Nhập Application (client) ID từ Entra."; return }
-    clear(); busy = true; teamsSession = teams; status = ""
+    val event = Triple(title, start, end)
+    clear(); title = event.first; start = event.second; end = event.third; busy = true; teamsSession = teams; status = ""
     try {
       val authority = if (teams) "organizations" else "common"
       val base = "https://login.microsoftonline.com/$authority/oauth2/v2.0"
@@ -148,7 +153,7 @@ class CloudActivity : ComponentActivity() {
       try {
         val account = CloudClient.identity(value)
         credential = CloudCredential(value.provider, value.token, account)
-        page = if (teamsSession) "teams" else "mail"
+        page = if (teamsSession) "teams" else if (title.isNotBlank()) "calendar" else "mail"
         status = "Đã kết nối $account. Chọn tác vụ để tải dữ liệu."
       } catch (e: CancellationException) { throw e }
       catch (_: Exception) { clear(); status = "Không xác minh được tài khoản hoặc thiếu quyền." }

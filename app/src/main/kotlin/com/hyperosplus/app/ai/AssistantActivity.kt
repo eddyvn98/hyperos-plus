@@ -286,6 +286,12 @@ class AssistantActivity : ComponentActivity() {
     } else if (incoming.type?.startsWith("image/") == true) {
       mode = Mode.SCREEN
       val uri = incoming.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+      prompt = when (incoming.getStringExtra("image_task")) {
+        "translate" -> "Dịch nội dung ảnh sang tiếng Việt."
+        "summary" -> "Tóm tắt ngắn gọn nội dung ảnh."
+        "explain" -> "Giải thích nội dung ảnh bằng tiếng Việt."
+        else -> ""
+      }
       if (uri != null) importImage(uri) else status = "Không có ảnh hợp lệ."
     } else if (incoming.type == "text/plain") {
       mode = Mode.TEXT
@@ -740,12 +746,13 @@ class AssistantActivity : ComponentActivity() {
               }
             }
             if (mode == Mode.COMPUTER) {
-              Text("Thao tác YouTube", style = MaterialTheme.typography.headlineSmall)
+              Text("Thử nghiệm YouTube cũ", style = MaterialTheme.typography.headlineSmall)
               Text("Agent mở YouTube, tìm Search, nhập từ khóa bạn cung cấp và xác minh vùng kết quả. Đây là luồng xuyên ứng dụng đầu tiên.")
               Text(if (connected) "Accessibility đã kết nối" else "Chưa kết nối Accessibility",
                 color = MaterialTheme.colorScheme.primary)
               if (!connected) FilledTonalButton(onClick = ::openAccessibilitySettings) { Text("Bật Mobile Agent") }
               Text("Chỉ gửi cấu trúc điều khiển tìm kiếm tới DashScope. Không gửi ảnh hay nội dung màn hình.")
+              OutlinedButton(enabled = enabled, onClick = { openIntent(Intent(this@AssistantActivity, com.hyperosplus.app.research.ResearchActivity::class.java)) }) { Text("Nghiên cứu web và chọn app video khác") }
               if (!agentRunning) Text(agentStatus, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
         if (mode == Mode.SCREEN) {
@@ -986,6 +993,7 @@ class AssistantActivity : ComponentActivity() {
               }
               Page.TOOLS -> {
                 Text("Chọn cách làm việc", style = MaterialTheme.typography.headlineSmall)
+                FilledTonalButton(enabled = enabled, onClick = { openIntent(Intent(this@AssistantActivity, com.hyperosplus.app.research.ResearchActivity::class.java)) }, modifier = Modifier.fillMaxWidth()) { Text("Nghiên cứu web · lập kế hoạch · PDF") }
                 FilledTonalButton(enabled = enabled, onClick = { openIntent(Intent(this@AssistantActivity, com.hyperosplus.app.cloud.CloudActivity::class.java)) }, modifier = Modifier.fillMaxWidth()) { Text("Gmail · Outlook · Teams · Lịch cloud") }
                 FilledTonalButton(enabled = enabled, onClick = {
                   openIntent(Intent(this@AssistantActivity, com.hyperosplus.app.context.ContextSettingsActivity::class.java))
@@ -1002,7 +1010,7 @@ class AssistantActivity : ComponentActivity() {
                     Mode.VOICE -> "Ghi âm và nhận dạng tiếng Việt"
                     Mode.SEARCH -> "Ứng dụng và tài liệu cục bộ"
                     Mode.AGENT -> "Lập kế hoạch, nhắc việc và bản nháp"
-                    Mode.COMPUTER -> "Tự thao tác tìm kiếm trong YouTube"
+                    Mode.COMPUTER -> "Luồng thử nghiệm YouTube cũ (không bắt buộc)"
                   }
                   Surface(onClick = { switchMode(item) }, enabled = enabled,
                     shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceVariant) {

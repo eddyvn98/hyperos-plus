@@ -34,7 +34,7 @@ class ContextSettingsActivity : ComponentActivity() {
   private val picker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
     if (uri != null && uri.scheme == "content") {
       val share = Intent(this, AssistantActivity::class.java).setAction(Intent.ACTION_SEND).setType("image/*")
-        .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        .putExtra(Intent.EXTRA_STREAM, uri).putExtra("image_task", intent.getStringExtra("image_task").orEmpty()).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         .setClipData(android.content.ClipData.newRawUri("Ảnh đã chọn", uri))
       runCatching { startActivity(share); finish() }.onFailure { status = "Không mở được ảnh." }
     }
