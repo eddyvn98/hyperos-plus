@@ -1,5 +1,7 @@
 package com.hyperosplus.app.ai
 
+import java.util.Locale
+
 /** Deterministic, zero-extra-model-call route selection shared by executor and task journal. */
 internal enum class AgentRoute(val label:String){
   ATTACHMENT("Dữ liệu đính kèm"),VIDEO("Video"),BROWSER_AGENT("Duyệt nhiều trang"),
@@ -31,7 +33,7 @@ internal object UnifiedRouting{
   }
   fun naturalPage(text:String):BrowserQuery?{
     if(!WebResearchPolicy.allowed(text)||SessionRecall.explicit(text))return null
-    val m=webRead.matchEntire(text)?:return null
+    val m=webRead.matchEntire(text.lowercase(Locale.ROOT))?:return null
     val url=PublicPageBrowser.validated(m.groupValues[1].trimEnd('.',',',';',':'))?:return null
     return BrowserQuery(url.toString(),text)
   }
