@@ -15,18 +15,19 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.jsoup.Jsoup
 
-internal data class BrowserQuery(val url:String,val question:String)
+internal data class BrowserQuery(val url:String,val question:String,val renderJs:Boolean=false)
 internal data class BrowserPage(val url:String,val title:String,val text:String,val links:List<Pair<String,String>>,val truncated:Boolean)
+internal data class BrowserDocument(val url:String,val type:String,val content:String)
 
 /** Independent public HTTP/HTML browser; no cookies, scripts, credentials or private-network connections. */
 internal object PublicPageBrowser {
-  private val command=Regex("(?i)^\\s*(?:đọc web|browser|mở trang web)\\s*:\\s*(\\S+)\\s*(.*)$",RegexOption.DOT_MATCHES_ALL)
+  private val command=Regex("(?i)^\\s*(?:đọc web|browser|mở trang web)(?:\\s+(js))?\\s*:\\s*(\\S+)\\s*(.*)$",RegexOption.DOT_MATCHES_ALL)
   fun requested(value:String)=command.matches(value)
   fun query(value:String):BrowserQuery? {
     val m=command.matchEntire(value)?:return null
-    val url=validated(m.groupValues[1])?:return null
+    val url=validated(m.groupValues[2])?:return null
     if(!WebResearchPolicy.allowed(value))return null
-    return BrowserQuery(url.toString(),m.groupValues[2].trim().ifBlank{"Tóm tắt nội dung chính và nêu giới hạn dữ liệu."})
+    return BrowserQuery(url.toString(),m.groupValues[3].trim().ifBlank{"Tóm tắt nội dung chính và nêu giới hạn dữ liệu."},m.groupValues[1].isNotEmpty())
   }
   internal fun validated(raw:String):HttpUrl? {
     val u=raw.toHttpUrlOrNull()?:return null
@@ -63,7 +64,11 @@ internal object PublicPageBrowser {
     }.distinctBy{it.second}.take(25).toList()
     return BrowserPage(url,doc.title().take(300),text.take(15000),links,text.length>15000)
   }
-  suspend fun read(query:BrowserQuery):BrowserPage=runInterruptible(Dispatchers.IO){
+  suspend fun read(query:BrowserQuery):BrowserPage{
+    val doc=fetch(query)
+    return if(doc.type=="text/plain")BrowserPage(doc.url,"",doc.content.take(15000),emptyList(),doc.content.length>15000) else extract(doc.url,doc.content)
+  }
+  suspend fun fetch(query:BrowserQuery):BrowserDocument=runInterruptible(Dispatchers.IO){
     var url=validated(query.url)?:throw AiFailure("URL công khai HTTPS không hợp lệ.")
     val visited=mutableSetOf<String>()
     repeat(5){
@@ -80,7 +85,7 @@ internal object PublicPageBrowser {
           val type=mime?.let{it.type+"/"+it.subtype}.orEmpty()
           if(type !in setOf("text/html","application/xhtml+xml","text/plain"))throw AiFailure("Browser chỉ hỗ trợ HTML và văn bản công khai.")
           val data=body.byteStream().use{DashScopeClient.readBounded(it,1_500_000)}.toString(mime?.charset(Charsets.UTF_8)?:Charsets.UTF_8)
-          return@runInterruptible if(type=="text/plain")BrowserPage(url.toString(),"",data.take(15000),emptyList(),data.length>15000) else extract(url.toString(),data)
+          return@runInterruptible BrowserDocument(url.toString(),type,data)
         }
       }
     }

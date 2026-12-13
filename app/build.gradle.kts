@@ -69,6 +69,8 @@ dependencies {
   implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
   implementation("com.squareup.okhttp3:okhttp:4.12.0")
   implementation("org.jsoup:jsoup:1.18.3")
+  implementation("androidx.webkit:webkit:1.18.0")
+  implementation(libs.kotlinx.coroutines.android)
   implementation("androidx.work:work-runtime-ktx:2.12.0")
   // Tooling
   debugImplementation(libs.androidx.compose.ui.tooling)
