@@ -57,6 +57,7 @@ internal fun AgentWebTopBar(
 internal fun AgentWebEmptyState() {
   Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalAlignment = Alignment.CenterHorizontally,
     verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    AgentMascot(MascotState.IDLE,96.dp)
     Text("Tôi có thể giúp gì?", fontSize = 26.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
   }
 }
@@ -65,6 +66,7 @@ internal fun AgentWebEmptyState() {
 internal fun AgentWebMessageList(
   history: List<ChatTurn>, lastUser: String, answer: String, busy: Boolean,
   onCopy: (String) -> Unit, onRegenerate: () -> Unit, canRegenerate:Boolean=true,
+  mascotState:MascotState=MascotState.IDLE,
 ) {
   val latestCompleted = answer.isNotBlank() && history.lastOrNull()?.assistant == answer &&
     history.lastOrNull()?.user == lastUser
@@ -74,13 +76,10 @@ internal fun AgentWebMessageList(
     AgentWebAssistantMessage(turn.assistant, onCopy, regenerate = null)
   }
   if (lastUser.isNotBlank()) AgentWebUserBubble(lastUser)
-  if (busy && answer.isBlank()) {
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-      AgentWebMascot()
-      Column {
-        Text("Đang suy nghĩ…", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        LinearProgressIndicator(Modifier.width(140.dp).padding(top = 6.dp))
-      }
+  if(mascotState!=MascotState.IDLE) {
+    Row(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically){
+      AgentMascot(mascotState,44.dp)
+      Text(mascotState.label,color=MaterialTheme.colorScheme.onSurfaceVariant,style=MaterialTheme.typography.bodySmall)
     }
   }
   if (answer.isNotBlank()) {
@@ -105,20 +104,11 @@ private fun AgentWebUserBubble(text: String) {
 }
 
 @Composable
-private fun AgentWebMascot() {
-  Surface(Modifier.size(30.dp), shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
-    Box(contentAlignment = Alignment.Center) {
-      Text("✦", color = MaterialTheme.colorScheme.onPrimaryContainer, fontSize = 15.sp)
-    }
-  }
-}
-
-@Composable
 private fun AgentWebAssistantMessage(
   text: String, onCopy: (String) -> Unit, regenerate: (() -> Unit)?,
 ) {
   Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-    AgentWebMascot()
+    AgentMascot(MascotState.IDLE,36.dp,animated=false)
     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
       AgentWebMarkdown(text)
       Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
