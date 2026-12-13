@@ -342,6 +342,7 @@ class AssistantActivity : ComponentActivity() {
 
   override fun onResume() {
     super.onResume()
+    refreshVideoJobs()
     completionAvailable=TaskNotifications.available(this)
     AgentSession.service?.pauseRead("Đã tạm dừng khi bạn mở chat.")
     if (AgentSession.running.value) AgentSession.service?.stopTask("Đã dừng khi trở lại HyperOS AI.")
@@ -719,6 +720,7 @@ class AssistantActivity : ComponentActivity() {
     CreativeArtifacts.route(user,image!=null)?.let{request->
       if(!request.kind.document&&(source.isNotBlank()||documents.isNotEmpty())){status="Công cụ tạo ảnh/video chưa nhận tài liệu văn bản đính kèm. Hãy dùng chat để đọc tài liệu trước.";return}
       if(request.kind.document&&documents.isNotEmpty()&&includedDocs.isEmpty()){status="Chọn tài liệu sẽ dùng trước khi tạo tệp.";return}
+      if(request.kind==CreativeKind.VIDEO&&videoJobs.any{it.owner==activeConversationId&&it.question==user&&it.terminal.isBlank()}){status="Yêu cầu video này đã được gửi hoặc chưa xác định kết quả. Kiểm tra thẻ lấy lại video trước khi gửi mới.";return}
       if(request.prompt.isBlank()){status="Mô tả ảnh hoặc video muốn tạo.";return}
       creativePending=request;return
     }
@@ -967,6 +969,33 @@ class AssistantActivity : ComponentActivity() {
   }
 
   private var creativePending by mutableStateOf<CreativeRequest?>(null)
+  private var videoJobs by mutableStateOf<List<VideoJob>>(emptyList())
+  private var forgetVideo by mutableStateOf<VideoJob?>(null)
+  private var videoJobsError by mutableStateOf(false)
+  private fun refreshVideoJobs(){
+    lifecycleScope.launch{try{videoJobs=withContext(Dispatchers.IO){VideoRecovery.list(this@AssistantActivity)};videoJobsError=false}catch(e:CancellationException){throw e}catch(_:Exception){videoJobsError=true}}
+  }
+  private suspend fun finishVideo(job:LocalArtifact,question:String){
+    val marker=CreativeArtifacts.marker(job)
+    if(history.none{it.assistant.contains(marker)}){
+      lastUser=question;answer="Đã tạo video.\n\n"+marker;history=history+ChatTurn(question,answer)
+    }
+    historyMutex.withLock{saveLocked()}
+    withContext(Dispatchers.IO){VideoRecovery.forget(this@AssistantActivity,job.id)}
+  }
+  private fun recoverVideo(job:VideoJob){
+    if(busy||parallelBusy()||historyChanging||pendingPlan.isNotEmpty()||!agentWebHistoryReady)return
+    if(job.owner!=activeConversationId&&agentWebConversations.any{it.id==job.owner}){openResultChat(job.owner);return}
+    val cfg=config()?:return
+    page=Page.MAIN
+    startWork(notifyResult=true,initialMascot=MascotState.WORK){
+      try{
+        val result=CreativeArtifacts.recoverVideo(this@AssistantActivity,cfg,job){status=it}
+        finishVideo(result,job.question)
+        status="Đã lấy lại video."
+      }finally{refreshVideoJobs()}
+    }
+  }
   private var pendingExport:String?=null
   private val responseExport=registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")){uri->
     val text=pendingExport;pendingExport=null
@@ -1242,7 +1271,8 @@ class AssistantActivity : ComponentActivity() {
       Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
         if (page == Page.MAIN) {
           if(historyError.isNotBlank())Text(historyError,Modifier.padding(12.dp),color=MaterialTheme.colorScheme.error)
-          val emptyChat = !busy && !chatRunning && !agentRunning && attachmentLabel.isBlank() && pendingPlan.isEmpty() &&
+          val ownVideos=videoJobs.filter{it.owner==activeConversationId}
+          val emptyChat = ownVideos.isEmpty() && !busy && !chatRunning && !agentRunning && attachmentLabel.isBlank() && pendingPlan.isEmpty() &&
             (mediaTask==null || (mediaTask?.owner!=activeConversationId && mediaTask?.phase!="running")) &&
             (readTask==null || readTask?.owner!=activeConversationId) && lastUser.isBlank() && answer.isBlank() && history.isEmpty()
           if (emptyChat && visibleMascot==MascotState.IDLE) Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -1251,6 +1281,7 @@ class AssistantActivity : ComponentActivity() {
             Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
           ) {
+            if(!busy&&!chatRunning)ownVideos.forEach{job->VideoRecoveryRow(job,enabled,{recoverVideo(job)},{forgetVideo=job})}
             readTask?.let { task ->
               if(task.owner==activeConversationId || task.phase=="running" || task.phase=="paused") AgentSettingsGroup {
                 Text("Đọc ứng dụng · "+task.status,modifier=Modifier.padding(14.dp))
@@ -1425,6 +1456,11 @@ class AssistantActivity : ComponentActivity() {
                   SettingsDivider()
                   AgentSettingsRow("Hộp thư AI","",onClick={openIntent(Intent(this@AssistantActivity,com.hyperosplus.app.inbox.InboxActivity::class.java))})
                 }
+                if(videoJobsError)Text("Không đọc được danh sách video chờ. Dữ liệu vẫn được giữ.",color=MaterialTheme.colorScheme.error)
+                if(videoJobs.isNotEmpty()){
+                  Text("Video chờ lấy kết quả",style=MaterialTheme.typography.titleMedium)
+                  videoJobs.forEach{job->VideoRecoveryRow(job,enabled&&!chatRunning,{recoverVideo(job)},{forgetVideo=job},inTasks=true)}
+                }
                 Text("Nhắc việc · ${reminders.size}/8 quy tắc", style = MaterialTheme.typography.titleLarge)
                 if (reminders.isEmpty()) Text("Chưa có nhắc việc nào.")
                 reminders.forEach { rule ->
@@ -1467,6 +1503,7 @@ class AssistantActivity : ComponentActivity() {
       OutlinedTextField(searchQuery,{searchQuery=it.take(120)},label={Text("Từ khóa")});TextButton(onClick={docsPicker.launch(AttachmentReader.documentTypes)}){Text("Chọn tài liệu")}
       if(searchQuery.isNotBlank()){apps.filter{it.label.contains(searchQuery,true)}.take(12).forEach{app->TextButton(onClick={showLocalSearch=false;selectedApp=app;appMatches=listOf(app);proposal=PhoneAction.OpenApp(app.label)}){Text(app.label)}};documents.forEach{doc->val hits=doc.body.lineSequence().filter{it.contains(searchQuery,true)}.take(3).toList();if(hits.isNotEmpty()){Text(doc.title);Text(hits.joinToString("\n"){it.take(300)})}}}
     }},confirmButton={TextButton(onClick={showLocalSearch=false;if(documents.isNotEmpty()){attachmentLabel="Tài liệu đã chọn";attachmentPreview=true}}){Text("Xong")}})
+    forgetVideo?.let{job->AlertDialog(onDismissRequest={forgetVideo=null},title={Text("Bỏ theo dõi video?")},text={Text("Chỉ xóa mã theo dõi trên máy; không hủy yêu cầu hoặc hoàn phí trên DashScope.")},confirmButton={TextButton(onClick={forgetVideo=null;lifecycleScope.launch{try{withContext(Dispatchers.IO){VideoRecovery.forget(this@AssistantActivity,job.id)};refreshVideoJobs()}catch(e:CancellationException){throw e}catch(_:Exception){status="Không bỏ theo dõi được."}}}){Text("Bỏ theo dõi")}},dismissButton={TextButton(onClick={forgetVideo=null}){Text("Hủy")}})}
     creativePending?.let{request->AlertDialog(onDismissRequest={creativePending=null},title={Text("Tạo "+request.kind.label.lowercase()+"?")},
       text={Text(when{request.kind.document->"Agent soạn nội dung dựa trên hội thoại"+(if(image!=null||source.isNotBlank()||documents.isNotEmpty())" và tệp đính kèm gửi tới DashScope" else "")+", rồi tạo tệp "+request.kind.extension+" trên máy.";request.kind==CreativeKind.VIDEO->"Wan tạo video 5 giây, 720p, 16:9. Tác vụ có thể tính phí và không hủy được phía máy chủ sau khi gửi.";else->"Qwen Image tạo 1 ảnh"+(if(request.edit)", dùng ảnh đính kèm." else ".")+" Có thể tính phí API."})},
       confirmButton={TextButton(onClick={
@@ -1478,10 +1515,17 @@ class AssistantActivity : ComponentActivity() {
           lastUser=requestText;answer="";prompt="";tokens=null
           startWork(notifyResult=true,initialMascot=MascotState.WORK){
             val recall=if(request.kind.document)withContext(Dispatchers.IO){try{agentWebStore.recall(owner,request.prompt,prior)}catch(e:CancellationException){throw e}catch(_:Exception){""}}else ""
-            val artifact=CreativeArtifacts.generate(this@AssistantActivity,cfg,request,input,prior,recall,attachedText,digest){status=it}
-            answer="Đã tạo "+artifact.kind.label.lowercase()+".\n\n"+CreativeArtifacts.marker(artifact)
-            history=history+ChatTurn(lastUser,answer)
-            clearAttachment()
+            try{
+              // Persist the original conversation before submitting paid work.
+              if(request.kind==CreativeKind.VIDEO)historyMutex.withLock{saveLocked()}
+              val artifact=CreativeArtifacts.generate(this@AssistantActivity,cfg,request,input,prior,recall,attachedText,digest,owner,requestText){status=it}
+              if(artifact.kind==CreativeKind.VIDEO)finishVideo(artifact,requestText)
+              else{
+                answer="Đã tạo "+artifact.kind.label.lowercase()+".\n\n"+CreativeArtifacts.marker(artifact)
+                history=history+ChatTurn(lastUser,answer)
+              }
+              clearAttachment()
+            }finally{if(request.kind==CreativeKind.VIDEO)refreshVideoJobs()}
           }
         }
       }){Text("Tạo")}},dismissButton={TextButton(onClick={creativePending=null}){Text("Hủy")}})}
@@ -1609,4 +1653,27 @@ class AssistantActivity : ComponentActivity() {
       )
     }
   }
+  @Composable private fun VideoRecoveryRow(job:VideoJob,enabled:Boolean,onRecover:()->Unit,onForget:()->Unit,inTasks:Boolean=false){
+    val downloaded=remember(job){CreativeArtifacts.file(this@AssistantActivity,job.artifact).isFile}
+    val knownOwner=agentWebConversations.any{it.id==job.owner}||activeConversationId==job.owner
+    AgentSettingsGroup{
+      Column(Modifier.fillMaxWidth().padding(12.dp)){
+        Text("Video chưa gắn vào chat",style=MaterialTheme.typography.titleSmall)
+        Text(job.question.take(100),style=MaterialTheme.typography.bodySmall)
+        Text(when{
+          downloaded->"Đã tải, chờ lưu vào hội thoại."
+          job.terminal.isNotBlank()->"Trạng thái máy chủ: "+job.terminal
+          job.task.isBlank()->"Chưa nhận được mã tác vụ; có thể đã tính phí. Không tự gửi lại."
+          else->"Đã lưu mã Wan. Có thể lấy lại trong thời hạn API."
+        },style=MaterialTheme.typography.bodySmall)
+        Row(horizontalArrangement=Arrangement.End,modifier=Modifier.fillMaxWidth()){
+          TextButton(enabled=enabled,onClick=onForget){Text("Bỏ theo dõi")}
+          if(downloaded||job.canQuery)TextButton(enabled=enabled,onClick=onRecover){
+            Text(if(inTasks&&knownOwner&&job.owner!=activeConversationId)"Mở chat" else if(!knownOwner)"Lấy lại vào chat này" else "Lấy lại video")
+          }
+        }
+      }
+    }
+  }
+
 }

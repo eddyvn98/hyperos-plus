@@ -75,7 +75,7 @@ internal object CreativeArtifacts {
       }}
     }finally{conn.disconnect()}
   }
-  suspend fun generate(ctx:Context,cfg:AiConfig,request:CreativeRequest,image:ByteArray?,history:List<ChatTurn> = emptyList(),recall:String="",documentText:String="",digest:SessionDigest=SessionDigest(),progress:suspend(String)->Unit):LocalArtifact{
+  suspend fun generate(ctx:Context,cfg:AiConfig,request:CreativeRequest,image:ByteArray?,history:List<ChatTurn> = emptyList(),recall:String="",documentText:String="",digest:SessionDigest=SessionDigest(),owner:String="",question:String=request.prompt,progress:suspend(String)->Unit):LocalArtifact{
     require(request.prompt.isNotBlank())
     val artifact=LocalArtifact(UUID.randomUUID().toString(),request.kind)
     val target=file(ctx,artifact);val tmp=File(target.parentFile,target.name+".partial")
@@ -120,32 +120,61 @@ internal object CreativeArtifacts {
           try{target.outputStream().use{check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it))}}finally{bitmap.recycle()}
         }
       }else{
-        require(request.prompt.length<=5000)
+        require(request.prompt.length<=5000&&owner.isNotBlank())
+        val initial=VideoJob(artifact.id,owner,question,origin(cfg),System.currentTimeMillis())
+        withContext(Dispatchers.IO){VideoRecovery.save(ctx,initial)}
         progress("Đang gửi yêu cầu tạo video Wan…")
         val body=JSONObject().put("model","wan2.7-t2v").put("input",JSONObject().put("prompt",request.prompt))
           .put("parameters",JSONObject().put("resolution","720P").put("ratio","16:9").put("duration",5).put("watermark",true))
         val submitted=json(cfg,"/api/v1/services/aigc/video-generation/video-synthesis",body,true)
         val task=submitted.getJSONObject("output").getString("task_id")
-        require(Regex("[A-Za-z0-9_-]{8,100}").matches(task))
-        withTimeout(20*60_000L){
-          while(true){
-            delay(15000)
-            val output=json(cfg,"/api/v1/tasks/"+task,null).getJSONObject("output")
-            when(output.getString("task_status")){
-              "PENDING","RUNNING"->progress("Wan đang tạo video…")
-              "SUCCEEDED"->{progress("Đang tải và kiểm tra video…");download(output.getString("video_url"),tmp,150L*1024*1024);break}
-              else->throw AiFailure("Tác vụ Wan không hoàn tất. Không tự gửi lại.")
-            }
-          }
-        }
-        withContext(Dispatchers.IO){
-          val retriever=MediaMetadataRetriever()
-          try{retriever.setDataSource(tmp.absolutePath);require((retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0)>0);require(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO)=="yes")}finally{retriever.release()}
-          check(tmp.renameTo(target))
-        }
+        require(VideoRecovery.validTask(task))
+        val job=initial.copy(task=task)
+        withContext(NonCancellable+Dispatchers.IO){VideoRecovery.save(ctx,job)}
+        pollVideo(ctx,cfg,job,tmp,target,progress)
+
       }
       check(target.length()>0);committed=true;return artifact
-    }finally{tmp.delete();if(!committed)target.delete()}
+    }finally{tmp.delete();if(!committed&&request.kind!=CreativeKind.VIDEO)target.delete()}
+  }
+  private suspend fun pollVideo(ctx:Context,cfg:AiConfig,job:VideoJob,tmp:File,target:File,progress:suspend(String)->Unit){
+    if(origin(cfg)!=job.origin)throw AiFailure("Dùng lại endpoint/workspace đã gửi tác vụ video.")
+    if(!job.canQuery||!VideoRecovery.validTask(job.task))throw AiFailure("Không có mã tác vụ có thể truy vấn. Không tự gửi lại.")
+    progress("Đang lấy kết quả video đã gửi…")
+    try{
+      withTimeout(20*60_000L){
+        while(true){
+          val output=json(cfg,"/api/v1/tasks/"+job.task,null).getJSONObject("output")
+          when(val state=output.getString("task_status")){
+            "PENDING","RUNNING"->{progress("Wan đang tạo video…");delay(15000)}
+            "SUCCEEDED"->{progress("Đang tải và kiểm tra video…");download(output.getString("video_url"),tmp,150L*1024*1024);break}
+            "FAILED","CANCELED","UNKNOWN"->{
+              withContext(Dispatchers.IO){VideoRecovery.save(ctx,job.copy(terminal=state))}
+              throw AiFailure("Tác vụ Wan: "+state+". Không tự gửi lại yêu cầu.")
+            }
+            else->throw AiFailure("Trạng thái video chưa được hỗ trợ. Có thể kiểm tra lại sau.")
+          }
+        }
+      }
+    }catch(e:TimeoutCancellationException){throw AiFailure("Chưa lấy được video trong lượt này. Mã tác vụ đã lưu, có thể lấy lại từ chat.")}
+    withContext(Dispatchers.IO){validateVideo(tmp);check(tmp.renameTo(target))}
+  }
+  private fun validateVideo(file:File){
+    val retriever=MediaMetadataRetriever()
+    try{
+      retriever.setDataSource(file.absolutePath)
+      require((retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0)>0)
+      require(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO)=="yes")
+    }finally{retriever.release()}
+  }
+  suspend fun recoverVideo(ctx:Context,cfg:AiConfig,job:VideoJob,progress:suspend(String)->Unit):LocalArtifact{
+    val target=file(ctx,job.artifact)
+    if(withContext(Dispatchers.IO){target.isFile&&target.length()>0}){
+      withContext(Dispatchers.IO){validateVideo(target)}
+      return job.artifact
+    }
+    val tmp=File(target.parentFile,target.name+".partial")
+    try{pollVideo(ctx,cfg,job,tmp,target,progress);return job.artifact}finally{tmp.delete()}
   }
   fun marker(artifact:LocalArtifact)="```ong-ui\n"+JSONObject().put("type","artifact").put("id",artifact.id).put("kind",artifact.kind.name.lowercase()).toString()+"\n```"
 }
