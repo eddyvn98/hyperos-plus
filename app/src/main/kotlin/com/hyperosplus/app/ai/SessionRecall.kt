@@ -28,9 +28,8 @@ internal object SessionRecall {
     if(explicit(query)||current.isEmpty())return true
     if(keys.size<=2)return true // a repeated topic alone does not prove a fact is present
     return current.none{turn->
-      val answer=terms(turn.assistant).intersect(keys)
       val asked=terms(turn.user).intersect(keys)
-      answer.size>=keys.size && asked.size>=keys.size-1
+      asked.size>=keys.size-1 && terms(turn.assistant).containsAll(keys)
     }
   }
   fun ftsTerm(term:String):String{

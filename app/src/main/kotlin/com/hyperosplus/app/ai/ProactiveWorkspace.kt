@@ -26,12 +26,14 @@ private fun ProactivePhase.label()=when(this){
   ProactivePhase.COMPLETE->"Đã hết lượt"
 }
 
-@Composable internal fun ProactiveWorkspace(enabled:Boolean,webEnabled:Boolean,onApproved:(String,String)->Boolean){
+@Composable internal fun ProactiveWorkspace(enabled:Boolean,webEnabled:Boolean,draft:String="",onDraftConsumed:()->Unit={},onApproved:(String,String)->Boolean){
   val ctx=LocalContext.current
   val scope=rememberCoroutineScope()
   var rules by remember{mutableStateOf(emptyList<ProactiveRule>())}
   var loaded by remember{mutableStateOf(false)}
   var editing by remember{mutableStateOf(false)}
+  var initial by remember{mutableStateOf("")}
+  LaunchedEffect(draft,enabled,loaded){if(draft.isNotBlank()&&enabled&&loaded){initial=draft;editing=true;onDraftConsumed()}}
   var busy by remember{mutableStateOf(false)}
   var notice by remember{mutableStateOf("")}
   var selected by remember{mutableStateOf<String?>(null)}
@@ -43,7 +45,7 @@ private fun ProactivePhase.label()=when(this){
     try{rules=withContext(Dispatchers.IO){ProactiveStore(ctx).use{it.list()}};loaded=true}
     catch(e:CancellationException){throw e}catch(_:Exception){notice="Không đọc được lịch. Dữ liệu vẫn được giữ."}
   }
-  LaunchedEffect(Unit){while(isActive){reload();delay(3000)}}
+  LaunchedEffect(Unit){while(isActive){reload();delay(if(rules.any{it.phase==ProactivePhase.RUNNING})3000 else 15000)}}
   fun mutate(action:suspend()->String){
     if(busy)return
     busy=true
@@ -58,7 +60,7 @@ private fun ProactivePhase.label()=when(this){
       Text("Mimi chủ động",style=MaterialTheme.typography.titleLarge)
       Text("Báo cáo theo lịch và theo dõi trang công khai. WorkManager có thể chạy khi chat đóng; thời gian là gần đúng, tùy Android, mạng và pin.",style=MaterialTheme.typography.bodySmall)
       Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-        Button(enabled=enabled&&loaded&&!busy,onClick={editing=true}){Text("Tạo lịch")}
+        Button(enabled=enabled&&loaded&&!busy,onClick={initial="";editing=true}){Text("Tạo lịch")}
         TextButton(enabled=!busy,onClick={mutate{withContext(Dispatchers.IO){ProactiveWorker.kick(ctx)};"Đã yêu cầu kiểm tra lịch đến hạn."}}){Text("Kiểm tra lịch")}
       }
       if(!loaded||busy)LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -100,7 +102,7 @@ private fun ProactivePhase.label()=when(this){
       if(rules.isNotEmpty())TextButton(enabled=!busy,onClick={clear=true}){Text("Xóa toàn bộ lịch và báo cáo")}
     }
   }
-  if(editing)ProactiveEditor(webEnabled,onDismiss={editing=false}){rule->
+  if(editing)ProactiveEditor(webEnabled,initial,onDismiss={editing=false;initial=""}){rule->
     editing=false
     mutate{
       withContext(Dispatchers.IO){ProactiveStore(ctx).use{it.add(rule)}}
@@ -154,11 +156,11 @@ private fun ProactivePhase.label()=when(this){
 
 private data class ApprovedConfig(val binding:String,val model:String,val effort:String)
 
-@Composable private fun ProactiveEditor(webEnabled:Boolean,onDismiss:()->Unit,onSave:(ProactiveRule)->Unit){
+@Composable private fun ProactiveEditor(webEnabled:Boolean,initial:String="",onDismiss:()->Unit,onSave:(ProactiveRule)->Unit){
   val ctx=LocalContext.current
-  var kind by remember{mutableStateOf(ProactiveKind.AI_REPORT)}
-  var title by remember{mutableStateOf("")}
-  var prompt by remember{mutableStateOf("")}
+  var kind by remember(initial){mutableStateOf(if(initial.isNotBlank()&&webEnabled&&WebResearchPolicy.requested(initial))ProactiveKind.WEB_REPORT else ProactiveKind.AI_REPORT)}
+  var title by remember(initial){mutableStateOf(initial.take(100))}
+  var prompt by remember(initial){mutableStateOf(initial)}
   var url by remember{mutableStateOf("")}
   var keyword by remember{mutableStateOf("")}
   var start by remember{mutableStateOf("0")}
@@ -184,6 +186,7 @@ private data class ApprovedConfig(val binding:String,val model:String,val effort
   val permitted=candidate!=null&&runCatching{ProactivePolicy.validate(candidate)}.isSuccess
   AlertDialog(onDismissRequest=onDismiss,title={Text("Tạo tác vụ chủ động")},
     text={Column(Modifier.heightIn(max=480.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
+      if(initial.isNotBlank())Text("Đề xuất từ chat. Chọn loại, thời gian và số lượt phù hợp; chưa tạo hoặc bật lịch.",style=MaterialTheme.typography.bodySmall)
       OutlinedTextField(title,{title=it.take(100);approved=false},label={Text("Tên tác vụ")},modifier=Modifier.fillMaxWidth())
       Box{
         OutlinedButton(onClick={open=true},modifier=Modifier.fillMaxWidth()){Text(kind.label+" ⌄")}

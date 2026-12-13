@@ -151,6 +151,8 @@ class AssistantActivity : ComponentActivity() {
   private var voiceConsent by mutableStateOf(false)
   private var showConnectionAdvanced by mutableStateOf(false)
   private var webEnabled by mutableStateOf(false)
+  private var autoFastModel by mutableStateOf(false)
+  private var scheduleDraft by mutableStateOf("")
   private var mediaPending by mutableStateOf<Pair<String,Boolean>?>(null)
   private var mediaQuestion by mutableStateOf("")
   private var appReadPending by mutableStateOf<Pair<String,List<String>>?>(null)
@@ -303,6 +305,7 @@ class AssistantActivity : ComponentActivity() {
     themeMode = agentWebPrefs.getString("theme", "system") ?: "system"
     startRecent = agentWebPrefs.getBoolean("start_recent", true)
     webEnabled = agentWebPrefs.getBoolean("web_research", false)
+    autoFastModel = agentWebPrefs.getBoolean("auto_fast_model", false)
     completionAlerts=TaskNotifications.enabled(this)
     completionAvailable=TaskNotifications.available(this)
     loadAgentWebHistory(intent.action in setOf(Intent.ACTION_SEND, Intent.ACTION_PROCESS_TEXT))
@@ -755,12 +758,16 @@ class AssistantActivity : ComponentActivity() {
     if(user.length>AiPolicy.MAX_TEXT){status="Yêu cầu vượt dung lượng nhập hiện tại. Tách thành các lượt; nội dung vẫn trong ô nhập.";return}
     if(attachmentLabel.isNotBlank()&&image==null&&source.isBlank()&&documents.isEmpty()){status="Tệp chưa đọc được. Bỏ đính kèm hoặc chọn lại.";return}
     val hasAttachment=image!=null||source.isNotBlank()||documents.isNotEmpty()
-    val deviceOrMedia=ComputerPolicy.requested(user)||ChatIntent.capture(user)||ChatIntent.localSearch(user)||ChatIntent.videoQuery(user)!=null||ChatIntent.nativeAction(user)||MediaPolicy.fromPrompt(user)!=null||CreativeArtifacts.route(user,image!=null)!=null||AppReadPolicy.targets(user).isNotEmpty()
+    val scheduleSuggested=!hasAttachment&&UnifiedRouting.scheduleSuggestion(user)
+    val deviceOrMedia=scheduleSuggested||ComputerPolicy.requested(user)||ChatIntent.capture(user)||ChatIntent.localSearch(user)||ChatIntent.videoQuery(user)!=null||ChatIntent.nativeAction(user)||MediaPolicy.fromPrompt(user)!=null||CreativeArtifacts.route(user,image!=null)!=null||AppReadPolicy.targets(user).isNotEmpty()
     if(parallelBusy()){
       if(user.isBlank()||activeRun()?.stopped==true||activeRun()?.finishing==true)return
       if(deviceOrMedia||hasAttachment){status="Yêu cầu dùng công cụ này cần gửi sau khi chat hiện tại kết thúc.";return}
       val cfg=config()?:return
       enqueueChat(user,cfg);return
+    }
+    if(scheduleSuggested){
+      scheduleDraft=user;page=Page.AUTOMATION;return
     }
     if(ComputerPolicy.requested(user)){
       if(hasAttachment){status="Computer Use không nhận tệp đính kèm. Bỏ đính kèm trước.";return}
@@ -910,7 +917,8 @@ class AssistantActivity : ComponentActivity() {
     history=run.history;sessionDigest=run.digest;lastUser=run.user;answer=run.answer;tokens=run.tokens;status=run.status;mascotState=run.mascot
   }
   private fun enqueueChat(user:String,cfg:AiConfig){
-    submitBackground(QueuedChat(java.util.UUID.randomUUID().toString(),user,cfg,webEnabled))
+    val selected=UnifiedRouting.config(cfg,user,autoFastModel)
+    submitBackground(QueuedChat(java.util.UUID.randomUUID().toString(),user,selected,webEnabled))
   }
   private fun submitBackground(request:QueuedChat,consumeDraft:Boolean=true):Boolean{
     if(!agentWebHistoryReady||historyChanging||busy||recording||captureRunning||capturePending||AgentSession.running.value)return false
@@ -1482,6 +1490,14 @@ class AssistantActivity : ComponentActivity() {
                         }
                         Switch(webEnabled,{ value -> webEnabled=value;agentWebPrefs.edit().putBoolean("web_research",value).apply() },enabled=enabled)
                       }
+                      SettingsDivider()
+                      Row(Modifier.fillMaxWidth().padding(16.dp),verticalAlignment=Alignment.CenterVertically){
+                        Column(Modifier.weight(1f)){
+                          Text("Tự chọn model nhanh")
+                          Text("Chỉ lời chào hoặc lệnh dịch ngắn dùng Qwen Flash mức Low. Không đổi model cho nhiệm vụ phức tạp hay High/Max.",style=MaterialTheme.typography.bodySmall)
+                        }
+                        Switch(autoFastModel,{value->autoFastModel=value;agentWebPrefs.edit().putBoolean("auto_fast_model",value).apply()},enabled=enabled)
+                      }
                     }
                   }
                   AgentSettingsSection.CONNECTION -> {
@@ -1579,7 +1595,8 @@ class AssistantActivity : ComponentActivity() {
                 }
               }
               Page.AUTOMATION -> {
-                ProactiveWorkspace(localTools,webEnabled){goal,data->
+                RuntimeDiagnosticsPanel()
+                ProactiveWorkspace(localTools,webEnabled,scheduleDraft,{scheduleDraft=""}){goal,data->
                   val cfg=config()
                   if(cfg==null||!localTools)false else{
                     val q="agent: "+goal
@@ -1604,6 +1621,7 @@ class AssistantActivity : ComponentActivity() {
                     AgentSettingsGroup{
                       Column(Modifier.fillMaxWidth().padding(12.dp)){
                         Text(run.user.ifBlank{"Đang chuẩn bị yêu cầu"}.take(120),style=MaterialTheme.typography.titleSmall)
+                        if(run.routeLabel.isNotBlank())Text(run.routeLabel,style=MaterialTheme.typography.labelSmall)
                         Text(run.status.ifBlank{run.mascot.label}+(if(run.pending.isNotEmpty())" · "+run.pending.size+" chờ" else ""),style=MaterialTheme.typography.bodySmall)
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End){
                           TextButton(onClick={AgentBackground.stop(run.owner)},enabled=!run.finishing){Text("Dừng")}

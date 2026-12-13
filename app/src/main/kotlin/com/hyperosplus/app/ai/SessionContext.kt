@@ -58,7 +58,9 @@ internal object SessionContext {
     // Per-request budget, separate from the 400k persistent compaction threshold.
     val budget=((if(hasImage)48_000 else 100_000)-weight(prompt)-weight(system)).coerceAtLeast(0)
     if(budget==0)return Selection(emptyList(),"")
-    val total=history.sumOf{weight(it).toLong()}
+    // Stop counting as soon as the request budget is exceeded; avoid encoding every old turn on each reply.
+    var total=0L
+    for(i in history.indices.reversed()){total+=weight(history[i]);if(total>budget-256L)break}
     if(total<=budget-256L)return Selection(history,"")
     val recentBudget=budget*3/4
     val selected=mutableListOf<ChatTurn>();var used=0;var boundary=history.size

@@ -10,22 +10,14 @@ internal data class TaskCheckpoint(
     if(!canRetry||cfg.textModel!=model||AiPolicy.endpoint(cfg.endpoint)!=endpoint)return null
     val creative=if(kind in setOf("document","image"))CreativeArtifacts.route(question,false)?:return null else null
     if(creative!=null&&(creative.kind==CreativeKind.VIDEO||creative.edit))return null
-    return QueuedChat(id,question,cfg,web,creative=creative)
+    val route=when(kind){
+      "chat"->AgentRoute.CHAT;"browser"->AgentRoute.BROWSER;"browser-agent"->AgentRoute.BROWSER_AGENT;"skill"->AgentRoute.SKILL;"graph"->AgentRoute.GRAPH;else->null
+    }
+    return QueuedChat(id,question,cfg,web,creative=creative,restoredRoute=route)
   }
   companion object{
     fun of(owner:String,r:QueuedChat,stage:String):TaskCheckpoint{
-      val kind=when{
-        r.appReadParts.isNotEmpty()||r.image!=null||r.documentText.isNotBlank()||r.input!=r.user->"attachment"
-        r.recovery!=null||r.creative?.kind==CreativeKind.VIDEO->"video"
-        r.plain&&BrowserAgent.requested(r.user)->"browser-agent"
-        r.plain&&PublicPageBrowser.requested(r.user)->"browser"
-        r.plain&&GeneralSkillEngine.requested(r.user)->"skill"
-        r.researchRecovery!=null||(r.plain&&DeepResearch.requested(r.user))->"research"
-        r.creative?.kind?.document==true->"document"
-        r.creative?.kind==CreativeKind.IMAGE->"image"
-        r.plain&&AgentGraph.requested(r.user)->"graph"
-        else->"chat"
-      }
+      val kind=UnifiedRouting.route(r).name.lowercase(java.util.Locale.ROOT).replace('_','-')
       return TaskCheckpoint(r.id,owner,r.user,kind,stage,r.config.textModel,AiPolicy.endpoint(r.config.endpoint).orEmpty(),r.web)
     }
   }
