@@ -1,3 +1,4 @@
 <resources>
-    <string name="app_name">HyperOS Plus</string>
+    <string name="app_name">HyperOS Plus Tools</string>
+    <string name="quick_tools_tile">Quick Tools</string>
 </resources>

@@ -8,11 +8,11 @@ android {
   namespace = "com.hyperosplus.app"
   compileSdk = 36
   defaultConfig {
-    applicationId = "com.hyperosplus.app"
+    applicationId = "com.hyperosplus.quicktools"
     minSdk = 33
     targetSdk = 33
     versionCode = 1
-    versionName = "0.1.0-alpha01"
+    versionName = "0.1.0-quicktools01"
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
