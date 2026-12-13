@@ -179,7 +179,9 @@ class IslandForegroundService : Service() {
       ACTION_STOP -> stopIsland()
       ACTION_START -> {
         // Only an explicit Start arms future recovery.
-        recoveryStore.setArmed(true)
+        if (!recoveryStore.setArmed(true)) {
+          android.util.Log.w("HyperIsland", "Could not persist recovery start state")
+        }
         enterRunning()
       }
       ACTION_BOOT, null -> {
@@ -397,7 +399,9 @@ class IslandForegroundService : Service() {
   }
 
   private fun stopIsland() {
-    recoveryStore.setArmed(false)
+    if (!recoveryStore.setArmed(false)) {
+      android.util.Log.w("HyperIsland", "Could not persist recovery stop state")
+    }
     mediaMonitor.stop()
     activeTicket = null
     activeKind = null

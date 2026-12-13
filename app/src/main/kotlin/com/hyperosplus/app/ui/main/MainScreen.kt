@@ -91,6 +91,9 @@ fun MainScreen() {
   val serviceMode by IslandForegroundService.serviceMode.collectAsStateWithLifecycle()
   val isRunning = serviceMode == IslandServiceMode.RUNNING
   val isPreviewing = serviceMode == IslandServiceMode.PREVIEW_ONLY
+  androidx.compose.runtime.LaunchedEffect(serviceMode) {
+    recovery = recoveryStore.read()
+  }
   val listenerConnected by NotificationIslandBridge.connected.collectAsStateWithLifecycle()
   var hasListenerAccess by remember { mutableStateOf(NotificationIslandBridge.hasAccess(appContext)) }
 
@@ -158,6 +161,11 @@ fun MainScreen() {
         onBoot = { value ->
           recoveryError = !recoveryStore.setBootRecovery(value)
           recovery = recoveryStore.read()
+        },
+        onDisarm = {
+          recoveryError = !recoveryStore.setArmed(false)
+          recovery = recoveryStore.read()
+          runCatching { IslandForegroundService.refreshRecoveryPolicy(appContext) }
         },
         onBatterySettings = {
           runCatching {
@@ -799,6 +807,7 @@ private fun BackgroundCompatibilitySettings(
   writeFailed: Boolean,
   onRestart: (Boolean) -> Unit,
   onBoot: (Boolean) -> Unit,
+  onDisarm: () -> Unit,
   onBatterySettings: () -> Unit,
   onAppSettings: () -> Unit,
 ) {
@@ -809,6 +818,7 @@ private fun BackgroundCompatibilitySettings(
     fun label(value: Boolean) = if (value) "Yes" else "No"
     Text(
       text = "Service running: ${label(running)}\n" +
+        "Recovery armed: ${label(recovery.armed)}\n" +
         "Android background restricted: ${label(environment.backgroundRestricted)}\n" +
         "Battery optimization exemption: ${label(environment.batteryExempt)}",
       style = MaterialTheme.typography.bodyMedium,
@@ -821,6 +831,11 @@ private fun BackgroundCompatibilitySettings(
         "No watchdog or automatic battery-setting changes are used.",
       style = MaterialTheme.typography.bodySmall,
     )
+    if (!running && recovery.armed) {
+      OutlinedButton(onClick = onDisarm, modifier = Modifier.fillMaxWidth()) {
+        Text("Disarm recovery")
+      }
+    }
     if (writeFailed) Text("Could not save recovery settings.", color = MaterialTheme.colorScheme.error)
     OutlinedButton(onClick = onBatterySettings, modifier = Modifier.fillMaxWidth()) {
       Text("Battery optimization settings")

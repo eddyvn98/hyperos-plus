@@ -5,7 +5,7 @@ Do not merge until all predecessor regressions and this round are reviewed.
 
 ## Policy
 - Both process recovery and reboot recovery default OFF, separately opt-in.
-- Explicit Start arms recovery; explicit Stop and overlay permission loss disarm it. Preview does not arm it. App opening does not start a service.
+- Explicit Start arms recovery; explicit Stop and overlay permission loss disarm it. Preview does not arm it. App opening does not start a service. When the service is stopped but recovery remains armed, a Disarm recovery button is available.
 - START_STICKY only for armed, opted-in RUNNING service with allowed overlay and notifications and no Android background restriction. Null intent is never treated as explicit Start.
 - BOOT_COMPLETED receiver (not direct-boot aware, not exported) attempts recovery only when opted in and armed, with current permissions and Android restrictions checked both in receiver and service.
 - No retry loop, alarm, WorkManager, wake lock, battery optimization exemption request, hidden MIUI API, root, Accessibility, Internet, or system modification.
