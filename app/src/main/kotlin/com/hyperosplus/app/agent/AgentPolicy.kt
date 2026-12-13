@@ -9,6 +9,9 @@ internal data class Decision(val action: SearchAction, val id: Int? = null)
 
 internal object AgentPolicy {
   const val TARGET = "com.google.android.youtube"
+  const val MORPHE = "app.morphe.android.youtube"
+  val VIDEO_TARGETS = setOf(MORPHE,TARGET)
+  fun resourceId(id:String,target:String):String = if(target==MORPHE && id.startsWith("$MORPHE:id/")) id.replaceFirst(MORPHE,TARGET) else id
   const val MAX_STEPS = 10
   const val MAX_DURATION_MS = 90_000L
   const val MAX_QUERY = 160

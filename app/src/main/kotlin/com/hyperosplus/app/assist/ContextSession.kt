@@ -73,6 +73,8 @@ internal class ContextSession(private val ctx: Context) : VoiceInteractionSessio
   }
 
   override fun onShow(args: Bundle?, showFlags: Int) {
+    com.hyperosplus.app.agent.AgentSession.service?.pauseRead("Đã tạm dừng vì bạn gọi trợ lý.")
+    com.hyperosplus.app.agent.AgentSession.service?.stopTask("Đã dừng vì bạn gọi trợ lý.")
     super.onShow(args, showFlags)
     reset()
     shown = true

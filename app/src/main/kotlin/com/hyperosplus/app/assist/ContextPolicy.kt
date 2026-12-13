@@ -11,6 +11,8 @@ internal object ContextPolicy {
     "com.google.android.apps.maps" to "Google Maps",
     "app.morphe.android.youtube" to "Morphe",
     "com.zhiliaoapp.musically" to "TikTok",
+    "com.facebook.katana" to "Facebook",
+    "com.twitter.android" to "X",
   )
   private val secret = Regex("(?i)(password|passcode|one.time password|verification code|security code|\\botp\\b|seed phrase|private key|recovery phrase|mật khẩu|mã xác (minh|thực)|mã khôi phục|thanh toán|chuyển tiền|internet banking|wallet address|bank account|crypto wallet|credit card)")
   fun permits(pkg: String?) = pkg != null && pkg in apps

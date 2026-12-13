@@ -8,7 +8,7 @@ internal enum class AgentSkill(val id: String, val title: String, val descriptio
   VOICE("voice", "Giọng nói", "Ghi âm tối đa 30 giây và nhận dạng bằng DashScope.", "VOICE"),
   SEARCH("search", "Tìm kiếm local", "Tìm ứng dụng và nội dung trong tài liệu đã chọn trên máy.", "SEARCH"),
   PHONE("phone", "Phone Agent", "Kế hoạch từng bước, nhắc việc và bản nháp có xác nhận.", "AGENT"),
-  COMPUTER("computer", "YouTube Agent", "Tìm kiếm YouTube bằng Accessibility sau xác nhận từng tác vụ.", "COMPUTER"),
+  COMPUTER("computer", "Thao tác ứng dụng", "Ưu tiên Morphe; đọc màn hình ứng dụng đã chọn sau xác nhận.", "COMPUTER"),
   ;
 
   companion object {

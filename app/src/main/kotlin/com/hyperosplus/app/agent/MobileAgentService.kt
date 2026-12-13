@@ -38,12 +38,14 @@ internal object AgentSession {
 class MobileAgentService : AccessibilityService() {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private var job: Job? = null
+  private val reader by lazy { AppReadController(this,scope) { unlocked() && AgentSession.service===this } }
+  private var videoTarget=AgentPolicy.MORPHE
   private var watchdog: Job? = null
   private var taskId: String? = null
   private var registered = false
   private val screenReceiver = object : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-      if (intent.action == Intent.ACTION_SCREEN_OFF) stopTask("Đã dừng vì màn hình tắt.")
+      if (intent.action == Intent.ACTION_SCREEN_OFF) { stopTask("Đã dừng vì màn hình tắt.");reader.cancel() }
     }
   }
 
@@ -58,9 +60,10 @@ class MobileAgentService : AccessibilityService() {
     }
   }
   override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-    // Never inspect or retain events. Read the active root only inside an explicit task.
+    // Never retain event content. The explicit reader checks only active-window package changes.
+    if(event?.eventType==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)reader.windowChanged()
   }
-  override fun onInterrupt() { stopTask("Android đã ngắt Agent.") }
+  override fun onInterrupt() { stopTask("Android đã ngắt Agent.");reader.cancel() }
   override fun onUnbind(intent: Intent?): Boolean { detach(); return super.onUnbind(intent) }
   override fun onDestroy() {
     detach()
@@ -70,6 +73,7 @@ class MobileAgentService : AccessibilityService() {
   }
   private fun detach() {
     stopTask("Accessibility đã ngắt.")
+    reader.cancel()
     if (AgentSession.service === this) {
       AgentSession.service = null
       AgentSession.connected.value = false
@@ -82,9 +86,14 @@ class MobileAgentService : AccessibilityService() {
     getSystemService(NotificationManager::class.java).getNotificationChannel(CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE &&
     AgentSession.service === this
 
+  internal fun startRead(owner:String,instruction:String,packages:List<String>)=reader.start(owner,instruction,packages)
+  internal fun resumeRead()=reader.resume()
+  internal fun pauseRead(reason:String="Đã tạm dừng để bạn điều khiển.")=reader.pause(reason)
+  internal fun cancelRead()=reader.cancel()
   /** Called only by the foreground Activity after a visible user confirmation. */
-  internal fun startTask(config: AiConfig, query: String, launch: () -> Boolean): Boolean {
-    if (job != null || !available() || !AgentPolicy.validQuery(query)) return false
+  internal fun startTask(config: AiConfig, query: String, target:String=AgentPolicy.TARGET, launch: () -> Boolean): Boolean {
+    if (job != null || AgentSession.running.value || !available() || !AgentPolicy.validQuery(query) || target !in AgentPolicy.VIDEO_TARGETS) return false
+    videoTarget=target
     val id = UUID.randomUUID().toString()
     taskId = id
     AgentSession.running.value = true
@@ -108,6 +117,10 @@ class MobileAgentService : AccessibilityService() {
           AgentSession.running.value = false
           AgentSession.status.value = result
           notificationManager().cancel(NOTIFICATION)
+          if(result.startsWith("Đã gửi tìm kiếm") && unlocked() && rootInActiveWindow?.packageName?.toString()==videoTarget){
+            runCatching { startActivity(Intent(this@MobileAgentService,com.hyperosplus.app.ai.AssistantActivity::class.java)
+              .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)) }
+          }
         }
       }
     }
@@ -116,7 +129,7 @@ class MobileAgentService : AccessibilityService() {
     watchdog = scope.launch {
       delay(4500) // bounded launch transition; task itself separately checks the active root
       while (taskId == id && isActive) {
-        val inScope = runCatching { available() && rootInActiveWindow?.packageName?.toString() == AgentPolicy.TARGET }.getOrDefault(false)
+        val inScope = runCatching { available() && rootInActiveWindow?.packageName?.toString() == videoTarget }.getOrDefault(false)
         if (!inScope) { stopTask("Đã dừng khi rời YouTube hoặc mất quyền.", id); break }
         delay(350)
       }
@@ -156,7 +169,7 @@ class MobileAgentService : AccessibilityService() {
           .setSmallIcon(R.drawable.ic_quick_tools).setContentTitle("HyperOS AI · Agent")
           .setContentText(text).setOngoing(true).setOnlyAlertOnce(true)
           .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setContentIntent(open)
-          .addAction(0, "Dừng", stop).build())
+          .addAction(0, "Mở chat", open).addAction(0, "Dừng", stop).build())
         true
       }
     }
@@ -168,7 +181,7 @@ class MobileAgentService : AccessibilityService() {
   private fun snapshot(query: String): Snapshot? {
     if (!available()) return null
     val root = rootInActiveWindow ?: return null
-    if (root.packageName?.toString() != AgentPolicy.TARGET) return null
+    if (root.packageName?.toString() != videoTarget) return null
     val queue = ArrayDeque<AccessibilityNodeInfo>()
     queue.add(root)
     val controls = mutableListOf<Control>()
@@ -178,9 +191,9 @@ class MobileAgentService : AccessibilityService() {
     while (queue.isNotEmpty()) {
       if (++visited > 400) return null // incomplete inspection fails closed
       val node = queue.removeFirst()
-      if (node.packageName?.toString() != AgentPolicy.TARGET) return null
+      if (node.packageName?.toString() != videoTarget) return null
       if (node.isPassword) return null
-      val id = node.viewIdResourceName.orEmpty()
+      val id = AgentPolicy.resourceId(node.viewIdResourceName.orEmpty(),videoTarget)
       val desc = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
       val label = if (node.isEditable) "" else node.text?.toString()?.trim()?.lowercase().orEmpty()
       // Reject known sensitive or transactional windows before any model call.
@@ -285,7 +298,12 @@ class MobileAgentService : AccessibilityService() {
 class AgentStopReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
     val data = intent.data ?: return
-    if (data.scheme == "hyperos-ai" && data.authority == "stop")
-      data.lastPathSegment?.let { AgentSession.service?.stopTask(expected = it) }
+    if(data.scheme!="hyperos-ai")return
+    val id=data.lastPathSegment ?: return
+    when(data.authority){
+      "stop" -> AgentSession.service?.stopTask(expected=id)
+      "read-pause" -> if(AppReadSession.state.value?.id==id)AgentSession.service?.pauseRead()
+      "read-cancel" -> if(AppReadSession.state.value?.id==id)AgentSession.service?.cancelRead()
+    }
   }
 }

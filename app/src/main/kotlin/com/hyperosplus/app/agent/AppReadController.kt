@@ -1,0 +1,164 @@
+package com.hyperosplus.app.agent
+
+import android.accessibilityservice.AccessibilityService
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Intent
+import android.net.Uri
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.core.app.NotificationCompat
+import com.hyperosplus.app.R
+import com.hyperosplus.app.ai.AssistantActivity
+import com.hyperosplus.app.ai.Reminders
+import com.hyperosplus.app.assist.ContextPolicy
+import com.hyperosplus.app.memory.MemoryPolicy
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import java.util.UUID
+
+internal data class AppReadTask(
+  val id:String=UUID.randomUUID().toString(),val owner:String,val instruction:String,val packages:List<String>,
+  val collected:List<Pair<String,String>> = emptyList(),val next:Int=0,
+  val phase:String="paused",val status:String="Chưa chạy"
+)
+internal object AppReadSession {
+  val state=MutableStateFlow<AppReadTask?>(null)
+}
+
+/** Explicit foreground-only launch authority. No generic click, text injection, coordinates or credential access. */
+internal class AppReadController(private val service:AccessibilityService,private val scope:CoroutineScope,
+  private val allowed:()->Boolean){
+  private var job:Job?=null
+  private var generation=0L
+  private var target:String?=null
+  private var observed=false
+  private fun nm()=service.getSystemService(NotificationManager::class.java)
+  fun start(owner:String,instruction:String,packages:List<String>):Boolean{
+    if(job!=null||AgentSession.running.value||!allowed()||!Reminders.allowed(service)||
+      packages.isEmpty()||packages.size>AppReadPolicy.MAX_APPS||packages.any{!AppReadPolicy.permitted(it)})return false
+    AppReadSession.state.value=AppReadTask(owner=owner,instruction=instruction.take(1500),packages=packages.distinct())
+    return resume()
+  }
+  fun resume():Boolean{
+    val task=AppReadSession.state.value ?: return false
+    if(job!=null||AgentSession.running.value||task.phase!="paused"||!allowed()||!Reminders.allowed(service))return false
+    val ticket=++generation
+    val initial=task.copy(phase="running",status="Đang mở ứng dụng…")
+    AppReadSession.state.value=initial;AgentSession.running.value=true
+    if(!notify(initial,true)){pause("Không có thông báo điều khiển.");return false}
+    val started=scope.launch(start=CoroutineStart.LAZY){
+      var current=initial
+      try {
+        while(current.next<current.packages.size){
+          ensureActive()
+          if(ticket!=generation||!allowed())return@launch
+          val pkg=current.packages[current.next]
+          val name=AppReadPolicy.apps.getValue(pkg)
+          target=pkg;observed=false
+          current=current.copy(status="Đang đọc "+name)
+          AppReadSession.state.value=current
+          if(!notify(current,true)){pause("Mất thông báo điều khiển.");return@launch}
+          val launch=service.packageManager.getLaunchIntentForPackage(pkg)
+          if(launch==null){
+            current=current.copy(collected=current.collected+(name to "Ứng dụng chưa cài hoặc không mở được."),next=current.next+1)
+            AppReadSession.state.value=current;continue
+          }
+          try{service.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))}
+          catch(_:RuntimeException){pause("Android không cho mở "+name+".");return@launch}
+          var ready=false
+          repeat(12){
+            delay(250)
+            if(ticket!=generation||!allowed())return@launch
+            if(service.rootInActiveWindow?.packageName?.toString()==pkg){ready=true;observed=true;return@repeat}
+          }
+          if(!ready||service.rootInActiveWindow?.packageName?.toString()!=pkg){
+            pause("Không xác minh được cửa sổ "+name+".");return@launch
+          }
+          // Only one visible window; do not scroll into hidden conversations or click buttons.
+          val text=snapshot(pkg)
+          if(ticket!=generation||!allowed())return@launch
+          if(text==null){pause("Màn hình "+name+" không an toàn hoặc không đọc được. Hãy mở đúng nội dung rồi tiếp tục.");return@launch}
+          current=current.copy(collected=current.collected+(name to text),next=current.next+1)
+          AppReadSession.state.value=current
+        }
+        if(ticket==generation){
+          val done=current.copy(phase="review",status="Đã thu nội dung hiển thị. Xem lại trước khi gửi AI.")
+          AppReadSession.state.value=done;AgentSession.running.value=false;job=null
+          notify(done,false)
+          // Best-effort return only when still on the last explicitly selected app.
+          if(allowed()&&target!=null&&service.rootInActiveWindow?.packageName?.toString()==target){
+            runCatching{service.startActivity(Intent(service,AssistantActivity::class.java)
+              .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))}
+          }
+        }
+      }catch(e:CancellationException){throw e}
+      catch(_:Exception){if(ticket==generation)pause("Không đọc được ứng dụng.")}
+      finally{if(ticket==generation){job=null;AgentSession.running.value=false;target=null;observed=false}}
+    }
+    job=started;started.start();return true
+  }
+  fun windowChanged(){
+    if(job?.isActive!=true||!observed)return
+    val root=service.rootInActiveWindow?.packageName?.toString() ?: return
+    if(root!=target)pause("Đã nhường màn hình khi bạn chuyển ứng dụng.")
+  }
+  fun pause(reason:String){
+    val task=AppReadSession.state.value ?: return
+    if(task.phase!="running")return
+    generation++;job?.cancel();job=null;target=null;observed=false
+    AgentSession.running.value=false
+    val paused=task.copy(phase="paused",status=reason)
+    AppReadSession.state.value=paused;notify(paused,false)
+  }
+  fun cancel(){
+    if(job!=null){generation++;job?.cancel();job=null;AgentSession.running.value=false}
+    target=null;observed=false
+    AppReadSession.state.value=null;nm().cancel(NOTIFICATION)
+  }
+  private fun snapshot(pkg:String):String?{
+    if(!allowed())return null
+    val root=service.rootInActiveWindow ?: return null
+    if(root.packageName?.toString()!=pkg)return null
+    val queue=ArrayDeque<AccessibilityNodeInfo>();queue.add(root)
+    val lines=linkedSetOf<String>();var count=0;var length=0
+    while(queue.isNotEmpty()){
+      if(++count>500)return null
+      val node=queue.removeFirst()
+      if(node.packageName?.toString()!=pkg||node.isPassword)return null
+      if(node.isVisibleToUser){
+        val resource=node.viewIdResourceName.orEmpty()
+        if(ContextPolicy.sensitive(resource)||Regex("(?i)(password|sign_in|payment|purchase|verification)").containsMatchIn(resource))return null
+        val values=listOf(node.text?.toString().orEmpty(),node.contentDescription?.toString().orEmpty())
+        for(raw in values){
+          val text=raw.trim()
+          if(text.isBlank())continue
+          if(ContextPolicy.sensitive(text)||!MemoryPolicy.safe(text))return null
+          if(!node.isEditable&&text.length<=500&&length+text.length+1<=AppReadPolicy.MAX_TEXT&&lines.add(text))length+=text.length+1
+        }
+      }
+      if(node.childCount>500||count+queue.size+node.childCount>500)return null
+      for(i in 0 until node.childCount)node.getChild(i)?.let(queue::add)
+    }
+    return lines.joinToString("\n").ifBlank { null }
+  }
+  private fun notify(task:AppReadTask,running:Boolean):Boolean=try{
+    if(!Reminders.allowed(service))false else{
+      nm().createNotificationChannel(NotificationChannel(CHANNEL,"Agent · Điều khiển app",NotificationManager.IMPORTANCE_LOW))
+      if(nm().getNotificationChannel(CHANNEL)?.importance==NotificationManager.IMPORTANCE_NONE)false else{
+        val open=PendingIntent.getActivity(service,211,Intent(service,AssistantActivity::class.java)
+          .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val pause=PendingIntent.getBroadcast(service,212,Intent(service,AgentStopReceiver::class.java)
+          .setData(Uri.parse("hyperos-ai://read-pause/"+task.id)),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val cancel=PendingIntent.getBroadcast(service,213,Intent(service,AgentStopReceiver::class.java)
+          .setData(Uri.parse("hyperos-ai://read-cancel/"+task.id)),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        nm().notify(NOTIFICATION,NotificationCompat.Builder(service,CHANNEL).setSmallIcon(R.drawable.ic_quick_tools)
+          .setContentTitle("HyperOS AI · Đọc ứng dụng").setContentText(task.status).setOnlyAlertOnce(true)
+          .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setOngoing(running).setContentIntent(open)
+          .addAction(0,"Mở chat",open).apply{if(running)addAction(0,"Tạm dừng",pause)}.addAction(0,"Hủy",cancel).build())
+        true
+      }
+    }
+  }catch(_:RuntimeException){false}
+  private companion object{const val CHANNEL="app_read_tasks";const val NOTIFICATION=211}
+}

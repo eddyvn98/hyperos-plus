@@ -1,0 +1,32 @@
+package com.hyperosplus.app.agent
+
+import java.util.Locale
+
+internal object AppReadPolicy {
+  val apps=linkedMapOf(
+    "com.google.android.gm" to "Gmail",
+    "com.microsoft.office.outlook" to "Outlook",
+    "com.microsoft.teams" to "Teams",
+    "com.zing.zalo" to "Zalo",
+    "com.android.chrome" to "Chrome",
+    "com.google.android.apps.maps" to "Google Maps",
+    "app.morphe.android.youtube" to "Morphe",
+    "com.zhiliaoapp.musically" to "TikTok",
+    "com.facebook.katana" to "Facebook",
+    "com.twitter.android" to "X"
+  )
+  const val MAX_APPS=4
+  const val MAX_TEXT=3500
+  private val action=Regex("(?i)(đọc|tóm tắt|kiểm tra|xem|read|summarize|inspect)")
+  private val context=Regex("(?i)(màn hình|hộp thư|tin nhắn|email|mail|hội thoại|thông báo|trong app|trong ứng dụng|screen|inbox|messages|notifications)")
+  private val forbidden=Regex("(?i)(mật khẩu|đăng nhập|otp|mã xác thực|chuyển tiền|thanh toán|gửi (mail|email|tin nhắn)|xóa|xoá|delete|send|purchase|bank|wallet|crypto)")
+  fun targets(request:String):List<String>{
+    if(request.length !in 1..1500 || !action.containsMatchIn(request)||!context.containsMatchIn(request)||forbidden.containsMatchIn(request))return emptyList()
+    val normalized=request.lowercase(Locale.ROOT)
+    return apps.filter{(_,name)->
+      if(name=="X")Regex("(?i)(\\bTwitter\\b|\\bapp X\\b|\\bứng dụng X\\b)").containsMatchIn(request)
+      else Regex("(?i)(?<![\\p{L}\\p{N}])"+Regex.escape(name.lowercase(Locale.ROOT))+"(?![\\p{L}\\p{N}])").containsMatchIn(normalized)
+    }.keys.take(MAX_APPS)
+  }
+  fun permitted(pkg:String?)=pkg!=null&&pkg in apps
+}
