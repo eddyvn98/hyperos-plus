@@ -85,7 +85,7 @@ internal class AgentWebHistoryStore(context: Context) {
   private val ctx=context.applicationContext
   private val helper=Database(ctx)
   private companion object { val mutex=Mutex() }
-  private class Database(ctx:Context):SQLiteOpenHelper(ctx,"agent_sessions.db",null,4){
+  private class Database(ctx:Context):SQLiteOpenHelper(ctx,"agent_sessions.db",null,5){
     override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
     override fun onCreate(db:SQLiteDatabase){
       db.execSQL("CREATE TABLE sessions(id TEXT PRIMARY KEY,title TEXT NOT NULL,locked INTEGER NOT NULL,pinned INTEGER NOT NULL,updated INTEGER NOT NULL,draft TEXT NOT NULL,active_user TEXT NOT NULL,active_answer TEXT NOT NULL,digest_through INTEGER NOT NULL,digest_text TEXT NOT NULL,queued_text TEXT NOT NULL DEFAULT '[]')")
@@ -94,14 +94,17 @@ internal class AgentWebHistoryStore(context: Context) {
       db.execSQL("CREATE INDEX sessions_updated ON sessions(pinned,updated)")
       createRecall(db)
       createResearch(db)
+      createRecipes(db)
     }
+    private fun createRecipes(db:SQLiteDatabase){db.execSQL("CREATE TABLE research_recipes(id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,question TEXT NOT NULL,normalized TEXT NOT NULL,queries TEXT NOT NULL,updated INTEGER NOT NULL)");db.execSQL("CREATE INDEX recipe_question ON research_recipes(normalized)")}
     private fun createResearch(db:SQLiteDatabase){db.execSQL("CREATE TABLE research_jobs(id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,question TEXT NOT NULL,model TEXT NOT NULL,stage TEXT NOT NULL,done INTEGER NOT NULL,total INTEGER NOT NULL,updated INTEGER NOT NULL,payload TEXT NOT NULL)")}
     private fun createRecall(db:SQLiteDatabase){db.execSQL("CREATE VIRTUAL TABLE recall_index USING fts4(session_id,position,terms,tokenize=unicode61)")}
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-      require(oldVersion in 1..3&&newVersion==4)
+      require(oldVersion in 1..4&&newVersion==5)
       if(oldVersion==1){createRecall(db);db.rawQuery("SELECT session_id,position,user_text,assistant_text FROM turns",null).use{c->while(c.moveToNext())index(db,c.getString(0),c.getInt(1),ChatTurn(c.getString(2),c.getString(3)))}}
       if(oldVersion<3)db.execSQL("ALTER TABLE sessions ADD COLUMN queued_text TEXT NOT NULL DEFAULT '[]'")
-      createResearch(db)
+      if(oldVersion<4)createResearch(db)
+      createRecipes(db)
     }
     companion object{
       fun index(db:SQLiteDatabase,id:String,position:Int,turn:ChatTurn){
@@ -184,6 +187,34 @@ internal class AgentWebHistoryStore(context: Context) {
     }
   }
   suspend fun forgetResearch(id:String)=mutex.withLock{db().delete("research_jobs","id=?",arrayOf(id));Unit}
+  /** Commit recipe and remove the finished research checkpoint together, after its report is in chat. */
+  suspend fun finishResearch(job:ResearchJob)=mutex.withLock{
+    val db=db();db.beginTransaction()
+    try{
+      WorkflowSkills.learn(job)?.let{recipe->
+        db.insertWithOnConflict("research_recipes",null,ContentValues().apply{
+          put("id",recipe.id);put("owner",recipe.owner);put("question",recipe.question);put("normalized",WorkflowSkills.key(recipe.question))
+          put("queries",WorkflowSkills.encode(recipe.queries));put("updated",recipe.updated)
+        },SQLiteDatabase.CONFLICT_REPLACE).also{check(it!=-1L)}
+      }
+      db.delete("research_jobs","id=?",arrayOf(job.id));db.setTransactionSuccessful()
+    }finally{db.endTransaction()}
+  }
+  suspend fun researchRecipe(question:String):ResearchRecipe?=mutex.withLock{
+    val db=db()
+    fun find(where:String,args:Array<String>):List<ResearchRecipe>{
+      return db.rawQuery("SELECT id,owner,question,queries,updated FROM research_recipes WHERE "+where+" ORDER BY updated DESC LIMIT 40",args).use{c->
+        buildList{while(c.moveToNext())add(ResearchRecipe(c.getString(0),c.getString(1),c.getString(2),WorkflowSkills.decode(c.getString(3)),c.getLong(4)))}
+      }
+    }
+    val exact=find("normalized=?",arrayOf(WorkflowSkills.key(question))).firstOrNull()
+    if(exact!=null)return@withLock exact
+    val keys=SessionRecall.queryTerms(question,emptyList()).filter{it.length>=4&&it !in setOf("nghien","research","chuyen","deep")}
+    if(keys.isEmpty())return@withLock null
+    // Terms are normalized lexical words, supplied as bound parameters.
+    find(keys.joinToString(" OR "){"normalized LIKE ?"},keys.map{"%"+it.replace("%","").replace("_","")+"%"}.toTypedArray())
+      .firstOrNull{WorkflowSkills.related(it,question)}
+  }
   suspend fun get(id:String):AgentWebConversation? = mutex.withLock{get(db(),id)}
   suspend fun load():List<AgentWebConversation> = mutex.withLock{val db=db();summaries(db).mapNotNull{get(db,it.id)}}
   suspend fun search(query:String):Set<String> = mutex.withLock{

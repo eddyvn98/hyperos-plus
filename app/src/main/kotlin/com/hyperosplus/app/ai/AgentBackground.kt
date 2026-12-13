@@ -260,7 +260,7 @@ internal object AgentBackground {
           run.current=null;run.mascot=MascotState.DONE
           persist(run)
           completedVideo?.let{artifact->withContext(Dispatchers.IO){runCatching{VideoRecovery.forget(ctx,artifact.id)}}}
-          completedResearch?.let{job->withContext(Dispatchers.IO){runCatching{db.forgetResearch(job.id)}}}
+          completedResearch?.let{job->withContext(Dispatchers.IO){try{db.finishResearch(job)}catch(e:CancellationException){throw e}catch(_:Exception){/* completed checkpoint retained */}}}}
           terminal=TaskNotifications.Kind.CHAT
           if(request.plain&&memoryRevision>=0&&memoryJob?.isActive!=true){
             val learned=if(usedWeb)"" else run.answer

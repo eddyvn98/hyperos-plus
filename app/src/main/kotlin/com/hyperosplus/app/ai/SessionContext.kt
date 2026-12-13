@@ -40,7 +40,9 @@ internal object SessionContext {
     val start=prior.through
     val count=boundary-start
     val step=((count+79)/80).coerceAtLeast(1)
-    val picks=((start until boundary step step).toList()+listOf(start,boundary-1)).distinct().sorted()
+    val decision=Regex("(?i)(đã quyết định|chốt|yêu cầu|không được|ưu tiên|giữ nguyên|đã chọn|quy định|must|decided|requirement|do not)")
+    val important=(start until boundary).filter{decision.containsMatchIn(history[it].user)}.takeLast(40)
+    val picks=((start until boundary step step).toList()+important+listOf(start,boundary-1)).distinct().sorted()
     val summary=buildString{
       if(prior.text.isNotBlank())append(excerpt(prior.text,8000)).append("\n")
       for(i in picks){
@@ -85,7 +87,9 @@ internal object SessionContext {
     for(index in (listOf(0)+ranked.map{it.first}).distinct()){
       if(left<350)break
       val t=history[index];val slice=minOf(left-64,if(index==0)3000 else 6000)
-      val block="Lượt ${index+1}\nHỏi: "+excerpt(t.user,slice/3)+"\nĐáp: "+excerpt(t.assistant,slice*2/3-80)
+      val q=SessionRecall.relevantExcerpt(t.user,queryWords,slice/3)
+      val a=SessionRecall.relevantExcerpt(t.assistant,queryWords,slice*2/3-80)
+      val block="Lượt ${index+1}\nHỏi: "+excerpt(q,slice/3)+"\nĐáp: "+excerpt(a,slice*2/3-80)
       val cost=weight(block)
       if(cost<=left){chosen.add(index to block);left-=cost}
     }

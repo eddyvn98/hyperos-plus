@@ -44,18 +44,26 @@ internal object SessionRecall {
     val title=terms(hit.title).intersect(keys)
     return (u+a+title).size*20+u.size*6+a.size*3+title.size
   }
-  private fun snippet(raw:String,keys:Set<String>,limit:Int):String{
+  internal fun relevantExcerpt(raw:String,keys:Set<String>,limit:Int):String{
+    if(limit<=0)return ""
     if(raw.length<=limit)return raw
     // Find the most relevant paragraph or line, not simply the beginning of a long answer.
     val parts=raw.split(Regex("\\n+")).filter{it.isNotBlank()}
     val best=parts.maxWithOrNull(compareBy<String>{terms(it).intersect(keys).size}.thenBy{it.length.coerceAtMost(limit)})?:raw
-    val line=if(best.length<=limit)best else {
-      // Normalization can change character positions; find on original word boundaries.
-      val match=Regex("[\\p{L}\\p{N}_-]+").findAll(best).firstOrNull{normalize(it.value) in keys}
-      val start=((match?.range?.first?:0)-limit/4).coerceAtLeast(0).coerceAtMost(best.length-limit)
-      best.substring(start,start+limit)
+    val room=(limit-2).coerceAtLeast(1)
+    val line=if(best.length<=room)best else {
+      // Find the densest relevant window, including facts in the middle of minified text/code.
+      val hits=Regex("[\\p{L}\\p{N}_-]+").findAll(best).filter{normalize(it.value) in keys}.toList()
+      var right=0;var bestLeft=0;var bestCount=-1
+      for(left in hits.indices){
+        if(right<left)right=left
+        while(right<hits.size&&hits[right].range.last-hits[left].range.first<room*3/4)right++
+        if(right-left>bestCount){bestCount=right-left;bestLeft=hits[left].range.first}
+      }
+      val start=(bestLeft-room/8).coerceAtLeast(0).coerceAtMost(best.length-room)
+      best.substring(start,start+room)
     }
-    return "…"+line+"…"
+    return ("…"+line+"…").take(limit)
   }
   fun context(query:String,current:List<ChatTurn>,hits:List<RecallHit>):String{
     val keys=queryTerms(query,current).toSet()
@@ -72,7 +80,7 @@ internal object SessionRecall {
       val label=hit.title.replace(Regex("[\\r\\n]")," ").take(80)
       val date=java.time.Instant.ofEpochMilli(hit.updated).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString()
       val block="Hội thoại: "+label+" | cập nhật "+date+" | lượt "+(hit.position+1)+
-        "\nNgười dùng: "+snippet(hit.turn.user,keys,1000)+"\nTrợ lý trước đó (chưa chắc đúng): "+snippet(hit.turn.assistant,keys,1800)
+        "\nNgười dùng: "+relevantExcerpt(hit.turn.user,keys,1000)+"\nTrợ lý trước đó (chưa chắc đúng): "+relevantExcerpt(hit.turn.assistant,keys,1800)
       val cost=block.toByteArray(Charsets.UTF_8).size
       if(bytes+cost>18_000)continue
       chosen.add(block);bytes+=cost+4
