@@ -16,7 +16,8 @@ class AgentPolicyTest {
     val controls = listOf(Control(0, SearchControl.RESULTS))
     assertFalse(AgentPolicy.permits(Decision(SearchAction.DONE), controls, true, false))
     assertFalse(AgentPolicy.permits(Decision(SearchAction.DONE), emptyList(), true, true))
-    assertTrue(AgentPolicy.permits(Decision(SearchAction.DONE), controls, true, true))
+    assertFalse(AgentPolicy.permits(Decision(SearchAction.DONE), controls, true, true))
+    assertTrue(AgentPolicy.permits(Decision(SearchAction.DONE), controls, true, true, queryMatches = true))
   }
   @Test fun modelCannotSupplyTextOrCoordinates() {
     assertEquals(Decision(SearchAction.TYPE_QUERY, 1), AgentPolicy.parse("""{"action":"TYPE_QUERY","id":1}"""))

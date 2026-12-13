@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
@@ -211,6 +212,7 @@ class AssistantActivity : ComponentActivity() {
 
   override fun onResume() {
     super.onResume()
+    if (AgentSession.running.value) AgentSession.service?.stopTask("Đã dừng khi trở lại HyperOS AI.")
     apps = runCatching { AppCatalog.list(this) }.getOrDefault(emptyList())
     reminders = Reminders.list(this)
     roleHeld = runCatching { getSystemService(RoleManager::class.java).isRoleHeld(RoleManager.ROLE_ASSISTANT) }.getOrDefault(false)
@@ -666,7 +668,7 @@ class AssistantActivity : ComponentActivity() {
     Scaffold(
       topBar = {
         Surface(color = MaterialTheme.colorScheme.background) {
-          Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+          Column(Modifier.fillMaxWidth().statusBarsPadding().padding(top = 4.dp)) {
             Row(
               Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
               horizontalArrangement = Arrangement.spacedBy(4.dp),

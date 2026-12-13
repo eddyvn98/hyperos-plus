@@ -36,6 +36,7 @@ internal object AgentSession {
 class MobileAgentService : AccessibilityService() {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private var job: Job? = null
+  private var watchdog: Job? = null
   private var taskId: String? = null
   private var registered = false
   private val screenReceiver = object : BroadcastReceiver() {
@@ -100,6 +101,7 @@ class MobileAgentService : AccessibilityService() {
       finally {
         if (taskId == id) {
           taskId = null
+          watchdog?.cancel(); watchdog = null
           job = null
           AgentSession.running.value = false
           AgentSession.status.value = result
@@ -109,12 +111,22 @@ class MobileAgentService : AccessibilityService() {
     }
     job = started
     started.start()
+    watchdog = scope.launch {
+      delay(4500) // bounded launch transition; task itself separately checks the active root
+      while (taskId == id && isActive) {
+        val inScope = runCatching { available() && rootInActiveWindow?.packageName?.toString() == AgentPolicy.TARGET }.getOrDefault(false)
+        if (!inScope) { stopTask("Đã dừng khi rời YouTube hoặc mất quyền.", id); break }
+        delay(350)
+      }
+    }
     return true
   }
 
   internal fun stopTask(message: String = "Đã dừng Agent.", expected: String? = null) {
     if (expected != null && taskId != expected) return
+    if (taskId == null && job == null) return
     taskId = null
+    watchdog?.cancel(); watchdog = null
     val old = job
     job = null
     old?.cancel()
@@ -148,10 +160,10 @@ class MobileAgentService : AccessibilityService() {
     }
   } catch (_: RuntimeException) { false }
 
-  private data class Snapshot(val window: Int, val controls: List<Control>, val nodes: List<AccessibilityNodeInfo>)
+  private data class Snapshot(val window: Int, val controls: List<Control>, val nodes: List<AccessibilityNodeInfo>, val queryMatches: Boolean)
 
   /** Classify only known search controls. Never serialize arbitrary UI text or editable contents. */
-  private fun snapshot(): Snapshot? {
+  private fun snapshot(query: String): Snapshot? {
     if (!available()) return null
     val root = rootInActiveWindow ?: return null
     if (root.packageName?.toString() != AgentPolicy.TARGET) return null
@@ -160,6 +172,7 @@ class MobileAgentService : AccessibilityService() {
     val controls = mutableListOf<Control>()
     val nodes = mutableListOf<AccessibilityNodeInfo>()
     var visited = 0
+    var queryMatches = false
     while (queue.isNotEmpty()) {
       if (++visited > 400) return null // incomplete inspection fails closed
       val node = queue.removeFirst()
@@ -172,6 +185,9 @@ class MobileAgentService : AccessibilityService() {
       if (node.isVisibleToUser && (id.contains("password", true) || id.contains("sign_in", true) ||
         id.contains("payment", true) || id.contains("purchase", true) ||
         label in setOf("password", "mật khẩu", "sign in", "đăng nhập", "purchase", "buy", "payment", "thanh toán", "verification code", "mã xác minh"))) return null
+      if (node.isVisibleToUser && id in setOf("com.google.android.youtube:id/search_edit_text",
+        "com.google.android.youtube:id/search_query", "com.google.android.youtube:id/search_query_text") &&
+        node.text?.toString()?.trim() == query) queryMatches = true
       if (node.isVisibleToUser && node.isEnabled) {
         val kind = when {
           node.isEditable && id in setOf("com.google.android.youtube:id/search_edit_text",
@@ -192,7 +208,7 @@ class MobileAgentService : AccessibilityService() {
       if (node.childCount > 400 || visited + queue.size + node.childCount > 400) return null
       for (i in 0 until node.childCount) node.getChild(i)?.let(queue::add)
     }
-    return Snapshot(root.windowId, controls, nodes)
+    return Snapshot(root.windowId, controls, nodes, queryMatches)
   }
 
   private suspend fun runSearch(config: AiConfig, query: String, id: String): String {
@@ -203,15 +219,15 @@ class MobileAgentService : AccessibilityService() {
     delay(1800)
     var initial: Snapshot? = null
     repeat(5) {
-      if (initial == null) { initial = snapshot(); if (initial == null) delay(500) }
+      if (initial == null) { initial = snapshot(query); if (initial == null) delay(500) }
     }
     if (initial == null) return "Không nhận được màn hình YouTube an toàn. Hãy thử mở ứng dụng trước."
     for (step in 1..AgentPolicy.MAX_STEPS) {
       currentCoroutineContext().ensureActive()
       if (taskId != id || !available()) return "Đã dừng vì mất quyền hoặc khóa máy."
-      val observed = snapshot() ?: return "Đã dừng: màn hình không còn đúng phạm vi hoặc không an toàn."
+      val observed = snapshot(query) ?: return "Đã dừng: màn hình không còn đúng phạm vi hoặc không an toàn."
       val summary = observed.controls.joinToString(", ") { "${it.id}:${it.kind.name}" }
-      val message = "Step $step; typed=$typed; submitted=$submitted; controls=[$summary]."
+      val message = "Step $step; typed=$typed; submitted=$submitted; queryMatches=${observed.queryMatches}; controls=[$summary]."
       if (!showNotification(id, "YouTube · bước $step/${AgentPolicy.MAX_STEPS}")) return "Thông báo dừng không khả dụng."
       AgentSession.status.value = "Đang phân tích bước $step..."
       // Only structural search controls are sent; the query itself is typed locally.
@@ -219,11 +235,11 @@ class MobileAgentService : AccessibilityService() {
       currentCoroutineContext().ensureActive()
       if (taskId != id || !available()) return "Đã dừng."
       val decision = AgentPolicy.parse(reply.text) ?: return "Model trả lệnh không hợp lệ."
-      val fresh = snapshot() ?: return "Màn hình đã thay đổi."
+      val fresh = snapshot(query) ?: return "Màn hình đã thay đổi."
       if (fresh.window != observed.window || fresh.controls != observed.controls ||
-        !AgentPolicy.permits(decision, fresh.controls, typed, submitted)) return "Lệnh không phù hợp màn hình hiện tại."
+        !AgentPolicy.permits(decision, fresh.controls, typed, submitted, fresh.queryMatches)) return "Lệnh không phù hợp màn hình hiện tại."
       if (decision.action == SearchAction.STOP) return "Agent dừng do không tìm thấy thao tác phù hợp."
-      if (decision.action == SearchAction.DONE) return "Đã gửi tìm kiếm và nhận diện vùng kết quả. Kiểm tra YouTube."
+      if (decision.action == SearchAction.DONE) return "Đã gửi tìm kiếm và nhận diện vùng kết quả cùng từ khóa. Kiểm tra YouTube."
       if (decision.action == SearchAction.WAIT) {
         if (++waits > 2) return "Màn hình chưa sẵn sàng."
         delay(650); continue

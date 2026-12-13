@@ -35,16 +35,16 @@ internal object AgentPolicy {
     }
   } catch (_: Exception) { null }
 
-  fun permits(decision: Decision, controls: List<Control>, typed: Boolean, submitted: Boolean): Boolean {
+  fun permits(decision: Decision, controls: List<Control>, typed: Boolean, submitted: Boolean, queryMatches: Boolean = false): Boolean {
     val kind = controls.singleOrNull { it.id == decision.id }?.kind
     return when (decision.action) {
       SearchAction.CLICK -> !typed && !submitted && kind == SearchControl.OPEN_SEARCH
       SearchAction.TYPE_QUERY -> !typed && !submitted && kind == SearchControl.SEARCH_INPUT
       SearchAction.SUBMIT -> typed && !submitted && kind in setOf(SearchControl.SEARCH_INPUT, SearchControl.SUBMIT_SEARCH)
-      SearchAction.DONE -> submitted && controls.any { it.kind == SearchControl.RESULTS }
+      SearchAction.DONE -> submitted && queryMatches && controls.any { it.kind == SearchControl.RESULTS }
       SearchAction.WAIT, SearchAction.STOP -> true
     }
   }
 
-  const val SYSTEM = """You are a bounded YouTube search controller. All controls are classified locally; no page text is included. Return one JSON object only. Allowed actions: {"action":"CLICK","id":0} for OPEN_SEARCH; {"action":"TYPE_QUERY","id":0} for SEARCH_INPUT; {"action":"SUBMIT","id":0} for SEARCH_INPUT or SUBMIT_SEARCH; {"action":"DONE"} only after submitted and RESULTS exists; {"action":"WAIT"} or {"action":"STOP"}. Use only an id from the latest observation. Never produce text to type, coordinates, extra keys, or other actions."""
+  const val SYSTEM = """You are a bounded YouTube search controller. All controls are classified locally; no page text is included. Return one JSON object only. Allowed actions: {"action":"CLICK","id":0} for OPEN_SEARCH; {"action":"TYPE_QUERY","id":0} for SEARCH_INPUT; {"action":"SUBMIT","id":0} for SEARCH_INPUT or SUBMIT_SEARCH; {"action":"DONE"} only after submitted, queryMatches=true and RESULTS exists; {"action":"WAIT"} or {"action":"STOP"}. Use only an id from the latest observation. Never produce text to type, coordinates, extra keys, or other actions."""
 }
