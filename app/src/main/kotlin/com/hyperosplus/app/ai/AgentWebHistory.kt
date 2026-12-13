@@ -84,15 +84,27 @@ internal class AgentWebHistoryStore(context: Context) {
   private val ctx=context.applicationContext
   private val helper=Database(ctx)
   private companion object { val mutex=Mutex() }
-  private class Database(ctx:Context):SQLiteOpenHelper(ctx,"agent_sessions.db",null,1){
+  private class Database(ctx:Context):SQLiteOpenHelper(ctx,"agent_sessions.db",null,2){
     override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
     override fun onCreate(db:SQLiteDatabase){
       db.execSQL("CREATE TABLE sessions(id TEXT PRIMARY KEY,title TEXT NOT NULL,locked INTEGER NOT NULL,pinned INTEGER NOT NULL,updated INTEGER NOT NULL,draft TEXT NOT NULL,active_user TEXT NOT NULL,active_answer TEXT NOT NULL,digest_through INTEGER NOT NULL,digest_text TEXT NOT NULL)")
       db.execSQL("CREATE TABLE turns(session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,position INTEGER NOT NULL,user_text TEXT NOT NULL,assistant_text TEXT NOT NULL,web_query TEXT NOT NULL,PRIMARY KEY(session_id,position))")
       db.execSQL("CREATE TABLE meta(name TEXT PRIMARY KEY,value TEXT NOT NULL)")
       db.execSQL("CREATE INDEX sessions_updated ON sessions(pinned,updated)")
+      createRecall(db)
     }
-    override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){error("Unsupported session DB upgrade")}
+    private fun createRecall(db:SQLiteDatabase){db.execSQL("CREATE VIRTUAL TABLE recall_index USING fts4(session_id,position,terms,tokenize=unicode61)")}
+    override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
+      require(oldVersion==1&&newVersion==2)
+      createRecall(db)
+      db.rawQuery("SELECT session_id,position,user_text,assistant_text FROM turns",null).use{c->while(c.moveToNext())index(db,c.getString(0),c.getInt(1),ChatTurn(c.getString(2),c.getString(3)))}
+    }
+    companion object{
+      fun index(db:SQLiteDatabase,id:String,position:Int,turn:ChatTurn){
+        if(!SessionRecall.searchable(turn))return
+        db.insertOrThrow("recall_index",null,ContentValues().apply{put("session_id",id);put("position",position.toString());put("terms",SessionRecall.indexText(turn))})
+      }
+    }
   }
   private fun db():SQLiteDatabase{
     val db=helper.writableDatabase
@@ -138,12 +150,16 @@ internal class AgentWebHistoryStore(context: Context) {
       put("digest_through",digest.through);put("digest_text",digest.text)
     }
     if(previous==null)db.insertOrThrow("sessions",null,values) else db.update("sessions",values,"id=?",arrayOf(item.id))
-    if(prefix<old.size)db.delete("turns","session_id=? AND position>=?",arrayOf(item.id,prefix.toString()))
+    if(prefix<old.size){
+      db.delete("recall_index","session_id=? AND CAST(position AS INTEGER)>=?",arrayOf(item.id,prefix.toString()))
+      db.delete("turns","session_id=? AND position>=?",arrayOf(item.id,prefix.toString()))
+    }
     for(index in prefix until item.turns.size){
       val turn=item.turns[index]
       db.insertOrThrow("turns",null,ContentValues().apply{
         put("session_id",item.id);put("position",index);put("user_text",turn.user);put("assistant_text",turn.assistant);put("web_query",turn.webQuery)
       })
+      Database.index(db,item.id,index,turn)
     }
   }
   suspend fun list():List<AgentWebConversation> = mutex.withLock{summaries(db())}
@@ -155,14 +171,33 @@ internal class AgentWebHistoryStore(context: Context) {
     val pattern="%"+q.replace("\\","\\\\").replace("%","\\%").replace("_","\\_")+"%"
     db.rawQuery("SELECT id FROM sessions WHERE title LIKE ? ESCAPE '\\' OR EXISTS(SELECT 1 FROM turns WHERE session_id=sessions.id AND (user_text LIKE ? ESCAPE '\\' OR assistant_text LIKE ? ESCAPE '\\'))",arrayOf(pattern,pattern,pattern)).use{c->buildSet{while(c.moveToNext())add(c.getString(0))}}
   }
+  suspend fun recall(owner:String,query:String,current:List<ChatTurn>):String = mutex.withLock{
+    if(!SessionRecall.needed(query,current))return@withLock ""
+    val keys=SessionRecall.queryTerms(query,current)
+    if(keys.isEmpty())return@withLock ""
+    val db=db();val hits=linkedMapOf<Pair<String,Int>,RecallHit>()
+    fun collect(match:String,limit:Int){
+      db.rawQuery("SELECT t.session_id,s.title,s.updated,t.position,t.user_text,t.assistant_text FROM recall_index JOIN turns t ON t.session_id=recall_index.session_id AND t.position=CAST(recall_index.position AS INTEGER) JOIN sessions s ON s.id=t.session_id WHERE recall_index.terms MATCH ? AND t.session_id<>? ORDER BY s.updated DESC,t.position DESC LIMIT ?",arrayOf(match,owner,limit.toString())).use{c->
+        while(c.moveToNext()){
+          val id=c.getString(0);val pos=c.getInt(3)
+          hits.putIfAbsent(id to pos,RecallHit(id,c.getString(1),c.getLong(2),pos,ChatTurn(c.getString(4),c.getString(5))))
+        }
+      }
+    }
+    val quoted=keys.map(SessionRecall::ftsTerm)
+    if(quoted.size>1)collect(quoted.joinToString(" AND "),60)
+    // Search each term independently so older exact facts are not crowded out by generic recent matches.
+    quoted.forEach{collect(it,40)}
+    SessionRecall.context(query,current,hits.values.toList())
+  }
   private suspend fun mutate(block:(SQLiteDatabase)->Unit):List<AgentWebConversation> = mutex.withLock{
     val db=db();db.beginTransaction()
     try{block(db);db.setTransactionSuccessful()}finally{db.endTransaction()}
     summaries(db)
   }
   suspend fun upsert(item:AgentWebConversation)=mutate{put(it,item)}
-  suspend fun remove(id:String)=mutate{it.delete("sessions","id=?",arrayOf(id))}
-  suspend fun clear()=mutate{it.delete("sessions",null,null)}
+  suspend fun remove(id:String)=mutate{it.delete("recall_index","session_id=?",arrayOf(id));it.delete("sessions","id=?",arrayOf(id))}
+  suspend fun clear()=mutate{it.delete("recall_index",null,null);it.delete("sessions",null,null)}
   suspend fun rename(id:String,title:String)=mutate{db->
     val clean=title.trim().take(80)
     if(clean.isNotEmpty())db.update("sessions",ContentValues().apply{put("title",clean);put("locked",1);put("updated",System.currentTimeMillis())},"id=?",arrayOf(id))

@@ -232,7 +232,7 @@ internal fun AgentWebSidebar(
   onSelect: (String) -> Unit, onNew: () -> Unit,
   onPin: (String, Boolean) -> Unit, onRename: (String, String) -> Unit, onDelete: (String) -> Unit,
   onAutomation: () -> Unit, onSettings: () -> Unit, enabled:Boolean=true,
-  searchHistory:suspend(String)->Set<String>={emptySet()},
+  searchHistory: suspend (String) -> Set<String> = { emptySet() },
 ) {
   var query by remember { mutableStateOf("") }
   var searching by remember { mutableStateOf(false) }

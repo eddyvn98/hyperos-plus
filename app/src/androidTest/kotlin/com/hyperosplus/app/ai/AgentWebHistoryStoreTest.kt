@@ -20,6 +20,17 @@ class AgentWebHistoryStoreTest {
     context.deleteDatabase("agent_sessions.db")
   }
 
+  @Test fun recallAcrossSessionsAndDeletion() = runBlocking {
+    val store=AgentWebHistoryStore(context)
+    store.upsert(AgentWebConversation(id="a",title="Morphe setup",turns=listOf(ChatTurn("Morphe cổng 19374","Đã ghi nhận"))))
+    store.upsert(AgentWebConversation(id="b",title="Current",turns=listOf(ChatTurn("Morphe cổng 99999","Current only"))))
+    val hit=store.recall("b","Tìm lại Morphe cổng",emptyList())
+    assertTrue(hit.contains("19374"));assertTrue(!hit.contains("99999"))
+    store.remove("a")
+    assertTrue(store.recall("b","Tìm lại Morphe cổng",emptyList()).isBlank())
+    store.close()
+  }
+
   @Test fun crudSurvivesNewStoreInstance() = runBlocking {
     val id = "synthetic-store-test"
     val store = AgentWebHistoryStore(context)
