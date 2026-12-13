@@ -15,6 +15,9 @@ internal object TaskNotifications {
   const val CHANNEL="agent_task_results"
   const val OPEN_CHAT="com.hyperosplus.ai.OPEN_TASK_CHAT"
   const val OWNER="conversation_id"
+  const val OPEN_PROACTIVE="com.hyperosplus.ai.OPEN_PROACTIVE"
+  fun proactiveIntent(ctx:Context)=Intent(ctx,AssistantActivity::class.java).setAction(OPEN_PROACTIVE)
+    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
   private fun prefs(ctx:Context)=ctx.getSharedPreferences("agent_web_prefs",Context.MODE_PRIVATE)
   fun enabled(ctx:Context)=prefs(ctx).getBoolean("task_completion_alerts",true)
   fun setEnabled(ctx:Context,value:Boolean){prefs(ctx).edit().putBoolean("task_completion_alerts",value).apply()}
@@ -54,6 +57,8 @@ internal object TaskNotifications {
     COMPUTER("Computer Use · đã kết thúc","Mở chat để kiểm tra nhận xét và nhật ký thao tác."),
     SEARCH("Đã tìm video","Bấm để quay lại Agent."),
     RECOVERY("Mimi · Có tác vụ cần khôi phục","Mở hội thoại để tiếp tục hoặc xem tiến độ."),
+    PROACTIVE("Tác vụ theo lịch có kết quả","Mở Tác vụ để xem báo cáo hoặc điều kiện theo dõi."),
+    PROACTIVE_FAILED("Tác vụ theo lịch cần kiểm tra","Mở Tác vụ để xem trạng thái trước khi tiếp tục."),
     FAILED("Tác vụ chưa hoàn tất","Mở Agent để xem lý do và thử lại.")
   }
 }

@@ -55,6 +55,17 @@ internal class CredentialVault(context: Context) {
     }
   } catch (_: Exception) { null }
 
+  /** Binding to the exact encrypted saved configuration. Saving a replacement revokes old schedule authorization. */
+  private fun binding():String?{
+    val iv=prefs.getString("iv",null)?:return null
+    val data=prefs.getString("ciphertext",null)?:return null
+    return ProactivePolicy.hash(iv+":"+data)
+  }
+  fun loadBound():Pair<String,AiConfig>?{
+    val before=binding()?:return null
+    val cfg=load()?:return null
+    return if(before==binding())before to cfg else null
+  }
   fun forget(): Boolean {
     val deleted = runCatching { store().deleteEntry(ALIAS); true }.getOrDefault(false)
     val cleared = runCatching { prefs.edit().clear().commit() }.getOrDefault(false)

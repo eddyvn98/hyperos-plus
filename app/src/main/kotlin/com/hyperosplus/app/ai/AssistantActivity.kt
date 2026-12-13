@@ -368,6 +368,10 @@ class AssistantActivity : ComponentActivity() {
     refreshVideoJobs()
     refreshResearchJobs()
     refreshTaskJournal()
+    lifecycleScope.launch(Dispatchers.IO){runCatching{
+      if(ProactiveStore(this@AssistantActivity).use{it.list().any{r->r.phase in setOf(ProactivePhase.SCHEDULED,ProactivePhase.RUNNING)||r.pendingAlert.isNotEmpty()}})
+        ProactiveWorker.schedule(this@AssistantActivity)
+    }}
     AgentBackground.retryUnsaved()
     completionAvailable=TaskNotifications.available(this)
     AgentSession.service?.pauseRead("Đã tạm dừng khi bạn mở chat.")
@@ -382,7 +386,8 @@ class AssistantActivity : ComponentActivity() {
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     setIntent(intent)
-    if(intent.action==TaskNotifications.OPEN_CHAT)openResultChat(intent.getStringExtra(TaskNotifications.OWNER)) else handleShare(intent)
+    if(intent.action==TaskNotifications.OPEN_PROACTIVE){page=Page.AUTOMATION}
+    else if(intent.action==TaskNotifications.OPEN_CHAT)openResultChat(intent.getStringExtra(TaskNotifications.OWNER)) else handleShare(intent)
   }
 
   override fun onPause() {
@@ -419,6 +424,7 @@ class AssistantActivity : ComponentActivity() {
         restoreAgentWeb(startup.active)
         if(pendingResultChat==requested)pendingResultChat=null
         agentWebHistoryReady=true
+        if(intent.action==TaskNotifications.OPEN_PROACTIVE)page=Page.AUTOMATION
       }catch(e:CancellationException){throw e}
       catch(_:Exception){
         // A failed read must not enable writes using a blank or partially loaded session.
@@ -1499,6 +1505,7 @@ class AssistantActivity : ComponentActivity() {
             }, modifier = Modifier.weight(1f)) { Text("Lưu mã hóa") }
             OutlinedButton(enabled = enabled, onClick = {
               val erased = vault.forget(); key = ""; credentialSaved = !erased
+              lifecycleScope.launch(Dispatchers.IO){runCatching{ProactiveStore(this@AssistantActivity).use{it.pauseAi(System.currentTimeMillis())}}}
               status = if (erased) "Đã xóa cấu hình đã lưu." else "Không xác nhận được xóa cấu hình. Kiểm tra dữ liệu ứng dụng."
             }, modifier = Modifier.weight(1f)) { Text("Quên API key") }
           }
@@ -1572,6 +1579,16 @@ class AssistantActivity : ComponentActivity() {
                 }
               }
               Page.AUTOMATION -> {
+                ProactiveWorkspace(localTools,webEnabled){goal,data->
+                  val cfg=config()
+                  if(cfg==null||!localTools)false else{
+                    val q="agent: "+goal
+                    val request=QueuedChat(java.util.UUID.randomUUID().toString(),"[Đính kèm] "+goal,cfg,false,input=q,appReadParts=listOf(data))
+                    val ok=submitBackground(request,consumeDraft=false)
+                    if(ok)page=Page.MAIN
+                    ok
+                  }
+                }
                 AgentSettingsGroup{
                   AgentSettingsRow("Computer Use","Vision + Accessibility · điều hướng ứng dụng",enabled=localTools&&skillEnabled(Mode.COMPUTER),onClick={page=Page.MAIN;prompt="computer: "})
                 }
