@@ -46,4 +46,39 @@ class AgentGraphTest{
     assertEquals(AgentGraph.MAX_STEPS,state.observations.size)
     assertNotNull(state.plan)
   }
+  @Test fun batchCompletesAndPersistsEachResult()=runBlocking{
+    val scope=AgentGraph.scope("Read https://example.com/",true,true)
+    val batch="""{"parallel":[{"tool":"memory","arg":""},{"tool":"page","arg":"https://example.com/"}]}"""
+    val gates=kotlinx.coroutines.CompletableDeferred<Unit>()
+    val started=java.util.concurrent.atomic.AtomicInteger()
+    val counts=mutableListOf<Int>()
+    val state=AgentGraph.traverse(scope,"",{counts.add(AgentGraph.decode(it,scope).observations.size)},
+      {s->if(s.observations.isEmpty())batch else """{"tool":"finish","arg":"done"}"""},
+      {a->if(started.incrementAndGet()==2)gates.complete(Unit);kotlinx.coroutines.withTimeout(3000){gates.await()};AgentGraph.Observation(a,true,a.tool)},
+      {"checked"},{_,_->})
+    assertEquals(2,state.observations.size)
+    assertTrue(counts.containsAll(listOf(0,1,2)))
+  }
+  @Test fun nestedToolCheckpointSurvivesCancellation()=runBlocking{
+    val scope=AgentGraph.scope("Plan",false,false)
+    var saved=""
+    val failed=runCatching{
+      AgentGraph.traverse(scope,"",{saved=it},{"""{"tool":"skill","arg":"PLAN"}"""},{error("Wrong adapter")},{"review"},{_,_->},
+        {_,_,save->save("draft");throw kotlinx.coroutines.CancellationException("synthetic")})
+    }
+    assertTrue(failed.isFailure)
+    assertEquals("draft",AgentGraph.decode(saved,scope).toolNotes)
+    val done=AgentGraph.traverse(scope,saved,{saved=it},{"""{"tool":"finish","arg":"done"}"""},{error("Wrong adapter")},{"review"},{_,_->},
+      {a,notes,_->assertEquals("draft",notes);AgentGraph.Observation(a,true,"final")})
+    assertEquals("final",done.observations.single().text)
+    assertEquals("",done.toolNotes)
+  }
+  @Test fun budgetAndRegistry(){
+    assertEquals(8,GraphToolRegistry.budget("max","task"))
+    assertEquals(4,GraphToolRegistry.budget("low","task"))
+    val scope=AgentGraph.scope("task",false,false)
+    assertFalse(GraphToolRegistry.available("browser",scope))
+    assertTrue(scope.permitted(AgentGraph.Action("skill","PLAN")))
+    assertFalse(scope.permitted(AgentGraph.Action("skill","SHELL")))
+  }
 }

@@ -82,15 +82,16 @@ internal object BrowserAgent {
   /** Injectable read and decision adapters enable deterministic recovery tests without API costs. */
   internal suspend fun traverse(query:BrowserQuery,saved:String,
     checkpoint:suspend(String)->Unit,progress:suspend(MascotState,String)->Unit,
-    fetch:suspend(String)->BrowserPage,choose:suspend(BrowserPage,List<Pair<String,String>>)->Int?):State{
+    fetch:suspend(String)->BrowserPage,choose:suspend(BrowserPage,List<Pair<String,String>>)->Int?,maxPages:Int=MAX_PAGES):State{
+    require(maxPages in 1..MAX_PAGES)
     val host=PublicPageBrowser.validated(query.url)?.host?:throw AiFailure("URL không hợp lệ.")
     var state=if(saved.isBlank())State(emptyList(),query.url) else decode(saved,host)
-    require(state.pages.isNotEmpty()||state.next==query.url)
+    require(state.pages.size<=maxPages&&(state.pages.isNotEmpty()||state.next==query.url))
     while(true){
       if(state.awaitingChoice){
         val page=state.pages.last()
         val links=candidates(page,host,state.pages.map{it.url}.toSet())
-        if(state.pages.size>=MAX_PAGES||links.isEmpty()){
+        if(state.pages.size>=maxPages||links.isEmpty()){
           state=state.copy(awaitingChoice=false);checkpoint(encode(state));break
         }
         progress(MascotState.PLAN,"Browser agent · chọn liên kết tiếp theo")
@@ -101,8 +102,8 @@ internal object BrowserAgent {
         continue
       }
       val url=state.next?:break
-      if(state.pages.size>=MAX_PAGES)break
-      progress(MascotState.TOOL,"Browser agent · đọc trang "+(state.pages.size+1)+"/"+MAX_PAGES)
+      if(state.pages.size>=maxPages)break
+      progress(MascotState.TOOL,"Browser agent · đọc trang "+(state.pages.size+1)+"/"+maxPages)
       val loaded=fetch(url)
       require(PublicPageBrowser.validated(loaded.url)?.host==host)
       if(state.pages.any{it.url==loaded.url}){
