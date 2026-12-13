@@ -1,0 +1,49 @@
+package com.hyperosplus.app.ai
+
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Test
+
+class AgentGraphTest{
+  @Test fun routingAndScope(){
+    assertTrue(AgentGraph.requested("Phân tích chi phí và đề xuất kế hoạch"))
+    assertTrue(AgentGraph.requested("agent: kiểm tra"))
+    assertFalse(AgentGraph.requested("Xin chào"))
+    val scope=AgentGraph.scope("Đọc https://example.com/page",true,true)
+    assertTrue(scope.permitted(AgentGraph.Action("page","https://example.com/page")))
+    assertFalse(scope.permitted(AgentGraph.Action("page","https://example.org/")))
+    assertFalse(AgentGraph.scope("đọc https://example.com/",false,true).permitted(AgentGraph.Action("search")))
+    assertFalse(scope.permitted(AgentGraph.Action("send","")))
+    assertNull(AgentGraph.parse("{\"tool\":\"memory\",\"arg\":\"\",\"extra\":true}"))
+  }
+  @Test fun failureReplansAndDoesNotRepeat()=runBlocking{
+    val scope=AgentGraph.scope("test",false,false)
+    val decisions=ArrayDeque(listOf("{\"tool\":\"memory\",\"arg\":\"\"}","{\"tool\":\"memory\",\"arg\":\"\"}","{\"tool\":\"finish\",\"arg\":\"summarize\"}"))
+    var calls=0;var saved=""
+    val state=AgentGraph.traverse(scope,"",{saved=it},{decisions.removeFirst()},
+      {calls++;throw IllegalStateException("synthetic")},{"reviewed"},{_,_->})
+    assertEquals(1,calls);assertEquals(2,state.observations.size)
+    assertFalse(state.observations.first().ok)
+    assertEquals("reviewed",state.review)
+    assertEquals(state,AgentGraph.decode(saved,scope))
+  }
+  @Test fun resumesAfterObservationWithoutRepeatingTool()=runBlocking{
+    val scope=AgentGraph.scope("test",false,false)
+    var saved="";var calls=0
+    val interrupted=runCatching{
+      AgentGraph.traverse(scope,"",{saved=it},{s->if(s.observations.isEmpty())"{\"tool\":\"memory\",\"arg\":\"\"}" else error("synthetic kill")},
+        {a->calls++;AgentGraph.Observation(a,true,"result")},{"reviewed"},{_,_->})
+    }
+    assertTrue(interrupted.isFailure)
+    val state=AgentGraph.traverse(scope,saved,{saved=it},{"{\"tool\":\"finish\",\"arg\":\"summarize\"}"},
+      {error("Must not repeat tool")},{"reviewed"},{_,_->})
+    assertEquals(1,calls);assertEquals("result",state.observations.single().text)
+    assertEquals("reviewed",state.review)
+  }
+  @Test fun invalidPlannerStopsAtBudget()=runBlocking{
+    val scope=AgentGraph.scope("test",false,false)
+    val state=AgentGraph.traverse(scope,"",{},{"not json"},{error("Invalid tool")},{"checked"},{_,_->})
+    assertEquals(AgentGraph.MAX_STEPS,state.observations.size)
+    assertNotNull(state.plan)
+  }
+}

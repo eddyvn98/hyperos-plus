@@ -257,6 +257,15 @@ internal object AgentBackground {
             }
             run.answer="Đã tạo "+artifact.kind.label.lowercase()+".\n\n"+CreativeArtifacts.marker(artifact)
             if(artifact.kind==CreativeKind.VIDEO)completedVideo=artifact
+          }else if(request.plain&&AgentGraph.requested(request.user)){
+            val saved=withContext(Dispatchers.IO){db.graphNotes(request.id,run.owner)}
+            val context=MemoryEngine.system(ctx,"Bạn là Mimi, trợ lý cá nhân xuyên suốt các hội thoại.",request.user,cfg)
+            usedWeb=AgentGraph.run(cfg,request.user,request.web,run.history,run.digest,context,saved,
+              {recall(db,run,request.user)},
+              {notes->withContext(Dispatchers.IO){db.checkpointGraph(request.id,run.owner,notes)}},
+              {state,message->run.mascot=state;run.status=message;publish(run)},
+              {text->run.answer=text;streamProgress()},
+              {count->run.tokens=count;streamProgress(true)})
           }else{
             val webQuery=if(request.plain)SessionContext.publicFollowUp(request.user,run.history)else request.user
             val wantsWeb=request.plain&&!SessionRecall.explicit(request.user)&&(WebResearchPolicy.requested(request.user)||webQuery!=request.user)

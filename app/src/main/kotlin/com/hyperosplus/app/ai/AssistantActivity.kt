@@ -955,7 +955,7 @@ class AssistantActivity : ComponentActivity() {
     AgentSettingsGroup{
       Column(Modifier.fillMaxWidth().padding(12.dp)){
         Text("Mimi · "+when(task.kind){
-          "browser","browser-agent"->"Browser";"document"->"Tài liệu";"image"->"Hình ảnh";"skill"->"Kỹ năng";"attachment"->"Đính kèm";"research"->"Nghiên cứu";"video"->"Video";else->"Chat"
+          "browser","browser-agent"->"Browser";"graph"->"Agent Graph";"document"->"Tài liệu";"image"->"Hình ảnh";"skill"->"Kỹ năng";"attachment"->"Đính kèm";"research"->"Nghiên cứu";"video"->"Video";else->"Chat"
         },style=MaterialTheme.typography.titleSmall)
         Text(task.question.take(200),style=MaterialTheme.typography.bodyMedium)
         Text(when{
