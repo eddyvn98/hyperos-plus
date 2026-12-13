@@ -725,7 +725,9 @@ class AssistantActivity : ComponentActivity() {
                   color = MaterialTheme.colorScheme.onSurfaceVariant)
               }
               Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilledTonalButton(enabled = enabled, modifier = Modifier.weight(1f), onClick = { switchMode(Mode.COMPUTER) }) { Text("Thao tác app") }
+                FilledTonalButton(enabled = enabled, modifier = Modifier.weight(1f), onClick = {
+                  openIntent(Intent(this@AssistantActivity, com.hyperosplus.app.inbox.InboxActivity::class.java))
+                }) { Text("Hộp thư AI") }
                 FilledTonalButton(enabled = enabled, modifier = Modifier.weight(1f), onClick = { page = Page.TOOLS }) { Text("Công cụ AI") }
               }
             }
@@ -961,6 +963,9 @@ class AssistantActivity : ComponentActivity() {
 
                 HorizontalDivider()
                 Text("Tích hợp Android", style = MaterialTheme.typography.titleLarge)
+                OutlinedButton(enabled = enabled, onClick = {
+                  openIntent(Intent(this@AssistantActivity, com.hyperosplus.app.inbox.InboxActivity::class.java))
+                }, modifier = Modifier.fillMaxWidth()) { Text("Hộp thư AI và quyền từng ứng dụng") }
                 OutlinedButton(enabled = enabled, onClick = ::requestAssistantRole, modifier = Modifier.fillMaxWidth()) {
                   Text(if (roleHeld) "Đã chọn trợ lý mặc định" else "Chọn làm trợ lý Android")
                 }
@@ -979,6 +984,9 @@ class AssistantActivity : ComponentActivity() {
               }
               Page.TOOLS -> {
                 Text("Chọn cách làm việc", style = MaterialTheme.typography.headlineSmall)
+                FilledTonalButton(enabled = enabled, onClick = {
+                  openIntent(Intent(this@AssistantActivity, com.hyperosplus.app.inbox.InboxActivity::class.java))
+                }, modifier = Modifier.fillMaxWidth()) { Text("Hộp thư AI · việc cần chú ý") }
                 Mode.entries.forEach { item ->
                   val description = when (item) {
                     Mode.CHAT -> "Hỏi đáp và trao đổi"
