@@ -72,7 +72,7 @@ internal object GoalPolicy{
   }
   suspend fun plan(cfg:AiConfig,binding:String,objective:String,web:Boolean):GoalRecord{
     require(validObjective(objective))
-    val system="""Lập kế hoạch cho Mimi, không thực thi. Trả đúng JSON {"steps":[{"id":"a","engine":"ANALYZE","instruction":"...","dependencies":[],"arg":""},{"id":"b","engine":"REVIEW","instruction":"...","dependencies":["a"],"arg":""}]}. 2–8 bước, id ASCII duy nhất, phụ thuộc chỉ bước đứng trước. REVIEW cuối phụ thuộc tất cả bước trước, tổng hợp và chỉ ra điểm chưa xác minh. Engine PAGE chỉ đọc URL chính xác người dùng đã cung cấp, arg URL; ANALYZE phân tích bằng model; SKILL arg là ANALYSIS/WRITING/DEBUG/PLAN/COMPARE; GRAPH dùng Agent Graph không web, chỉ dữ liệu mục tiêu; MCP và DEVICE là bước bàn giao yêu cầu người dùng duyệt riêng, không tự thực hiện. Không tạo hành động ngoài phạm vi, không tự gửi tin hay thanh toán. Không thêm URL ngoài danh sách. Các engine khác arg rỗng."""
+    val system="Lập kế hoạch cho Mimi, không thực thi. Trả đúng JSON {\"steps\":[{\"id\":\"a\",\"engine\":\"ANALYZE\",\"instruction\":\"...\",\"dependencies\":[],\"arg\":\"\"},{\"id\":\"b\",\"engine\":\"REVIEW\",\"instruction\":\"...\",\"dependencies\":[\"a\"],\"arg\":\"\"}]}. 2–8 bước, id ASCII duy nhất, phụ thuộc chỉ bước đứng trước. REVIEW cuối phụ thuộc tất cả bước trước, tổng hợp và chỉ ra điểm chưa xác minh. Engine PAGE chỉ đọc URL chính xác người dùng đã cung cấp, arg URL; ANALYZE phân tích bằng model; SKILL arg là ANALYSIS/WRITING/DEBUG/PLAN/COMPARE; GRAPH dùng Agent Graph không web, chỉ dữ liệu mục tiêu; MCP và DEVICE là bước bàn giao yêu cầu người dùng duyệt riêng, không tự thực hiện. Không tạo hành động ngoài phạm vi, không tự gửi tin hay thanh toán. Không thêm URL ngoài danh sách. Các engine khác arg rỗng."
     val approved=if(web&&WebResearchPolicy.allowed(objective))urls(objective).joinToString(", ") else ""
     val reply=DashScopeClient.chat(cfg,objective,system=system+"\nURL cho phép: "+approved)
     return parsePlan(reply.text,objective,web,binding,cfg.textModel)
@@ -113,7 +113,11 @@ internal object GoalPolicy{
   fun context(g:GoalRecord,s:GoalStep):String{
     val deps=g.steps.filter{it.id in s.dependencies&&it.phase==GoalStepPhase.DONE}
     val per=(26_000/deps.size.coerceAtLeast(1)).coerceAtMost(MAX_RESULT)
-    return deps.joinToString("\n\n"){it.id+" · "+it.engine.label+":\n"+it.result.take(per)+(if(it.result.length>per)"\n[Kết quả rút gọn]"else "")}
+    val parts=deps.map{
+      val extra=if(it.result.length>per)"\n[Kết quả rút gọn]" else ""
+      it.id+" · "+it.engine.label+":\n"+it.result.take(per)+extra
+    }
+    return parts.joinToString("\n\n")
   }
   fun encode(g:GoalRecord):String{
     validate(g)
