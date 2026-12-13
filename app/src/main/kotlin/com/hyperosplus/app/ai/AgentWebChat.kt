@@ -1,6 +1,5 @@
 package com.hyperosplus.app.ai
 
-import android.graphics.Rect
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -10,20 +9,15 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -44,7 +38,7 @@ internal fun AgentWebTopBar(
   title: String, voiceEnabled: Boolean, enabled: Boolean, onMenu: () -> Unit, onVoice: () -> Unit,
 ) {
   Surface(color = MaterialTheme.colorScheme.background) {
-    Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp),
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
       verticalAlignment = Alignment.CenterVertically) {
       Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surface) {
         IconButton(enabled = enabled, onClick = onMenu) { Icon(Icons.Default.Menu, "Open chats") }
@@ -63,10 +57,7 @@ internal fun AgentWebTopBar(
 internal fun AgentWebEmptyState() {
   Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalAlignment = Alignment.CenterHorizontally,
     verticalArrangement = Arrangement.spacedBy(6.dp)) {
-    Spacer(Modifier.height(34.dp))
-    Text("How can I help?", fontSize = 26.sp, fontWeight = FontWeight.Normal, textAlign = TextAlign.Center)
-    Text("Hôm nay bạn tò mò về điều gì?", fontSize = 20.sp,
-      color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+    Text("How can I help?", fontSize = 26.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
   }
 }
 
@@ -141,24 +132,6 @@ private fun AgentWebAssistantMessage(
 }
 
 @Composable
-private fun Modifier.avoidAgentWebIme(): Modifier {
-  val density = LocalDensity.current
-  val imeBottom = WindowInsets.ime.getBottom(density)
-  val view = LocalView.current
-  var bottom by remember { mutableStateOf(0) }
-  var shift by remember { mutableStateOf(0) }
-  LaunchedEffect(imeBottom) {
-    shift = 0
-    withFrameNanos {}
-    val visible = Rect()
-    view.getWindowVisibleDisplayFrame(visible)
-    shift = (bottom - visible.bottom).coerceAtLeast(0)
-  }
-  return onGloballyPositioned { bottom = it.boundsInWindow().bottom.toInt() }
-    .graphicsLayer { translationY = -shift.toFloat() }
-}
-
-@Composable
 internal fun AgentWebComposer(
   value: String, model: String, effort: String, enabled: Boolean, micEnabled: Boolean, busy: Boolean,
   status: String, tokens: Int?, onValueChange: (String) -> Unit,
@@ -167,44 +140,55 @@ internal fun AgentWebComposer(
 ) {
   var modelMenu by remember { mutableStateOf(false) }
   var effortMenu by remember { mutableStateOf(false) }
-  Surface(modifier = Modifier.fillMaxWidth().avoidAgentWebIme(), color = MaterialTheme.colorScheme.background) {
+  Surface(modifier = Modifier.fillMaxWidth().testTag("agent-composer"), color = MaterialTheme.colorScheme.background) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)) {
       Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant), shadowElevation = 2.dp) {
         Column(Modifier.fillMaxWidth().padding(6.dp)) {
           BasicTextField(value, onValueChange, enabled = enabled, minLines = 1, maxLines = 4,
             textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp, lineHeight = 25.sp),
-            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary), modifier = Modifier.fillMaxWidth(),
+            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("agent-input"),
             decorationBox = { inner ->
               Box(Modifier.padding(horizontal = 8.dp, vertical = 8.dp)) {
                 if (value.isEmpty()) Text("Hỏi bất kỳ điều gì", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 inner()
               }
             })
-          Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(enabled = enabled, onClick = onTools) { Icon(Icons.Default.Add, "Add tools") }
-            Box(Modifier.weight(1f)) {
-              TextButton(enabled = enabled, onClick = { modelMenu = true },
-                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
-                Text(model, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
-                Icon(Icons.Default.ArrowDropDown, "Choose model", Modifier.size(18.dp))
+          Row(Modifier.fillMaxWidth().testTag("agent-actions"), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(enabled = enabled, onClick = onTools, modifier = Modifier.size(48.dp)) {
+              Icon(Icons.Default.Add, "Add tools")
+            }
+            TextButton(enabled = enabled, onClick = { modelMenu = true },
+              modifier = Modifier.weight(1.45f).heightIn(min = 48.dp).testTag("agent-model"),
+              contentPadding = PaddingValues(horizontal = 2.dp)) {
+              Text(model, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.labelLarge)
+              Icon(Icons.Default.ArrowDropDown, "Choose model", Modifier.size(16.dp))
+            }
+            TextButton(enabled = enabled && AgentModelPolicy.effortLevels(model).isNotEmpty(),
+              onClick = { effortMenu = true }, modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("agent-effort"),
+              contentPadding = PaddingValues(horizontal = 2.dp)) {
+              Text(effort, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.labelLarge)
+              Icon(Icons.Default.ArrowDropDown, "Choose effort", Modifier.size(16.dp))
+            }
+            // Separate stable targets. Typing cannot turn a microphone tap into a send.
+            IconButton(enabled = enabled && micEnabled && !busy, onClick = onMic,
+              modifier = Modifier.size(48.dp).testTag("agent-mic")) {
+              Icon(Icons.Default.Mic, "Voice input")
+            }
+            val canSend = enabled && value.isNotBlank()
+            IconButton(enabled = busy || canSend, onClick = if (busy) onStop else onSend,
+              modifier = Modifier.size(48.dp).testTag("agent-send")) {
+              Surface(Modifier.size(36.dp), shape = CircleShape,
+                color = if (busy || canSend) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant) {
+                Box(contentAlignment = Alignment.Center) {
+                  Icon(if (busy) Icons.Default.Stop else Icons.Default.ArrowUpward,
+                    if (busy) "Stop response" else "Send message", Modifier.size(22.dp),
+                    tint = if (busy || canSend) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
               }
             }
-            Box {
-              TextButton(enabled = enabled && AgentModelPolicy.effortLevels(model).isNotEmpty(),
-                onClick = { effortMenu = true }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
-                Text(effort, style = MaterialTheme.typography.labelLarge)
-                Icon(Icons.Default.ArrowDropDown, "Choose effort", Modifier.size(18.dp))
-              }
-            }
-            if (busy || value.isNotBlank()) Surface(Modifier.size(48.dp), shape = CircleShape,
-              color = MaterialTheme.colorScheme.primary) {
-              IconButton(enabled = busy || enabled, onClick = if (busy) onStop else onSend) {
-                Icon(if (busy) Icons.Default.Stop else Icons.AutoMirrored.Filled.Send,
-                  if (busy) "Stop response" else "Send message", tint = MaterialTheme.colorScheme.onPrimary)
-              }
-            } else if (micEnabled) IconButton(onClick = onMic) { Icon(Icons.Default.Mic, "Voice input") }
-            else Spacer(Modifier.size(48.dp))
           }
         }
         if (status.isNotBlank() || tokens != null) Text(
@@ -222,11 +206,12 @@ internal fun AgentWebComposer(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AgentSelectionSheet(
+internal fun AgentSelectionSheet(
   title: String, options: List<String>, selected: String,
   onSelect: (String) -> Unit, onDismiss: () -> Unit,
 ) {
   ModalBottomSheet(onDismissRequest = onDismiss) {
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
     Text(title, Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
       style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
     options.forEach { option ->
@@ -239,6 +224,7 @@ private fun AgentSelectionSheet(
       }
     }
     Spacer(Modifier.height(24.dp))
+    }
   }
 }
 
@@ -254,7 +240,7 @@ internal fun AgentWebSidebar(
   var renameTarget by remember { mutableStateOf<AgentWebConversation?>(null) }
   var deleteTarget by remember { mutableStateOf<AgentWebConversation?>(null) }
   val filtered = conversations.filter { it.title.contains(query.trim(), true) }
-  Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 12.dp)) {
+  Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
     SidebarAction(Icons.Default.Extension, "Skills", onSkills)
     SidebarAction(Icons.Default.Schedule, "Automation", onAutomation)
     if (searching) OutlinedTextField(query, { query = it.take(100) }, singleLine = true,
@@ -280,7 +266,7 @@ internal fun AgentWebSidebar(
       }
       IconButton(onClick = onSettings) { Icon(Icons.Default.Settings, "Settings") }
     }
-    Spacer(Modifier.height(32.dp))
+    Spacer(Modifier.height(8.dp))
   }
   renameTarget?.let { target ->
     var title by remember(target.id) { mutableStateOf(target.title) }

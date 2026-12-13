@@ -9,17 +9,21 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.graphics.toArgb
+import androidx.core.view.WindowCompat
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
@@ -47,7 +51,6 @@ import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -153,6 +156,7 @@ class AssistantActivity : ComponentActivity() {
   private val agentWebPrefs by lazy { getSharedPreferences("agent_web_prefs", MODE_PRIVATE) }
   private var themeMode by mutableStateOf("system")
   private var startRecent by mutableStateOf(true)
+  private var settingsSection by mutableStateOf(AgentSettingsSection.ROOT)
   private var settingsModelMenu by mutableStateOf(false)
   private var settingsEffortMenu by mutableStateOf(false)
   private var clearHistoryConfirm by mutableStateOf(false)
@@ -214,8 +218,10 @@ class AssistantActivity : ComponentActivity() {
     }
     cacheDir.listFiles()?.filter { it.isFile && it.name.startsWith("ai_pdf_") && it.name.endsWith(".pdf") }
       ?.forEach { runCatching { it.delete() } }
-    // A fresh process never reloads a chat, attachment or agent proposal.
-    enableEdgeToEdge()
+    // History is restored from private storage; attachments and agent proposals are not.
+    // Android 13/target 33: the decor fits system bars and adjustResize owns IME.
+    // Do not also pad or translate Compose by keyboard insets.
+    WindowCompat.setDecorFitsSystemWindows(window, true)
     lifecycleScope.launch {
       repeatOnLifecycle(Lifecycle.State.STARTED) {
         launch { ScreenCaptureState.running.collect { captureRunning = it } }
@@ -239,10 +245,23 @@ class AssistantActivity : ComponentActivity() {
         "dark" -> true
         else -> isSystemInDarkTheme()
       }) {
+        val background = MaterialTheme.colorScheme.background.toArgb()
+        val lightBars = when (themeMode) { "light" -> true; "dark" -> false; else -> !isSystemInDarkTheme() }
+        SideEffect { updateSystemBars(background, lightBars) }
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { Screen() }
       }
     }
     if (savedInstanceState == null) handleShare(intent)
+  }
+
+  @Suppress("DEPRECATION")
+  private fun updateSystemBars(background: Int, light: Boolean) {
+    window.statusBarColor = background
+    window.navigationBarColor = background
+    WindowCompat.getInsetsController(window, window.decorView).apply {
+      isAppearanceLightStatusBars = light
+      isAppearanceLightNavigationBars = light
+    }
   }
 
   override fun onResume() {
@@ -835,7 +854,19 @@ class AssistantActivity : ComponentActivity() {
     val scroll = rememberScrollState()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val drawerScope = rememberCoroutineScope()
-    BackHandler(page != Page.MAIN) { page = Page.MAIN }
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    fun closeKeyboard() { focus.clearFocus(); keyboard?.hide() }
+    fun backFromPage() {
+      closeKeyboard()
+      if (page == Page.SETTINGS && settingsSection != AgentSettingsSection.ROOT) {
+        settingsSection = AgentSettingsSection.ROOT
+      } else {
+        settingsSection = AgentSettingsSection.ROOT
+        page = Page.MAIN
+      }
+    }
+    BackHandler(page != Page.MAIN) { backFromPage() }
     LaunchedEffect(lastUser, answer.length, page) {
       if (page == Page.MAIN && (lastUser.isNotBlank() || answer.isNotBlank())) scroll.scrollTo(scroll.maxValue)
     }
@@ -846,41 +877,43 @@ class AssistantActivity : ComponentActivity() {
       }
     }
     ModalNavigationDrawer(
+      modifier = Modifier.fillMaxSize(),
       drawerState = drawerState,
       gesturesEnabled = page == Page.MAIN && mode == Mode.CHAT && agentWebHistoryReady,
       drawerContent = {
-        ModalDrawerSheet(modifier = Modifier.fillMaxWidth()) {
+        ModalDrawerSheet(modifier = Modifier.fillMaxWidth(), windowInsets = WindowInsets(0, 0, 0, 0)) {
           AgentWebSidebar(agentWebConversations, activeConversationId,
             onSelect = { selectAgentWeb(it); drawerScope.launch { drawerState.close() } },
             onNew = { newAgentWebChat(); drawerScope.launch { drawerState.close() } },
             onPin = ::pinAgentWeb, onRename = ::renameAgentWeb, onDelete = ::deleteAgentWeb,
             onSkills = { page = Page.SKILLS; drawerScope.launch { drawerState.close() } },
             onAutomation = { page = Page.AUTOMATION; drawerScope.launch { drawerState.close() } },
-            onSettings = { page = Page.SETTINGS; drawerScope.launch { drawerState.close() } })
+            onSettings = { closeKeyboard(); settingsSection = AgentSettingsSection.ROOT; page = Page.SETTINGS; drawerScope.launch { drawerState.close() } })
         }
       },
     ) {
     Scaffold(
-      modifier = Modifier.fillMaxSize().navigationBarsPadding(),
+      modifier = Modifier.fillMaxSize(),
+      contentWindowInsets = WindowInsets(0, 0, 0, 0),
       topBar = {
         if (page == Page.MAIN && mode == Mode.CHAT) AgentWebTopBar(
           title = agentWebConversations.find { it.id == activeConversationId }?.title ?: "New chat",
           voiceEnabled = skillEnabled(Mode.VOICE), enabled = enabled && agentWebHistoryReady,
-          onMenu = { drawerScope.launch { drawerState.open() } }, onVoice = { switchMode(Mode.VOICE) })
+          onMenu = { closeKeyboard(); drawerScope.launch { drawerState.open() } }, onVoice = { switchMode(Mode.VOICE) })
         else Surface(color = MaterialTheme.colorScheme.background) {
-          Column(Modifier.fillMaxWidth().statusBarsPadding().padding(top = 4.dp)) {
+          Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
             Row(
               Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
               horizontalArrangement = Arrangement.spacedBy(4.dp),
               verticalAlignment = Alignment.CenterVertically,
             ) {
-              TextButton(onClick = { page = if (page == Page.MAIN) Page.HISTORY else Page.MAIN }) {
+              TextButton(onClick = { if (page == Page.MAIN) { closeKeyboard(); page = Page.HISTORY } else backFromPage() }) {
                 Text(if (page == Page.MAIN) "Lịch sử" else "Quay lại")
               }
               Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(when (page) {
                   Page.MAIN -> "HyperOS AI"
-                  Page.SETTINGS -> "Cài đặt"
+                  Page.SETTINGS -> settingsSection.title
                   Page.TOOLS -> "Công cụ"
                   Page.HISTORY -> "Hội thoại"
                   Page.SKILLS -> "Skills"
@@ -889,28 +922,34 @@ class AssistantActivity : ComponentActivity() {
                 if (page == Page.MAIN) Text(if (mode == Mode.COMPUTER) "Mobile Agent" else mode.title,
                   style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
               }
-              TextButton(onClick = { page = if (page == Page.SETTINGS) Page.MAIN else Page.SETTINGS }) {
-                Text(if (page == Page.SETTINGS) "Xong" else "Cài đặt")
-              }
+              if (page != Page.SETTINGS) TextButton(onClick = {
+                closeKeyboard(); settingsSection = AgentSettingsSection.ROOT; page = Page.SETTINGS
+              }) { Text("Cài đặt") } else Spacer(Modifier.width(72.dp))
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
           }
         }
       },
       bottomBar = {
-        if (page == Page.MAIN && mode == Mode.CHAT) AgentWebComposer(
+        if (page == Page.MAIN && mode == Mode.CHAT) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+          Box(Modifier.widthIn(max = 768.dp).fillMaxWidth()) { AgentWebComposer(
           value = prompt, model = textModel, effort = effort, enabled = enabled && agentWebHistoryReady,
           micEnabled = enabled && skillEnabled(Mode.VOICE), busy = busy,
           status = status, tokens = tokens,
           onValueChange = { prompt = it.take(AiPolicy.MAX_TEXT) },
           onModel = ::selectAgentModel, onEffort = ::selectAgentEffort,
-          onTools = { page = Page.TOOLS }, onMic = { switchMode(Mode.VOICE) }, onSend = { send() },
-          onStop = { work?.cancel(); work = null; busy = false; status = "Đã hủy chờ phản hồi; API có thể vẫn tính phí." })
+          onTools = { closeKeyboard(); page = Page.TOOLS }, onMic = { closeKeyboard(); switchMode(Mode.VOICE) }, onSend = { send() },
+          onStop = { work?.cancel(); work = null; busy = false; status = "Đã hủy chờ phản hồi; API có thể vẫn tính phí."; persistAgentWeb() })
+          }
+        }
       },
     ) { padding ->
-      Column(Modifier.fillMaxSize().padding(padding)) {
+      Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
         if (page == Page.MAIN) {
-          Column(
+          val emptyChat = mode == Mode.CHAT && !busy && !agentRunning && lastUser.isBlank() && answer.isBlank() && history.isEmpty()
+          if (emptyChat) Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+            AgentWebEmptyState()
+          } else Column(
             Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
           ) {
@@ -944,9 +983,6 @@ class AssistantActivity : ComponentActivity() {
               }
             }
             if (mode == Mode.CHAT) {
-              if (lastUser.isBlank() && answer.isBlank() && history.isEmpty()) {
-                AgentWebEmptyState()
-              }
               AgentWebMessageList(history, lastUser, answer, busy,
                 onCopy = ::copy, onRegenerate = ::regenerateAgentWeb)
             }
@@ -1142,60 +1178,43 @@ class AssistantActivity : ComponentActivity() {
             }
           }
         } else {
-          Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
+          Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(androidx.compose.runtime.key(page, settingsSection) { rememberScrollState() }).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             when (page) {
               Page.SETTINGS -> {
-                Text("Cài đặt chung", style = MaterialTheme.typography.headlineSmall)
-                Text("Màn hình khởi động", style = MaterialTheme.typography.titleMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                  FilterChip(selected = startRecent, onClick = {
-                    startRecent = true; agentWebPrefs.edit().putBoolean("start_recent", true).apply()
-                  }, label = { Text("Đã dùng gần đây nhất") })
-                  FilterChip(selected = !startRecent, onClick = {
-                    startRecent = false; agentWebPrefs.edit().putBoolean("start_recent", false).apply()
-                  }, label = { Text("New chat") })
-                }
-                Text("Giao diện", style = MaterialTheme.typography.titleMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                  listOf("system" to "Hệ thống", "light" to "Sáng", "dark" to "Tối").forEach { (value, label) ->
-                    FilterChip(selected = themeMode == value, onClick = {
-                      themeMode = value; agentWebPrefs.edit().putString("theme", value).apply()
-                    }, label = { Text(label) })
-                  }
-                }
-                Text("Mô hình và độ thông minh", style = MaterialTheme.typography.titleMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                  Box {
-                    OutlinedButton(onClick = { settingsModelMenu = true }) { Text(textModel) }
-                    DropdownMenu(expanded = settingsModelMenu, onDismissRequest = { settingsModelMenu = false }) {
-                      AgentModelPolicy.options.forEach { option ->
-                        DropdownMenuItem(text = { Text(option.id) }, onClick = {
-                          selectAgentModel(option.id); settingsModelMenu = false
-                        })
+                when (settingsSection) {
+                  AgentSettingsSection.ROOT -> AgentSettingsHome(
+                    model = textModel, effort = effort, theme = themeMode,
+                    credentialSaved = credentialSaved, conversationCount = agentWebConversations.size,
+                    onSelect = { closeKeyboard(); settingsSection = it },
+                  )
+                  AgentSettingsSection.GENERAL -> {
+                    Text("Khởi động", style = MaterialTheme.typography.titleMedium)
+                    AgentSettingsChoice("Hội thoại gần đây", startRecent) {
+                      startRecent = true; agentWebPrefs.edit().putBoolean("start_recent", true).apply()
+                    }
+                    AgentSettingsChoice("Hội thoại mới", !startRecent) {
+                      startRecent = false; agentWebPrefs.edit().putBoolean("start_recent", false).apply()
+                    }
+                    HorizontalDivider()
+                    Text("Giao diện", style = MaterialTheme.typography.titleMedium)
+                    listOf("system" to "Theo hệ thống", "light" to "Sáng", "dark" to "Tối").forEach { (value, label) ->
+                      AgentSettingsChoice(label, themeMode == value) {
+                        themeMode = value; agentWebPrefs.edit().putString("theme", value).apply()
                       }
                     }
+                    HorizontalDivider()
+                    Text("AI mặc định", style = MaterialTheme.typography.titleMedium)
+                    AgentSettingsRow("Mô hình", textModel, onClick = { settingsModelMenu = true }, enabled = enabled)
+                    AgentSettingsRow("Mức độ lập luận", effort, onClick = { settingsEffortMenu = true },
+                      enabled = enabled && AgentModelPolicy.effortLevels(textModel).isNotEmpty())
                   }
-                  Box {
-                    OutlinedButton(enabled = AgentModelPolicy.effortLevels(textModel).isNotEmpty(),
-                      onClick = { settingsEffortMenu = true }) { Text(effort) }
-                    DropdownMenu(expanded = settingsEffortMenu, onDismissRequest = { settingsEffortMenu = false }) {
-                      AgentModelPolicy.effortLevels(textModel).forEach { option ->
-                        DropdownMenuItem(text = { Text(option) }, onClick = {
-                          selectAgentEffort(option); settingsEffortMenu = false
-                        })
-                      }
-                    }
-                  }
-                }
-                HorizontalDivider()
-                Text("Kết nối DashScope", style = MaterialTheme.typography.headlineSmall)
+                  AgentSettingsSection.CONNECTION -> {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
           Text("Singapore · Mặc định API key chỉ giữ trong RAM. Có thể lưu mã hóa bằng Android Keystore. Dữ liệu gửi tới Alibaba Cloud, có thể tính phí.")
           OutlinedTextField(endpoint, { endpoint = it.take(240) }, label = { Text("DashScope base URL") }, singleLine = true, enabled = enabled, modifier = Modifier.fillMaxWidth())
           OutlinedTextField(key, { key = it.take(512) }, label = { Text("API key") }, singleLine = true,
             visualTransformation = PasswordVisualTransformation(), enabled = enabled, modifier = Modifier.fillMaxWidth())
-          OutlinedTextField(textModel, { textModel = it.take(100) }, label = { Text("Text model") }, singleLine = true, enabled = enabled, modifier = Modifier.fillMaxWidth())
           OutlinedTextField(visionModel, { visionModel = it.take(100) }, label = { Text("Vision model") }, singleLine = true, enabled = enabled, modifier = Modifier.fillMaxWidth())
           Text("ASR: qwen3-asr-flash. Model tùy theo quyền workspace.")
           FilterChip(selected = streamEnabled, enabled = enabled, onClick = { streamEnabled = !streamEnabled }, label = { Text("Streaming") })
@@ -1215,21 +1234,35 @@ class AssistantActivity : ComponentActivity() {
           Text(if (credentialSaved) "Có cấu hình lưu mã hóa." else "Không lưu cấu hình giữa các phiên.")
         }
 
-                HorizontalDivider()
-                Text("Thông báo và tích hợp Android", style = MaterialTheme.typography.titleLarge)
-                OutlinedButton(enabled = enabled, onClick = {
-                  openIntent(Intent(this@AssistantActivity, com.hyperosplus.app.inbox.InboxActivity::class.java))
-                }, modifier = Modifier.fillMaxWidth()) { Text("Hộp thư AI và quyền từng ứng dụng") }
-                OutlinedButton(enabled = enabled, onClick = ::requestAssistantRole, modifier = Modifier.fillMaxWidth()) {
-                  Text(if (roleHeld) "Đã chọn trợ lý mặc định" else "Chọn làm trợ lý Android")
-                }
-                OutlinedButton(enabled = enabled, onClick = ::addTile, modifier = Modifier.fillMaxWidth()) { Text("Thêm nút Control Center") }
-                OutlinedButton(enabled = !agentRunning, onClick = ::openAccessibilitySettings, modifier = Modifier.fillMaxWidth()) {
-                  Text("Quản lý Accessibility Mobile Agent")
-                }
-                Text("Dữ liệu chỉ gửi khi bạn yêu cầu. Agent chỉ đọc điều khiển tìm kiếm khi tác vụ đang chạy.")
-                HorizontalDivider()
-                Text("Lưu trữ và quyền riêng tư", style = MaterialTheme.typography.titleLarge)
+
+                  }
+                  AgentSettingsSection.NOTIFICATIONS -> {
+                    Text("Hộp thư, nhắc việc và cảnh báo", style = MaterialTheme.typography.titleMedium)
+                    AgentSettingsRow("Hộp thư AI", "Quản lý nguồn thông báo và tự tóm tắt", enabled = enabled,
+                      onClick = { openIntent(Intent(this@AssistantActivity, com.hyperosplus.app.inbox.InboxActivity::class.java)) })
+                    AgentSettingsRow("Thông báo Android", "Cảnh báo và quyền thông báo", enabled = enabled,
+                      onClick = { openIntent(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)) })
+                    AgentSettingsRow("Automation", "Xem các nhắc việc đang chờ", enabled = enabled,
+                      onClick = { page = Page.AUTOMATION })
+                  }
+                  AgentSettingsSection.SECURITY -> {
+                    Text("Quyền hệ thống", style = MaterialTheme.typography.titleMedium)
+                    AgentSettingsRow("Trợ lý mặc định", if (roleHeld) "Đã chọn HyperOS AI" else "Chọn trong Android",
+                      enabled = enabled, onClick = ::requestAssistantRole)
+                    AgentSettingsRow("Control Center", "Thêm nút gọi AI", enabled = enabled, onClick = ::addTile)
+                    AgentSettingsRow("Mobile Agent", "Quản lý Accessibility", enabled = !agentRunning,
+                      onClick = ::openAccessibilitySettings)
+                    AgentSettingsRow("Quyền ứng dụng Android", "Microphone, lịch và các quyền hệ thống", enabled = enabled,
+                      onClick = { openIntent(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:$packageName"))) })
+                    Text("API key có thể lưu mã hóa. Nội dung chỉ gửi theo thao tác hoặc quyền tự tóm tắt đã cấp. Agent chỉ đọc điều khiển tìm kiếm trong tác vụ đang chạy.",
+                      style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Chụp màn hình ứng dụng được phép theo lựa chọn của bạn.",
+                      style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                  }
+                  AgentSettingsSection.STORAGE -> {
+                    Text("Dữ liệu trên thiết bị", style = MaterialTheme.typography.titleMedium)
                 Text("${agentWebConversations.size}/50 hội thoại · tối đa 20 turn mỗi hội thoại · private AtomicFile · không sao lưu cloud.")
                 OutlinedButton(enabled = enabled, onClick = { clearHistoryConfirm = true },
                   modifier = Modifier.fillMaxWidth()) { Text("Xóa toàn bộ lịch sử chat") }
@@ -1240,6 +1273,8 @@ class AssistantActivity : ComponentActivity() {
           selectedApp = null; appMatches = emptyList(); tokens = null; status = "Đã xóa dữ liệu phiên."
         }, modifier = Modifier.fillMaxWidth()) { Text("Xóa dữ liệu phiên") }
 
+                  }
+                }
               }
               Page.TOOLS -> {
                 Text("Chọn cách làm việc", style = MaterialTheme.typography.headlineSmall)
@@ -1342,6 +1377,10 @@ class AssistantActivity : ComponentActivity() {
       }
     }
     }
+    if (settingsModelMenu && page == Page.SETTINGS) AgentSelectionSheet("Mô hình", AgentModelPolicy.options.map { it.id }, textModel,
+      onSelect = { selectAgentModel(it); settingsModelMenu = false }, onDismiss = { settingsModelMenu = false })
+    if (settingsEffortMenu && page == Page.SETTINGS) AgentSelectionSheet("Mức độ lập luận", AgentModelPolicy.effortLevels(textModel), effort,
+      onSelect = { selectAgentEffort(it); settingsEffortMenu = false }, onDismiss = { settingsEffortMenu = false })
     if (clearHistoryConfirm) AlertDialog(
       onDismissRequest = { clearHistoryConfirm = false },
       title = { Text("Xóa toàn bộ lịch sử chat?") },
