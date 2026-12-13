@@ -3,12 +3,23 @@ package com.hyperosplus.app.island
 enum class IslandMode {
   PREVIEW,
   CHARGING,
+  NOTIFICATION,
 }
 
 data class IslandState(
   val mode: IslandMode,
   val batteryPercent: Int,
-)
+  val notificationAppLabel: String? = null,
+) {
+  val displayLabel: String
+    get() = when (mode) {
+      IslandMode.CHARGING -> "Charging"
+      IslandMode.PREVIEW -> "HyperIsland"
+      IslandMode.NOTIFICATION -> notificationAppLabel ?: "Notification"
+    }
+  val displayValue: String
+    get() = if (mode == IslandMode.NOTIFICATION) "New" else "$batteryPercent%"
+}
 
 class IslandStateMachine {
   private var plugged: Boolean? = null

@@ -6,6 +6,8 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
+import com.hyperosplus.app.notification.NotificationApps
 import androidx.datastore.preferences.preferencesDataStore
 import java.io.IOException
 import kotlinx.coroutines.flow.Flow
@@ -26,6 +28,7 @@ data class IslandSettings(
   val verticalOffsetDp: Int = 4,
   val position: IslandPosition = IslandPosition.CAMERA_AREA,
   val chargingAnimation: Boolean = true,
+  val notificationPackages: Set<String> = emptySet(),
 )
 
 class IslandSettingsStore(context: Context) {
@@ -42,6 +45,7 @@ class IslandSettingsStore(context: Context) {
         verticalOffsetDp = preferences[VERTICAL_OFFSET_DP] ?: 4,
         position = preferences[POSITION],
         chargingAnimation = preferences[CHARGING_ANIMATION] ?: true,
+        notificationPackages = preferences[NOTIFICATION_PACKAGES].orEmpty(),
       )
     }
     .distinctUntilChanged()
@@ -71,6 +75,20 @@ class IslandSettingsStore(context: Context) {
     }
   }
 
+  suspend fun setNotificationApp(packageName: String, enabled: Boolean) {
+    if (packageName !in NotificationApps.labels) return
+    try {
+      dataStore.edit { preferences ->
+        val selected = preferences[NOTIFICATION_PACKAGES].orEmpty()
+          .filter { it in NotificationApps.labels }.toSet()
+        preferences[NOTIFICATION_PACKAGES] =
+          if (enabled) selected + packageName else selected - packageName
+      }
+    } catch (_: IOException) {
+      // Preserve the last committed preference on write failure.
+    }
+  }
+
   suspend fun reset() {
     try {
       dataStore.edit { it.clear() }
@@ -93,6 +111,7 @@ class IslandSettingsStore(context: Context) {
     val VERTICAL_OFFSET_DP = intPreferencesKey("vertical_offset_dp")
     val POSITION = stringPreferencesKey("position")
     val CHARGING_ANIMATION = booleanPreferencesKey("charging_animation")
+    val NOTIFICATION_PACKAGES = stringSetPreferencesKey("notification_packages")
   }
 }
 
@@ -102,12 +121,14 @@ internal fun sanitizeIslandSettings(
   verticalOffsetDp: Int,
   position: String?,
   chargingAnimation: Boolean,
+  notificationPackages: Set<String> = emptySet(),
 ): IslandSettings = IslandSettings(
   widthDp = widthDp.coerceIn(MIN_WIDTH_DP, MAX_WIDTH_DP),
   heightDp = heightDp.coerceIn(MIN_HEIGHT_DP, MAX_HEIGHT_DP),
   verticalOffsetDp = verticalOffsetDp.coerceIn(MIN_VERTICAL_OFFSET_DP, MAX_VERTICAL_OFFSET_DP),
   position = IslandPosition.entries.firstOrNull { it.name == position } ?: IslandPosition.CAMERA_AREA,
   chargingAnimation = chargingAnimation,
+  notificationPackages = notificationPackages.filter { it in NotificationApps.labels }.toSet(),
 )
 
 private const val MIN_WIDTH_DP = 120

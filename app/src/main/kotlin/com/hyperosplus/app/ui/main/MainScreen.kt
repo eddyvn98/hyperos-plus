@@ -60,6 +60,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hyperosplus.app.core.IslandPosition
 import com.hyperosplus.app.core.IslandSettings
 import com.hyperosplus.app.core.IslandSettingsStore
+import com.hyperosplus.app.notification.NotificationIslandBridge
+import com.hyperosplus.app.notification.NotificationApps
 import com.hyperosplus.app.service.IslandForegroundService
 import com.hyperosplus.app.service.IslandServiceMode
 import com.hyperosplus.app.ui.theme.HyperOSPlusTheme
@@ -82,6 +84,8 @@ fun MainScreen() {
   val serviceMode by IslandForegroundService.serviceMode.collectAsStateWithLifecycle()
   val isRunning = serviceMode == IslandServiceMode.RUNNING
   val isPreviewing = serviceMode == IslandServiceMode.PREVIEW_ONLY
+  val listenerConnected by NotificationIslandBridge.connected.collectAsStateWithLifecycle()
+  var hasListenerAccess by remember { mutableStateOf(NotificationIslandBridge.hasAccess(appContext)) }
 
   val overlayLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.StartActivityForResult(),
@@ -99,6 +103,7 @@ fun MainScreen() {
       if (event == Lifecycle.Event.ON_RESUME) {
         hasOverlayPermission = Settings.canDrawOverlays(appContext)
         hasNotificationsPermission = appContext.hasNotificationsPermission()
+        hasListenerAccess = NotificationIslandBridge.hasAccess(appContext)
       }
     }
     lifecycleOwner.lifecycle.addObserver(observer)
@@ -111,6 +116,19 @@ fun MainScreen() {
     hasNotificationsPermission = hasNotificationsPermission,
     isRunning = isRunning,
     isPreviewing = isPreviewing,
+    notificationSettings = {
+      NotificationIslandSettings(
+        selected = settings.notificationPackages,
+        accessGranted = hasListenerAccess,
+        connected = listenerConnected,
+        onOpenAccess = {
+          context.startActivity(android.content.Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        },
+        onSelect = { pkg, selected ->
+          scope.launch { store.setNotificationApp(pkg, selected) }
+        },
+      )
+    },
     onGrantOverlay = {
       val intent = android.content.Intent(
         Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
@@ -146,6 +164,7 @@ internal fun MainScreenContent(
   hasNotificationsPermission: Boolean = false,
   isRunning: Boolean = false,
   isPreviewing: Boolean = false,
+  notificationSettings: @Composable () -> Unit = {},
   onGrantOverlay: () -> Unit = {},
   onGrantNotifications: () -> Unit = {},
   onStart: () -> Unit = {},
@@ -216,6 +235,8 @@ internal fun MainScreenContent(
             onGrant = onGrantNotifications,
           )
       }
+
+      notificationSettings()
 
       SettingsSection(
         title = "Island controls",
@@ -629,5 +650,55 @@ private fun MainScreenPreview() {
       hasOverlayPermission = true,
       hasNotificationsPermission = true,
     )
+  }
+}
+
+@Composable
+private fun NotificationIslandSettings(
+  selected: Set<String>,
+  accessGranted: Boolean,
+  connected: Boolean,
+  onOpenAccess: () -> Unit,
+  onSelect: (String, Boolean) -> Unit,
+) {
+  SettingsSection(
+    title = "Notification Island",
+    subtitle = "Optional. Only selected apps appear while the island is running.",
+  ) {
+    Text(
+      text = "Shows app name and New only. No sender, message text, history, or network transfer.",
+      style = MaterialTheme.typography.bodyMedium,
+    )
+    PermissionItem(
+      title = "Notification access",
+      description = when {
+        !accessGranted -> "Android grants access to notifications; select apps below to limit what is displayed."
+        connected -> "Listener connected"
+        else -> "Access granted; waiting for Android to connect the listener."
+      },
+      granted = accessGranted,
+      actionLabel = "Open settings",
+      onGrant = onOpenAccess,
+    )
+    if (accessGranted) {
+      OutlinedButton(onClick = onOpenAccess, modifier = Modifier.fillMaxWidth()) {
+        Text("Manage notification access")
+      }
+    }
+    NotificationApps.labels.forEach { (pkg, label) ->
+      Row(
+        modifier = Modifier.fillMaxWidth().toggleable(
+          value = pkg in selected,
+          role = Role.Switch,
+          onValueChange = { onSelect(pkg, it) },
+        ).padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        Text(label, modifier = Modifier.weight(1f))
+        Switch(checked = pkg in selected, onCheckedChange = null)
+      }
+    }
+    Text("Reset defaults clears the selected apps.", style = MaterialTheme.typography.bodySmall)
   }
 }

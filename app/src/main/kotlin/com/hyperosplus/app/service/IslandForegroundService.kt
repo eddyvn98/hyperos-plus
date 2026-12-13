@@ -25,6 +25,9 @@ import com.hyperosplus.app.core.IslandSettings
 import com.hyperosplus.app.core.IslandSettingsStore
 import com.hyperosplus.app.island.IslandOverlayController
 import com.hyperosplus.app.island.IslandState
+import com.hyperosplus.app.island.IslandMode
+import com.hyperosplus.app.notification.NotificationApps
+import com.hyperosplus.app.notification.NotificationIslandBridge
 import com.hyperosplus.app.island.IslandStateMachine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -55,6 +58,8 @@ class IslandForegroundService : Service() {
   private var callbacksRegistered = false
   private var lastBatteryPercent = 100
   private var latestStartId = 0
+  private var notificationTicket: IslandEventTicket? = null
+  private var notificationPackage: String? = null
 
   private val eventReceiver = object : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -73,7 +78,7 @@ class IslandForegroundService : Service() {
           }
           val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
           val state = stateMachine.onBatteryChanged(plugged, lastBatteryPercent)
-          if (state != null && canAcceptTransientEvent()) {
+          if (state != null && notificationTicket == null && canAcceptTransientEvent()) {
             eventCoordinator.beginRunningEvent(nowMs())?.let { ticket ->
               showState(state, ticket)
             }
@@ -127,7 +132,12 @@ class IslandForegroundService : Service() {
     registerComponentCallbacks(componentCallbacks)
     callbacksRegistered = true
     serviceScope.launch {
-      settingsStore.settings.collect { settings -> cachedSettings.value = settings }
+      settingsStore.settings.collect { settings ->
+        cachedSettings.value = settings
+        if (notificationPackage?.let { it !in settings.notificationPackages } == true) {
+          invalidateTransientEvent()
+        }
+      }
     }
   }
 
@@ -140,6 +150,7 @@ class IslandForegroundService : Service() {
     when (intent?.action) {
       ACTION_STOP -> stopIsland()
       ACTION_PREVIEW -> {
+        clearNotificationTracking()
         val ticket = eventCoordinator.beginPreview(nowMs())
         publishRunningState()
         if (canAcceptTransientEvent()) {
@@ -155,6 +166,12 @@ class IslandForegroundService : Service() {
           eventCoordinator.startRunning()
           overlayController.dismiss(immediate = true)
           publishRunningState()
+          NotificationIslandBridge.startSession(
+            onPosted = ::onIslandNotification,
+            onDisconnected = {
+              if (notificationTicket != null) invalidateTransientEvent()
+            },
+          )
         }
       }
     }
@@ -162,6 +179,8 @@ class IslandForegroundService : Service() {
   }
 
   override fun onDestroy() {
+    NotificationIslandBridge.stopSession()
+    clearNotificationTracking()
     pendingShowJob?.cancel()
     pendingShowJob = null
     eventCoordinator.stop()
@@ -191,6 +210,21 @@ class IslandForegroundService : Service() {
       !keyguardManager.isKeyguardLocked &&
       resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
 
+  private fun onIslandNotification(packageName: String) {
+    val label = NotificationApps.labels[packageName] ?: return
+    if (packageName !in (cachedSettings.value?.notificationPackages ?: emptySet())) return
+    if (!NotificationIslandBridge.hasAccess(this) || !canAcceptTransientEvent()) return
+    val ticket = eventCoordinator.beginRunningEvent(nowMs()) ?: return
+    notificationTicket = ticket
+    notificationPackage = packageName
+    showState(IslandState(IslandMode.NOTIFICATION, lastBatteryPercent, label), ticket)
+  }
+
+  private fun clearNotificationTracking() {
+    notificationTicket = null
+    notificationPackage = null
+  }
+
   private fun showState(state: IslandState, ticket: IslandEventTicket) {
     pendingShowJob?.cancel()
     val job = serviceScope.launch {
@@ -200,7 +234,10 @@ class IslandForegroundService : Service() {
       if (
         settings == null ||
         !eventCoordinator.isValid(ticket, nowMs()) ||
-        !canAcceptTransientEvent()
+        !canAcceptTransientEvent() ||
+        (state.mode == IslandMode.NOTIFICATION &&
+          (!NotificationIslandBridge.hasAccess(this@IslandForegroundService) ||
+            notificationPackage !in (settings?.notificationPackages ?: emptySet())))
       ) {
         finishEvent(ticket)
         return@launch
@@ -217,6 +254,7 @@ class IslandForegroundService : Service() {
   }
 
   private fun finishEvent(ticket: IslandEventTicket) {
+    if (notificationTicket == ticket) clearNotificationTracking()
     if (eventCoordinator.complete(ticket)) {
       publishRunningState()
       stopSelfResult(latestStartId)
@@ -224,6 +262,7 @@ class IslandForegroundService : Service() {
   }
 
   private fun invalidateTransientEvent() {
+    clearNotificationTracking()
     pendingShowJob?.cancel()
     pendingShowJob = null
     val shouldStop = eventCoordinator.invalidateTransientEvent()
@@ -233,6 +272,8 @@ class IslandForegroundService : Service() {
   }
 
   private fun stopIsland() {
+    NotificationIslandBridge.stopSession()
+    clearNotificationTracking()
     pendingShowJob?.cancel()
     pendingShowJob = null
     eventCoordinator.stop()

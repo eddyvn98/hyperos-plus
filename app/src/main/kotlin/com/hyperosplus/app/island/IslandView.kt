@@ -67,6 +67,7 @@ class IslandView(context: Context) : View(context) {
     contentDescription = when (newState.mode) {
       IslandMode.CHARGING -> "Charging, battery ${newState.batteryPercent} percent"
       IslandMode.PREVIEW -> "HyperIsland preview, battery ${newState.batteryPercent} percent"
+      IslandMode.NOTIFICATION -> "${newState.displayLabel}: new notification"
     }
     updateLayout()
     invalidate()
@@ -114,6 +115,7 @@ class IslandView(context: Context) : View(context) {
     val accentColor = when (state.mode) {
       IslandMode.CHARGING -> Color.rgb(126, 239, 155)
       IslandMode.PREVIEW -> Color.rgb(112, 213, 230)
+      IslandMode.NOTIFICATION -> Color.rgb(174, 166, 255)
     }
     canvas.drawRoundRect(bounds, radius, radius, backgroundPaint)
     drawDynamicLight(canvas, layout, accentColor, radius)
@@ -138,11 +140,8 @@ class IslandView(context: Context) : View(context) {
       return
     }
     val density = resources.displayMetrics.density
-    val label = when (state.mode) {
-      IslandMode.CHARGING -> "Charging"
-      IslandMode.PREVIEW -> "HyperIsland"
-    }
-    val percent = "${state.batteryPercent}%"
+    val label = state.displayLabel
+    val percent = state.displayValue
     measurePaint.typeface = secondaryTextPaint.typeface
     measurePaint.textSize = LABEL_TEXT_SIZE_SP * density
     val labelWidth = measurePaint.measureText(label)
@@ -184,10 +183,7 @@ class IslandView(context: Context) : View(context) {
 
   private fun drawText(canvas: Canvas, layout: IslandLayout) {
     layout.label?.let { region ->
-      val label = when (state.mode) {
-        IslandMode.CHARGING -> "Charging"
-        IslandMode.PREVIEW -> "HyperIsland"
-      }
+      val label = state.displayLabel
       secondaryTextPaint.textSize = region.textSizePx
       val fitted = TextUtils.ellipsize(
         label,
@@ -207,7 +203,7 @@ class IslandView(context: Context) : View(context) {
     layout.percent?.let { region ->
       textPaint.textSize = region.textSizePx
       canvas.drawText(
-        "${state.batteryPercent}%",
+        state.displayValue,
         region.left,
         region.centerY - (textPaint.descent() + textPaint.ascent()) / 2f,
         textPaint,
@@ -247,7 +243,7 @@ class IslandView(context: Context) : View(context) {
         bolt.close()
         canvas.drawPath(bolt, accentPaint)
       }
-      IslandMode.PREVIEW -> {
+      IslandMode.PREVIEW, IslandMode.NOTIFICATION -> {
         canvas.drawCircle(icon.centerX, icon.centerY, icon.radiusPx * 0.52f, accentPaint)
       }
     }
