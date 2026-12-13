@@ -7,6 +7,7 @@ import java.net.URI
 internal sealed interface RichBlock {
   data class Chart(val title:String,val kind:String,val unit:String,val points:List<Pair<String,Double>>):RichBlock
   data class Flow(val title:String,val steps:List<String>):RichBlock
+  data class Calculator(val title:String,val inputs:List<CalcInput>,val expression:CalcExpr,val unit:String):RichBlock
   data class Callout(val title:String,val text:String,val tone:String):RichBlock
   data class FollowUps(val items:List<String>):RichBlock
   data class Artifact(val value:LocalArtifact):RichBlock
@@ -17,7 +18,10 @@ internal object RichResponse {
     Khi trực quan thực sự hữu ích, thêm một khối dữ liệu JSON trong fence ```ong-ui (đóng bằng ```).
     Schema hợp lệ:
     {"type":"chart","title":"Tiêu đề","kind":"bar","unit":"%","points":[{"label":"A","value":10},{"label":"B","value":20}]}
-    kind: bar hoặc line. Chỉ số liệu có căn cứ hoặc ghi rõ giả định; không bịa số liệu.
+    kind: bar, line hoặc pie (pie chỉ giá trị không âm, tổng dương). Chỉ số liệu có căn cứ hoặc ghi rõ giả định; không bịa số liệu.
+    Khi người dùng cần đổi các giả định để tính toán, có thể thêm công cụ tính cục bộ:
+    {"type":"calculator","title":"Tổng chi phí","inputs":[{"id":"price","label":"Đơn giá","value":10000,"unit":"đ"},{"id":"qty","label":"Số lượng","value":2,"unit":""}],"expression":["*","price","qty"],"unit":"đ"}
+    expression là số, id biến hoặc mảng [phép toán,trái,phải], hỗ trợ +,-,*,/,pow,min,max. Không mã JavaScript, không công thức tùy ý. Nêu giả định và đơn vị; công thức phải chính xác.
     {"type":"flow","title":"Quy trình","steps":["Bước 1","Bước 2"]}
     {"type":"callout","title":"Lưu ý","text":"Nội dung","tone":"warning"}
     tone: info, warning, success. Không lạm dụng khối màu.
@@ -37,12 +41,15 @@ internal object RichResponse {
     when(o.getString("type")){
       "chart"->{
         val p=o.getJSONArray("points");require(p.length() in 1..24)
-        val kind=o.optString("kind","bar");require(kind in setOf("bar","line"))
-        RichBlock.Chart(string("title",120),kind,o.optString("unit").take(20),(0 until p.length()).map{
+        val kind=o.optString("kind","bar");require(kind in setOf("bar","line","pie"))
+        val points=(0 until p.length()).map{
           val row=p.getJSONObject(it);val label=row.getString("label").trim();val value=row.getDouble("value")
           require(label.length in 1..60&&value.isFinite()&&kotlin.math.abs(value)<=1e15);label to value
-        })
+        }
+        if(kind=="pie")require(points.all{it.second>=0}&&points.sumOf{it.second}>0)
+        RichBlock.Chart(string("title",120),kind,o.optString("unit").take(20),points)
       }
+      "calculator"->LocalCalculator.parse(o)
       "flow"->RichBlock.Flow(string("title",120),list("steps",16,240))
       "callout"->RichBlock.Callout(string("title",100),string("text",1200),o.optString("tone","info").also{require(it in setOf("info","warning","success"))})
       "followups"->RichBlock.FollowUps(list("items",3,180).distinct())
@@ -54,6 +61,7 @@ internal object RichResponse {
   fun plain(text:String):String=fences.replace(text){m->
     when(val b=parse(m.groupValues[1])){
       is RichBlock.Chart->b.title+"\n"+b.points.joinToString("\n"){it.first+": "+it.second+" "+b.unit}
+      is RichBlock.Calculator->LocalCalculator.plain(b)
       is RichBlock.Flow->b.title+"\n"+b.steps.mapIndexed{i,v->"${i+1}. $v"}.joinToString("\n")
       is RichBlock.Callout->b.title+": "+b.text
       is RichBlock.FollowUps->""
