@@ -1,6 +1,13 @@
 package com.hyperosplus.app.calendar
 
 import android.Manifest
+import android.app.DatePickerDialog
+import android.app.TimePickerDialog
+import com.hyperosplus.app.ai.AgentSettingsTopBar
+import com.hyperosplus.app.ai.AgentSettingsGroup
+import com.hyperosplus.app.ai.AgentSettingValue
+import com.hyperosplus.app.ai.SettingsDivider
+import java.time.format.DateTimeFormatter
 import com.hyperosplus.app.memory.MemoryEngine
 import com.hyperosplus.app.memory.MemoryKind
 import android.content.ContentValues
@@ -29,6 +36,7 @@ import java.time.OffsetDateTime
 
 class CalendarActivity : ComponentActivity() {
   private data class Target(val id: Long, val name: String, val account: String)
+  private var loading by mutableStateOf(false)
   private var calendars by mutableStateOf<List<Target>>(emptyList())
   private var selected by mutableStateOf<Target?>(null)
   private var title by mutableStateOf("")
@@ -64,10 +72,12 @@ class CalendarActivity : ComponentActivity() {
     return result
   }
   private fun load() {
-    if (!granted()) return
+    if (!granted()||loading) return
+    loading=true
     lifecycleScope.launch {
       calendars = withContext(Dispatchers.IO) { runCatching { query() }.getOrDefault(emptyList()) }
-      selected = calendars.firstOrNull { it.id == selected?.id }
+      selected = calendars.firstOrNull { it.id == selected?.id } ?: calendars.singleOrNull()
+      loading=false
       if (calendars.isEmpty()) status = "Không có lịch ghi được. Kiểm tra tài khoản đồng bộ Android."
     }
   }
@@ -106,31 +116,46 @@ class CalendarActivity : ComponentActivity() {
         "Đã tạo sự kiện Android: $name, "+pair.first+" đến "+pair.second+". Chưa xác minh đồng bộ cloud.", "operation:calendar",revision)
     }
   }
+  private fun editDate(isStart:Boolean,date:Boolean){
+    if(busy||saved)return
+    val current=runCatching{OffsetDateTime.parse(if(isStart)start else end)}.getOrElse{OffsetDateTime.now()}
+    fun update(value:OffsetDateTime){if(isStart)start=value.toString()else end=value.toString()}
+    if(date)DatePickerDialog(this,{_,y,m,d->update(current.withDayOfMonth(1).withYear(y).withMonth(m+1).withDayOfMonth(d))},current.year,current.monthValue-1,current.dayOfMonth).show()
+    else TimePickerDialog(this,{_,h,m->update(current.withHour(h).withMinute(m).withSecond(0).withNano(0))},current.hour,current.minute,true).show()
+  }
+  private fun displayDate(value:String,pattern:String)=runCatching{OffsetDateTime.parse(value).format(DateTimeFormatter.ofPattern(pattern))}.getOrDefault("Chọn lại")
   @Composable private fun Screen() {
-    Scaffold { padding ->
+    var chooseCalendar by remember{mutableStateOf(false)}
+    Scaffold(topBar={AgentSettingsTopBar("Tạo lịch"){finish()}}) { padding ->
       Column(Modifier.fillMaxSize().padding(padding).imePadding().padding(20.dp).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        TextButton(onClick = { finish() }) { Text("Quay lại") }
-        Text("Tạo lịch", style = MaterialTheme.typography.headlineMedium)
-        Text("Chọn lịch đã đồng bộ vào Android. Không đọc nội dung sự kiện cũ, không gửi lời mời.")
+        Text("Chọn lịch sẽ lưu sự kiện. Không gửi lời mời.",style=MaterialTheme.typography.bodySmall)
         if (!granted()) Button(onClick = { permissions.launch(arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR)) }) { Text("Cho phép truy cập lịch") }
         else {
-          calendars.forEach { target ->
-            OutlinedButton(enabled = !busy && !saved, onClick = { selected = target }, modifier = Modifier.fillMaxWidth()) {
-              Text((if (selected == target) "✓ " else "") + target.name + " · " + target.account)
+          if(loading)LinearProgressIndicator(Modifier.fillMaxWidth())
+          else if(calendars.isEmpty())TextButton(onClick=::load){Text("Tải lại danh sách lịch")}
+          else Box{
+            AgentSettingsGroup{AgentSettingValue("Lịch",selected?.let{it.name+" · "+it.account}?:"Chọn",!busy&&!saved){chooseCalendar=true}}
+            DropdownMenu(chooseCalendar,{chooseCalendar=false}){
+              calendars.forEach{target->DropdownMenuItem(text={Text(target.name+" · "+target.account)},onClick={selected=target;chooseCalendar=false})}
             }
           }
-          TextButton(enabled = !busy && !saved, onClick = ::load) { Text("Làm mới danh sách lịch") }
         }
         OutlinedTextField(title, { title = it.take(200) }, enabled = !busy && !saved, label = { Text("Tiêu đề") }, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(start, { start = it.take(40) }, enabled = !busy && !saved, label = { Text("Bắt đầu · ISO 8601") }, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(end, { end = it.take(40) }, enabled = !busy && !saved, label = { Text("Kết thúc · ISO 8601") }, modifier = Modifier.fillMaxWidth())
+        AgentSettingsGroup{
+          AgentSettingValue("Ngày bắt đầu",displayDate(start,"dd/MM/yyyy"),!busy&&!saved){editDate(true,true)}
+          SettingsDivider();AgentSettingValue("Giờ bắt đầu",displayDate(start,"HH:mm XXX"),!busy&&!saved){editDate(true,false)}
+          SettingsDivider();AgentSettingValue("Ngày kết thúc",displayDate(end,"dd/MM/yyyy"),!busy&&!saved){editDate(false,true)}
+          SettingsDivider();AgentSettingValue("Giờ kết thúc",displayDate(end,"HH:mm XXX"),!busy&&!saved){editDate(false,false)}
+        }
+        if(dates()==null)Text("Giờ kết thúc phải sau giờ bắt đầu.",color=MaterialTheme.colorScheme.error)
         Button(enabled = !busy && !saved && selected != null && dates() != null && title.isNotBlank() && granted(), onClick = { confirm = true }) { Text("Tạo sự kiện") }
         if (status.isNotBlank()) Text(status)
+        if(saved)Button(onClick={finish()},modifier=Modifier.fillMaxWidth()){Text("Xong")}
       }
     }
     if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text("Xác nhận tạo lịch") },
-      text = { Text("${selected?.name} · ${selected?.account}\n$title\n$start – $end") },
+      text = { Text("${selected?.name} · ${selected?.account}\n$title\n${displayDate(start,"dd/MM/yyyy HH:mm XXX")} – ${displayDate(end,"dd/MM/yyyy HH:mm XXX")}") },
       confirmButton = { TextButton(onClick = ::save) { Text("Tạo") } },
       dismissButton = { TextButton(onClick = { confirm = false }) { Text("Hủy") } })
   }

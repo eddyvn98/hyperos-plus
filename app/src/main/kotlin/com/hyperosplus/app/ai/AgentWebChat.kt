@@ -66,7 +66,7 @@ internal fun AgentWebMessageList(
   history: List<ChatTurn>, lastUser: String, answer: String, busy: Boolean,
   onCopy: (String) -> Unit, onRegenerate: () -> Unit, canRegenerate:Boolean=true,
 ) {
-  val latestCompleted = !busy && answer.isNotBlank() && history.lastOrNull()?.assistant == answer &&
+  val latestCompleted = answer.isNotBlank() && history.lastOrNull()?.assistant == answer &&
     history.lastOrNull()?.user == lastUser
   val previous = if (latestCompleted) history.dropLast(1) else history
   previous.forEach { turn ->
@@ -145,8 +145,8 @@ internal fun AgentWebComposer(
   var effortMenu by remember { mutableStateOf(false) }
   Surface(modifier = Modifier.fillMaxWidth().testTag("agent-composer"), color = MaterialTheme.colorScheme.background) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)) {
-        if (status.isNotBlank() || tokens != null) Text(
-          listOfNotNull(status.ifBlank { null }, tokens?.let { "$it token" }).joinToString(" · "),
+        if (status.isNotBlank()) Text(
+          status,
           Modifier.padding(start = 12.dp, end = 12.dp, bottom = 4.dp), maxLines = 2,
           style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
       Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface,
@@ -241,7 +241,7 @@ internal fun AgentWebSidebar(
   conversations: List<AgentWebConversation>, activeId: String,
   onSelect: (String) -> Unit, onNew: () -> Unit,
   onPin: (String, Boolean) -> Unit, onRename: (String, String) -> Unit, onDelete: (String) -> Unit,
-  onAutomation: () -> Unit, onSettings: () -> Unit,
+  onAutomation: () -> Unit, onSettings: () -> Unit, enabled:Boolean=true,
 ) {
   var query by remember { mutableStateOf("") }
   var searching by remember { mutableStateOf(false) }
@@ -256,13 +256,13 @@ internal fun AgentWebSidebar(
     Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
       val renameDialog: (String, String) -> Unit = { id, _ -> renameTarget = conversations.find { it.id == id } }
       val deleteDialog: (String) -> Unit = { id -> deleteTarget = conversations.find { it.id == id } }
-      ConversationGroup("Đã ghim", filtered.filter { it.pinned }, activeId, onSelect, onPin, renameDialog, deleteDialog)
-      ConversationGroup("Gần đây", filtered.filterNot { it.pinned }, activeId, onSelect, onPin, renameDialog, deleteDialog)
+      ConversationGroup("Đã ghim", filtered.filter { it.pinned }, activeId, onSelect, onPin, renameDialog, deleteDialog,enabled)
+      ConversationGroup("Gần đây", filtered.filterNot { it.pinned }, activeId, onSelect, onPin, renameDialog, deleteDialog,enabled)
       if (filtered.isEmpty()) Text("Không có hội thoại", Modifier.padding(12.dp),
         color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
-      Button(onClick = onNew, shape = RoundedCornerShape(24.dp),
+      Button(onClick = onNew, enabled=enabled, shape = RoundedCornerShape(24.dp),
         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00A6F0), contentColor = Color.White),
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp)) {
         Icon(Icons.Default.Edit, null, Modifier.size(20.dp)); Spacer(Modifier.width(8.dp)); Text("Mới")
@@ -296,14 +296,14 @@ internal fun AgentWebSidebar(
 private fun ConversationGroup(
   label: String, items: List<AgentWebConversation>, activeId: String,
   onSelect: (String) -> Unit, onPin: (String, Boolean) -> Unit,
-  onRename: (String, String) -> Unit, onDelete: (String) -> Unit,
+  onRename: (String, String) -> Unit, onDelete: (String) -> Unit,enabled:Boolean,
 ) {
   if (items.isEmpty()) return
   Text(label, Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
     style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
   items.forEach { item ->
     var menu by remember(item.id) { mutableStateOf(false) }
-    Surface(onClick = { onSelect(item.id) }, shape = RoundedCornerShape(10.dp),
+    Surface(onClick = { onSelect(item.id) }, enabled=enabled,shape = RoundedCornerShape(10.dp),
       color = if (item.id == activeId) MaterialTheme.colorScheme.secondaryContainer
       else MaterialTheme.colorScheme.surface) {
       Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
@@ -311,7 +311,7 @@ private fun ConversationGroup(
         Text(item.title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
           fontWeight = if (item.id == activeId) FontWeight.SemiBold else FontWeight.Normal)
         Box {
-          IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "Chat actions") }
+          IconButton(enabled=enabled,onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "Chat actions") }
           DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             DropdownMenuItem(text = { Text(if (item.pinned) "Bỏ ghim" else "Ghim") }, onClick = {
               onPin(item.id, !item.pinned); menu = false

@@ -12,7 +12,7 @@ import java.util.UUID
 
 internal const val AGENTWEB_MAX_CONVERSATIONS = 50
 internal const val AGENTWEB_MAX_TURNS = 20
-private const val MAX_HISTORY_BYTES = 2_000_000
+private const val MAX_HISTORY_BYTES = 16_000_000
 
 internal data class AgentWebConversation(
   val id: String = UUID.randomUUID().toString(),
@@ -78,13 +78,16 @@ internal fun List<AgentWebConversation>.sortedAgentWeb() = sortedWith(
 
 internal class AgentWebHistoryStore(context: Context) {
   private val file = AtomicFile(File(context.applicationContext.filesDir, "agentweb_history.json"))
-  private val mutex = Mutex()
-  private var cached: List<AgentWebConversation>? = null
+  private companion object { val mutex = Mutex() }
 
   suspend fun load(): List<AgentWebConversation> = mutex.withLock { current() }
 
   suspend fun upsert(item: AgentWebConversation): List<AgentWebConversation> = mutate { items ->
-    (items.filterNot { it.id == item.id } + item.copy(turns = item.turns.takeLast(AGENTWEB_MAX_TURNS)))
+    val previous=items.firstOrNull{it.id==item.id}
+    val merged=item.copy(title=if(previous?.titleLocked==true)previous.title else item.title,
+      titleLocked=previous?.titleLocked ?: item.titleLocked,pinned=previous?.pinned ?: item.pinned,
+      turns=item.turns.takeLast(AGENTWEB_MAX_TURNS))
+    (items.filterNot { it.id == item.id } + merged)
       .sortedAgentWeb().take(AGENTWEB_MAX_CONVERSATIONS)
   }
 
@@ -105,20 +108,15 @@ internal class AgentWebHistoryStore(context: Context) {
   private suspend fun mutate(transform: (List<AgentWebConversation>) -> List<AgentWebConversation>) = mutex.withLock {
     val next = transform(current())
     write(next)
-    cached = next
     next
   }
 
-  private fun current(): List<AgentWebConversation> = cached ?: run {
-    val loaded = runCatching {
-      if (!file.baseFile.exists()) emptyList()
-      else file.openRead().use { input ->
-        val bytes = DashScopeClient.readBounded(input, MAX_HISTORY_BYTES)
-        AgentWebHistoryCodec.decode(bytes.toString(Charsets.UTF_8))
-      }
-    }.getOrDefault(emptyList())
-    cached = loaded
-    loaded
+  private fun current(): List<AgentWebConversation> {
+    val input=try{file.openRead()}catch(e:java.io.FileNotFoundException){
+      if(file.baseFile.exists()||File(file.baseFile.path+".bak").exists())throw e
+      return emptyList()
+    }
+    return input.use{AgentWebHistoryCodec.decode(DashScopeClient.readBounded(it,MAX_HISTORY_BYTES).toString(Charsets.UTF_8))}
   }
 
   private fun write(items: List<AgentWebConversation>) {

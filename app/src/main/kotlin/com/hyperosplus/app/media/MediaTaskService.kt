@@ -79,6 +79,7 @@ class MediaTaskService:Service() {
   override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int {
     if(intent?.action=="stop"){
       if(active?.id==intent.getStringExtra("id"))job?.cancel()
+      if(job==null)stopSelf(startId)
       return START_NOT_STICKY
     }
     if(job!=null)return START_NOT_STICKY
@@ -125,9 +126,9 @@ class MediaTaskService:Service() {
   }
   private fun notification(task:MediaTask,running:Boolean):android.app.Notification {
     val open=PendingIntent.getActivity(this,203,Intent(this,MediaTaskActivity::class.java)
-      .putExtra("id",task.id).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+      .setData(Uri.parse("hyperos-ai://media-open/"+task.id)).putExtra("id",task.id).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     val stop=PendingIntent.getService(this,204,Intent(this,MediaTaskService::class.java).setAction("stop")
-      .putExtra("id",task.id),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+      .setData(Uri.parse("hyperos-ai://media-stop/"+task.id)).putExtra("id",task.id),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     return NotificationCompat.Builder(this,CHANNEL).setSmallIcon(R.drawable.ic_quick_tools)
       .setContentTitle("HyperOS AI · Video").setContentText(task.status).setOnlyAlertOnce(true)
       .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setOngoing(running).setAutoCancel(!running).setContentIntent(open)

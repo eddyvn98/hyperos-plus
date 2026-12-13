@@ -52,7 +52,8 @@ internal class AppReadController(private val service:AccessibilityService,privat
       try {
         while(current.next<current.packages.size){
           ensureActive()
-          if(ticket!=generation||!allowed())return@launch
+          if(ticket!=generation)return@launch
+          if(!allowed()){pause("Không còn quyền điều khiển.");return@launch}
           if(observed&&service.rootInActiveWindow?.packageName?.toString()!=target){pause("Bạn đã chuyển ứng dụng.");return@launch}
           val pkg=current.packages[current.next]
           val name=AppReadPolicy.apps.getValue(pkg)
@@ -70,7 +71,8 @@ internal class AppReadController(private val service:AccessibilityService,privat
           var ready=false
           for(attempt in 0 until 12){
             delay(250)
-            if(ticket!=generation||!allowed())return@launch
+            if(ticket!=generation)return@launch
+            if(!allowed()){pause("Không còn quyền điều khiển.");return@launch}
             if(service.rootInActiveWindow?.packageName?.toString()==pkg){ready=true;observed=true;delay(500);break}
           }
           if(!ready||service.rootInActiveWindow?.packageName?.toString()!=pkg){
@@ -78,13 +80,15 @@ internal class AppReadController(private val service:AccessibilityService,privat
           }
           // Only one visible window; do not scroll into hidden conversations or click buttons.
           val text=snapshot(pkg)
-          if(ticket!=generation||!allowed())return@launch
+          if(ticket!=generation)return@launch
+            if(!allowed()){pause("Không còn quyền điều khiển.");return@launch}
           if(text==null){pause("Màn hình "+name+" không an toàn hoặc không đọc được. Hãy mở đúng nội dung rồi tiếp tục.");return@launch}
           current=current.copy(collected=current.collected+(name to text),next=current.next+1)
           AppReadSession.state.value=current
           delay(500) // let user reclaim the foreground before the next launch
         }
         if(ticket==generation){
+          if(observed&&service.rootInActiveWindow?.packageName?.toString()!=target){pause("Bạn đã chuyển ứng dụng.");return@launch}
           val done=current.copy(phase="review",status="Đã thu nội dung hiển thị. Xem lại trước khi gửi AI.")
           AppReadSession.state.value=done;AgentSession.running.value=false;job=null
           notify(done,false)
