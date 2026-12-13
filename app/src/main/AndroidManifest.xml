@@ -52,9 +52,7 @@
         <service android:name=".assist.ContextSessionService" android:exported="true"
             android:permission="android.permission.BIND_VOICE_INTERACTION"/>
         <service android:name=".assist.ContextRecognitionService" android:exported="true"
-            android:permission="android.permission.BIND_SPEECH_RECOGNITION_SERVICE">
-            <intent-filter><action android:name="android.speech.RecognitionService"/></intent-filter>
-        </service>
+            android:permission="android.permission.BIND_SPEECH_RECOGNITION_SERVICE"/>
         <activity android:name=".inbox.InboxActivity" android:exported="false"/>
         <activity android:name=".calendar.CalendarActivity" android:exported="false"/>
         <service android:name=".inbox.InboxListener" android:exported="false"

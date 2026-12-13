@@ -200,6 +200,18 @@ class AssistantActivity : ComponentActivity() {
   private val pdfPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
     if (uri != null) { if (mode != Mode.SCREEN) switchMode(Mode.SCREEN); pdfUri = uri; pdfPage = "1"; pdfTotal = null; renderPdf() }
   }
+  private val attachmentPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    if (uri != null && uri.scheme == "content") {
+      val mime = runCatching { contentResolver.getType(uri) }.getOrNull()
+      if (mime == "application/pdf" && skillEnabled(Mode.SCREEN)) {
+        if (mode != Mode.SCREEN) switchMode(Mode.SCREEN)
+        pdfUri = uri; pdfPage = "1"; pdfTotal = null; renderPdf()
+      } else if (skillEnabled(Mode.TEXT) && mime != "application/pdf") {
+        if (mode != Mode.TEXT) switchMode(Mode.TEXT)
+        importText(uri)
+      } else status = "Loại tệp chưa được bật trong Công cụ."
+    }
+  }
   private val textPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
     if (uri != null) { if (mode != Mode.TEXT && mode != Mode.SEARCH) switchMode(Mode.TEXT); importText(uri) }
   }
@@ -729,7 +741,10 @@ class AssistantActivity : ComponentActivity() {
         return
       }
       if (manager.isRoleHeld(RoleManager.ROLE_ASSISTANT)) {
-        status = "HyperOS AI đã là trợ lý mặc định."
+        if (!openIntent(Intent(android.provider.Settings.ACTION_VOICE_INPUT_SETTINGS))) {
+          openIntent(Intent(android.provider.Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
+        }
+        status = "Kiểm tra lựa chọn trợ lý và cử chỉ trong Android."
         return
       }
       roleRequest.launch(manager.createRequestRoleIntent(RoleManager.ROLE_ASSISTANT))
@@ -1363,13 +1378,14 @@ class AssistantActivity : ComponentActivity() {
         Text("Đính kèm", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(12.dp))
         if (skillEnabled(Mode.SCREEN)) {
           AgentSettingsRow("Ảnh", "", enabled = enabled, onClick = { attachmentMenu = false; imagePicker.launch("image/*") })
-          SettingsDivider()
-          AgentSettingsRow("PDF", "", enabled = enabled, onClick = { attachmentMenu = false; pdfPicker.launch(arrayOf("application/pdf")) })
         }
-        if (skillEnabled(Mode.TEXT)) {
+        if (skillEnabled(Mode.SCREEN) || skillEnabled(Mode.TEXT)) {
           if (skillEnabled(Mode.SCREEN)) SettingsDivider()
-          AgentSettingsRow("Tệp văn bản", "TXT, Word, Excel", enabled = enabled, onClick = {
-            attachmentMenu = false; textPicker.launch(AttachmentReader.documentTypes)
+          AgentSettingsRow("Tệp", "", enabled = enabled, onClick = {
+            attachmentMenu = false
+            val types = (if (skillEnabled(Mode.TEXT)) AttachmentReader.documentTypes.toList() else emptyList()) +
+              (if (skillEnabled(Mode.SCREEN)) listOf("application/pdf") else emptyList())
+            attachmentPicker.launch(types.toTypedArray())
           })
         }
         if (!skillEnabled(Mode.SCREEN) && !skillEnabled(Mode.TEXT)) Text("Bật công cụ đọc ảnh hoặc tài liệu trong menu bên.",
