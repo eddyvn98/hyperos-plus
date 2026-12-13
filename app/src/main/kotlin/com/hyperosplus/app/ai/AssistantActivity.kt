@@ -404,6 +404,8 @@ class AssistantActivity : ComponentActivity() {
     if (!agentWebHistoryReady || activeConversationId.isBlank()) return
     val snapshot=agentWebSnapshot()
     if(snapshot.draft.isBlank()&&snapshot.activeUser.isBlank()&&snapshot.turns.isEmpty()&&agentWebConversations.none{it.id==snapshot.id}) return
+    val previous=agentWebConversations.firstOrNull{it.id==snapshot.id}
+    if(previous!=null&&previous==snapshot.copy(updatedAt=previous.updatedAt))return
     agentWebConversations=withContext(Dispatchers.IO){agentWebStore.upsert(snapshot)}
   }
   private suspend fun saveAgentWebNow() {
@@ -461,12 +463,13 @@ class AssistantActivity : ComponentActivity() {
       memoryJob?.cancel()
       if(AppReadSession.state.value?.owner==id)AgentSession.service?.cancelRead()
       agentWebConversations = withContext(Dispatchers.IO) { agentWebStore.remove(id) }
-      try { MemoryEngine.removeSource(this@AssistantActivity,"chat:$id") }
-      catch (e: CancellationException) { throw e } catch (_: Exception) { status="Đã xóa chat, không xóa được ký ức liên quan." }
+      val memoryRemoved=try { MemoryEngine.removeSource(this@AssistantActivity,"chat:$id");true }
+      catch (e: CancellationException) { throw e } catch (_: Exception) { false }
       if (id == activeConversationId) {
         val conversation = AgentWebConversation()
         restoreAgentWeb(conversation)
       }
+      if(!memoryRemoved)status="Đã xóa chat, không xóa được ký ức liên quan. Kiểm tra Cài đặt > Bộ nhớ."
     }
   }
 
@@ -475,10 +478,11 @@ class AssistantActivity : ComponentActivity() {
     changeHistory {
       memoryJob?.cancel();AgentSession.service?.cancelRead()
       withContext(Dispatchers.IO) { agentWebStore.clear() }
-      try { MemoryEngine.clearLearned(this@AssistantActivity) }
-      catch (e: CancellationException) { throw e } catch (_: Exception) { status="Đã xóa chat, không xóa được ký ức tự học." }
+      val memoryRemoved=try { MemoryEngine.clearLearned(this@AssistantActivity);true }
+      catch (e: CancellationException) { throw e } catch (_: Exception) { false }
       agentWebConversations = emptyList()
       restoreAgentWeb(AgentWebConversation())
+      if(!memoryRemoved)status="Đã xóa chat, không xóa được ký ức tự học. Kiểm tra Cài đặt > Bộ nhớ."
       clearHistoryConfirm = false
     }
   }
@@ -959,9 +963,9 @@ class AssistantActivity : ComponentActivity() {
     val agentStatus by AgentSession.status.collectAsState()
     val mediaTask by MediaTasks.state.collectAsState()
     val readTask by AppReadSession.state.collectAsState()
-    LaunchedEffect(mediaTask?.id,mediaTask?.phase,activeConversationId,agentWebHistoryReady,busy) {
+    LaunchedEffect(mediaTask?.id,mediaTask?.phase,activeConversationId,agentWebHistoryReady,busy,historyChanging) {
       val t=mediaTask
-      if(t!=null&&t.phase=="done"&&t.owner==activeConversationId&&lastUser==t.question&&answer.isBlank()&&!busy&&agentWebHistoryReady){
+      if(t!=null&&t.phase=="done"&&t.owner==activeConversationId&&lastUser==t.question&&answer.isBlank()&&!busy&&!historyChanging&&agentWebHistoryReady&&history.none{it.user==t.question&&it.assistant==t.report}){
         answer=t.report;history=(history+ChatTurn(lastUser,answer)).takeLast(20);status=t.status;saveAgentWebNow()
       }
     }
@@ -985,10 +989,10 @@ class AssistantActivity : ComponentActivity() {
     LaunchedEffect(lastUser, answer.length, page) {
       if (page == Page.MAIN && (lastUser.isNotBlank() || answer.isNotBlank())) scroll.scrollTo(scroll.maxValue)
     }
-    LaunchedEffect(activeConversationId, history, lastUser, answer, prompt, agentWebHistoryReady) {
+    LaunchedEffect(activeConversationId, history, lastUser, answer, prompt, agentWebHistoryReady, historyChanging) {
       if (agentWebHistoryReady && !historyChanging) {
         delay(650)
-        saveAgentWebNow()
+        persistAgentWeb()
       }
     }
     ModalNavigationDrawer(
