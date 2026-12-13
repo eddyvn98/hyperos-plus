@@ -138,6 +138,8 @@ class AssistantActivity : ComponentActivity() {
   private val historyMutex = AgentBackground.historyMutex
   private var historyChanging by mutableStateOf(false)
   private var historyError by mutableStateOf("")
+  private var historyLoadFailed by mutableStateOf(false)
+  private var historyLoading by mutableStateOf(false)
   private var pendingShare: Intent? = null
   private var pendingResultChat by mutableStateOf<String?>(null)
   private var completionAlerts by mutableStateOf(true)
@@ -309,9 +311,8 @@ class AssistantActivity : ComponentActivity() {
     cacheDir.listFiles()?.filter { it.isFile && it.name.startsWith("ai_pdf_") && it.name.endsWith(".pdf") }
       ?.forEach { runCatching { it.delete() } }
     // History is restored from private storage; attachments and agent proposals are not.
-    // Android 13/target 33: the decor fits system bars and adjustResize owns IME.
-    // Do not also pad or translate Compose by keyboard insets.
-    WindowCompat.setDecorFitsSystemWindows(window, true)
+    // One owner for bars and IME: edge-to-edge decor, Compose consumes insets at the root.
+    window.configureMimiInsets()
     lifecycleScope.launch {
       repeatOnLifecycle(Lifecycle.State.STARTED) {
         launch { ScreenCaptureState.running.collect { captureRunning = it } }
@@ -333,19 +334,22 @@ class AssistantActivity : ComponentActivity() {
         "dark" -> true
         else -> isSystemInDarkTheme()
       }) {
-        val background = MaterialTheme.colorScheme.background.toArgb()
         val lightBars = when (themeMode) { "light" -> true; "dark" -> false; else -> !isSystemInDarkTheme() }
-        SideEffect { updateSystemBars(background, lightBars) }
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { Screen() }
+        SideEffect { updateSystemBars(lightBars) }
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+          Box(Modifier.fillMaxSize().mimiSafeInsets()) { Screen() }
+        }
       }
     }
     if (savedInstanceState == null && intent.action !in setOf(Intent.ACTION_SEND,Intent.ACTION_PROCESS_TEXT)) handleShare(intent)
   }
 
   @Suppress("DEPRECATION")
-  private fun updateSystemBars(background: Int, light: Boolean) {
-    window.statusBarColor = background
-    window.navigationBarColor = background
+  private fun updateSystemBars(light: Boolean) {
+    window.statusBarColor = android.graphics.Color.TRANSPARENT
+    window.navigationBarColor = android.graphics.Color.TRANSPARENT
+    window.isStatusBarContrastEnforced = false
+    window.isNavigationBarContrastEnforced = false
     WindowCompat.getInsetsController(window, window.decorView).apply {
       isAppearanceLightStatusBars = light
       isAppearanceLightNavigationBars = light
@@ -394,21 +398,33 @@ class AssistantActivity : ComponentActivity() {
   }
 
   private fun loadAgentWebHistory(incomingShare: Boolean) {
+    if(historyLoading||agentWebHistoryReady)return
+    historyLoading=true;historyLoadFailed=false;historyError=""
     lifecycleScope.launch {
       try {
-        val loaded = withContext(Dispatchers.IO) { agentWebStore.list() }
-        val requested=(pendingResultChat ?: intent.takeIf{it.action==TaskNotifications.OPEN_CHAT}?.getStringExtra(TaskNotifications.OWNER))
-        pendingResultChat=null
-        val active = loaded.firstOrNull{it.id==requested} ?: if (incomingShare || !startRecent) AgentWebConversation()
-          else loaded.maxByOrNull { it.updatedAt } ?: AgentWebConversation()
-        agentWebConversations = loaded
-        restoreAgentWeb(withContext(Dispatchers.IO){agentWebStore.get(active.id)}?:active)
-        agentWebHistoryReady = true
-        val shared=pendingShare ?: intent.takeIf { incomingShare }
-        pendingShare=null
-        if(shared!=null) importShare(shared)
+        // Store reads have their own mutex. Never hold the background history mutex
+        // during startup; never restore a summary as if its full history were loaded.
+        val loaded=withContext(Dispatchers.IO){agentWebStore.list()}
+        val requested=pendingResultChat ?: intent.takeIf{it.action==TaskNotifications.OPEN_CHAT}?.getStringExtra(TaskNotifications.OWNER)
+        val selected=loaded.firstOrNull{it.id==requested} ?: if(incomingShare||!startRecent)null else loaded.maxByOrNull{it.updatedAt}
+        val active=if(selected==null)AgentWebConversation() else
+          withContext(Dispatchers.IO){agentWebStore.get(selected.id)}?:error("Selected history changed")
+        agentWebConversations=loaded
+        restoreAgentWeb(active)
+        if(pendingResultChat==requested)pendingResultChat=null
+        agentWebHistoryReady=true
       }catch(e:CancellationException){throw e}
-      catch(_:Exception){historyError="Không đọc được lịch sử. Dữ liệu cũ được giữ nguyên; hãy mở lại ứng dụng.";agentWebHistoryReady = true;status=historyError}
+      catch(_:Exception){
+        // A failed read must not enable writes using a blank or partially loaded session.
+        historyLoadFailed=true
+        historyError="Không đọc được lịch sử. Dữ liệu cũ được giữ nguyên. Thử lại để tiếp tục."
+        status=historyError
+      }finally{historyLoading=false}
+      if(agentWebHistoryReady){
+        val shared=pendingShare ?: intent.takeIf{incomingShare}
+        pendingShare=null
+        if(shared!=null)importShare(shared)
+      }
     }
   }
 
@@ -1221,7 +1237,7 @@ class AssistantActivity : ComponentActivity() {
     var stickToBottom by remember(activeConversationId){mutableStateOf(true)}
     LaunchedEffect(scroll.isScrollInProgress){if(scroll.isScrollInProgress)stickToBottom=scroll.maxValue-scroll.value<160 else if(scroll.maxValue-scroll.value<160)stickToBottom=true}
     LaunchedEffect(activeConversationId,lastUser){stickToBottom=true; if(page==Page.MAIN)scroll.scrollTo(scroll.maxValue)}
-    LaunchedEffect(answer.length,page){if(page==Page.MAIN&&stickToBottom&&!scroll.isScrollInProgress)scroll.scrollTo(scroll.maxValue)}
+    LaunchedEffect(answer.length,page,scroll.maxValue){if(page==Page.MAIN&&stickToBottom&&!scroll.isScrollInProgress)scroll.scrollTo(scroll.maxValue)}
     // Parallel results are committed by their owner; do not debounce-save each streamed delta.
     val savedAnswerKey=if(chatRunning)"" else answer
     LaunchedEffect(activeConversationId, history, lastUser, savedAnswerKey, prompt, agentWebHistoryReady, historyChanging) {
@@ -1279,6 +1295,11 @@ class AssistantActivity : ComponentActivity() {
       Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
         if (page == Page.MAIN) {
           if(historyError.isNotBlank())Text(historyError,Modifier.padding(12.dp),color=MaterialTheme.colorScheme.error)
+          if(historyLoadFailed)Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.Center){
+            TextButton(onClick={loadAgentWebHistory(intent.action in setOf(Intent.ACTION_SEND,Intent.ACTION_PROCESS_TEXT))}){Text("Thử tải lại lịch sử")}
+            TextButton(onClick={settingsSection=AgentSettingsSection.ROOT;page=Page.SETTINGS}){Text("Cài đặt")}
+          }
+          if(historyLoading)LinearProgressIndicator(Modifier.fillMaxWidth())
           val ownVideos=videoJobs.filter{it.owner==activeConversationId}
           val ownResearch=researchJobs.filter{it.owner==activeConversationId}
           val ownTasks=taskJournal.filter{it.owner==activeConversationId}

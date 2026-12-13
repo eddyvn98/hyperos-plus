@@ -6,14 +6,20 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import org.junit.rules.RuleChain
+import org.junit.rules.Timeout
+import org.junit.runner.RunWith
 import com.hyperosplus.app.ui.theme.HyperOSPlusTheme
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 
+@RunWith(AndroidJUnit4::class)
 class AgentWebComposerTest {
-  @get:Rule val compose = createComposeRule()
+  private val compose = createAndroidComposeRule<MimiComposeTestActivity>()
+  @get:Rule val rules:RuleChain = RuleChain.outerRule(Timeout.seconds(90)).around(compose)
 
   @Test fun controlsStayInPlaceWhenDraftAndRunningChange() {
     val draft = mutableStateOf("")
