@@ -1,9 +1,9 @@
 # AI Assistant alpha01 — local validation
 
 Baseline Quick Tools 9d1b8d19d689f1b5c9714895cd09fcc00f8c2df8; separate application ID com.hyperosplus.ai.
-Install alongside previous apps; do not uninstall or change security settings. Build lintDebug testDebugUnitTest assembleDebug. Expected JVM 7 (4 prior favorites + 3 AI policy tests), actual count required.
+Install alongside previous apps; do not uninstall or change security settings. Build lintDebug testDebugUnitTest assembleDebug. Expected JVM 10 (4 prior favorites + 3 AI policy tests + 3 parser tests), actual count required.
 
-A01 launch and setup, no key in source/manifest/logs/prefs/backup; restart requires key again. Legacy and workspace-specific official Singapore HTTPS only, no redirects. Use user's key locally; never include it in report.
+A01 launch and setup, no key in source/manifest/logs/prefs/backup; restart requires key again unless explicitly saved encrypted. Test save/reload/forget; inspect prefs for ciphertext, not plaintext. Legacy and workspace-specific official Singapore HTTPS only, no redirects. Use user's key locally; never include it in report.
 A02 text chat in Vietnamese, four-turn memory, clear, cancel, invalid key, 429, offline, timeout, malformed response, model unavailable. Verify real endpoint/model with user's workspace.
 A03 share screenshot from gallery/system screenshot UI, image picker, no upload before explicit send; verify vision output, image resize, malformed/huge image, invalid content URI.
 A04 text share, Android text selection Process Text, manual clipboard paste, local UTF-8 file, translation/summary/rewrite/spellcheck. Reject oversized or invalid files. No background clipboard.
@@ -19,5 +19,6 @@ A12 rotate/background/cancel, repeat requests, memory and crash checks. No claim
 Public docs: https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope ; https://help.aliyun.com/en/model-studio/qwen-vl-compatible-with-openai ; https://www.alibabacloud.com/help/en/model-studio/qwen-asr-api-reference
 A13 MediaProjection: allow/deny, switch to synthetic screen within countdown, verify one local preview, no upload until Send; cancel via notification, lock/screen-off, timeout, system stop and secure window blacking. Check service/display/image cleanup and no persisted image. Test portrait and landscape; capture orientation remains fixed for session.
 A14 Assistant role: role availability, consent, gesture activation if supported, cancel, replace/revoke via Android settings. Ignore all system assist extras. No claim of always-on hotword or privileged access.
-Remaining: richer SAF document indexing, recurring/condition automations, broader safe intents, streaming, encrypted optional key persistence. No PC Connect/Desktop Mode. Do not bypass Android/HyperOS restrictions.
+A15 test dialer, SMS and calendar drafts and browser search using synthetic values. No automatic call/send/save. Reject USSD and arbitrary intents; confirm cancel and missing handlers.
+Remaining: richer SAF document indexing, recurring/condition automations, streaming, further safe intent support. FLAG_SECURE is intentional on assistant UI to protect API keys/prompts; use UI hierarchy/test output rather than bypassing screenshot protection. No PC Connect/Desktop Mode. Do not bypass Android/HyperOS restrictions.
 Return build logs, APK hash, exact commit, actual tests, redacted screenshots, and live API test status without credentials.

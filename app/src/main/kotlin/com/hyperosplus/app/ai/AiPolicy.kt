@@ -33,6 +33,15 @@ internal object AiPolicy {
     "apps" to "android.settings.APPLICATION_SETTINGS",
   )
 
+  fun validPhone(number: String) = Regex("\\+?[0-9]{3,18}").matches(number)
+
+  fun validCalendar(start: String, end: String): Boolean = try {
+    val from = java.time.OffsetDateTime.parse(start).toInstant()
+    val to = java.time.OffsetDateTime.parse(end).toInstant()
+    val minutes = java.time.Duration.between(from, to).toMinutes()
+    to > from && minutes in 1..10080
+  } catch (_: Exception) { false }
+
   fun validReminder(minutes: Int, label: String) =
     minutes in 1..1440 && label.isNotBlank() && label.length <= 160 &&
       label.none { it.isISOControl() }

@@ -6,12 +6,12 @@ Source prototype v0.2.0-ai-alpha01. Separate app ID com.hyperosplus.ai; previous
 - Android share/process-text targets, selected screenshots and UTF-8 text documents, manual clipboard paste, local app and document search.
 - Foreground microphone capture, max 30 seconds, explicit transcription upload and editable transcript.
 - Local Vietnamese offline TTS if installed.
-- Phone Agent proposes allowlisted actions: open launcher app, open fixed Settings page, approximate one-shot reminder. Each action requires separate visible confirmation. No UI injection, root, Accessibility, auto send or remote command execution.
+- Phone Agent proposes allowlisted actions: open launcher app or fixed Settings page, approximate one-shot reminder, dialer, SMS draft, calendar draft, browser search. Each action requires separate visible confirmation. No UI injection, root, Accessibility, auto send or remote command execution.
 - Optional user-added QS tile and Android Assistant role (OEM dependent; ignores system assist context).
 - One-shot screen capture with fresh MediaProjection system consent, visible cancelable foreground service, 5-second countdown, 10-second deadline, preview before upload. No secure-content bypass.
 - No Island overlay, PC Connect or Desktop Mode.
 
-Configure own Singapore API key and endpoint in app; key is RAM-only and never checked in. Content goes to Alibaba Cloud on explicit send; charges and provider data handling apply. No cloud upload on import or local search. No app list sent to AI.
+Configure own Singapore API key and endpoint in app; key is RAM-only by default, with explicit encrypted local persistence using Android Keystore; never checked in. Content goes to Alibaba Cloud on explicit send; charges and provider data handling apply. No cloud upload on import or local search. No app list sent to AI.
 
 Build: `./gradlew lintDebug testDebugUnitTest assembleDebug`.
 See docs/AI_ASSISTANT_TEST_PLAN.md. No live API or device tests have been performed by the source author.

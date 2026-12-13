@@ -38,14 +38,18 @@ internal sealed interface PhoneAction {
   data class OpenApp(val name: String) : PhoneAction
   data class OpenSettings(val page: String) : PhoneAction
   data class Remind(val minutes: Int, val label: String) : PhoneAction
+  data class Dial(val number: String) : PhoneAction
+  data class DraftSms(val number: String, val message: String) : PhoneAction
+  data class CalendarDraft(val title: String, val start: String, val end: String) : PhoneAction
+  data class WebSearch(val query: String) : PhoneAction
   data class Answer(val text: String) : PhoneAction
 }
 
 /** Model output is untrusted. Strict shape, fixed verbs; never run model-generated intents. */
 internal object ActionParser {
   const val SYSTEM = """Bạn là bộ lập kế hoạch thao tác điện thoại. Chỉ trả một JSON object thuần, không Markdown.
-Các dạng hợp lệ: {"action":"open_app","name":"tên app"} hoặc {"action":"open_settings","page":"wifi|bluetooth|display|sound|battery|apps"} hoặc {"action":"remind","minutes":10,"label":"nội dung"} hoặc {"action":"answer","text":"câu trả lời"}.
-Chỉ đề xuất một thao tác. Không có khả năng gửi tin nhắn, thanh toán, bấm UI, đọc dữ liệu ứng dụng, chạy shell hay thay đổi cài đặt trực tiếp. Nếu yêu cầu không phù hợp, dùng answer. Người dùng phải xác nhận thao tác."""
+Các dạng hợp lệ: {"action":"open_app","name":"tên app"} hoặc {"action":"open_settings","page":"wifi|bluetooth|display|sound|battery|apps"} hoặc {"action":"remind","minutes":10,"label":"nội dung"} hoặc {"action":"dial","number":"số điện thoại"} hoặc {"action":"draft_sms","number":"số điện thoại","message":"nội dung"} hoặc {"action":"calendar","title":"tiêu đề","start":"ISO 8601 có offset","end":"ISO 8601 có offset"} hoặc {"action":"web_search","query":"cụm từ"} hoặc {"action":"answer","text":"câu trả lời"}. Chỉ dùng số điện thoại hoặc thời gian rõ ràng do người dùng cung cấp; nếu thiếu thì hỏi lại.
+Chỉ đề xuất một thao tác. Chỉ mở bản nháp trong app gọi/SMS/lịch, không tự gọi hoặc gửi. Không thanh toán, bấm UI, đọc dữ liệu ứng dụng, chạy shell hay thay đổi cài đặt trực tiếp. Nếu yêu cầu không phù hợp, dùng answer. Người dùng phải xác nhận thao tác."""
   fun parse(raw: String): PhoneAction? = try {
     if (raw.length > 8000) null else {
       val tokener = org.json.JSONTokener(raw.trim())
@@ -63,6 +67,22 @@ Chỉ đề xuất một thao tác. Không có khả năng gửi tin nhắn, tha
             val label = str("label", 160)
             if (minutes != null && label != null && AiPolicy.validReminder(minutes, label)) PhoneAction.Remind(minutes, label) else null
           } else null
+          "dial" -> if (keys == setOf("action", "number")) {
+            str("number", 24)?.takeIf(AiPolicy::validPhone)?.let { PhoneAction.Dial(it) }
+          } else null
+          "draft_sms" -> if (keys == setOf("action", "number", "message")) {
+            val number = str("number", 24)?.takeIf(AiPolicy::validPhone)
+            val message = (obj.opt("message") as? String)?.takeIf { it.isNotBlank() && it.length <= 1600 && '\u0000' !in it }
+            if (number != null && message != null) PhoneAction.DraftSms(number, message) else null
+          } else null
+          "calendar" -> if (keys == setOf("action", "title", "start", "end")) {
+            val title = str("title", 160)
+            val start = str("start", 40)
+            val end = str("end", 40)
+            if (title != null && start != null && end != null && AiPolicy.validCalendar(start, end))
+              PhoneAction.CalendarDraft(title, start, end) else null
+          } else null
+          "web_search" -> if (keys == setOf("action", "query")) str("query", 300)?.let { PhoneAction.WebSearch(it) } else null
           "answer" -> if (keys == setOf("action", "text")) (obj.opt("text") as? String)
             ?.takeIf { it.isNotBlank() && it.length <= 6000 }?.let(PhoneAction::Answer) else null
           else -> null

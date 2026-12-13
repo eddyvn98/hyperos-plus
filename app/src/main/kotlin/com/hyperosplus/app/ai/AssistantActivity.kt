@@ -96,6 +96,8 @@ class AssistantActivity : ComponentActivity() {
   private var ttsReady by mutableStateOf(false)
   private var captureRunning by mutableStateOf(false)
   private var roleHeld by mutableStateOf(false)
+  private lateinit var vault: CredentialVault
+  private var credentialSaved by mutableStateOf(false)
   private var capturePending by mutableStateOf(false)
 
   private val roleRequest = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -129,7 +131,12 @@ class AssistantActivity : ComponentActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    // A fresh process never reloads a key, chat, attachment or agent proposal.
+    vault = CredentialVault(this)
+    vault.load()?.let {
+      key = it.key; endpoint = it.endpoint; textModel = it.textModel; visionModel = it.visionModel
+      credentialSaved = true; configOpen = false
+    }
+    // A fresh process never reloads a chat, attachment or agent proposal.
     // Do not expose the API-key editor, user prompts or AI result in recents/screenshots.
     window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
     enableEdgeToEdge()
@@ -186,7 +193,7 @@ class AssistantActivity : ComponentActivity() {
   }
 
   private fun switchMode(next: Mode) {
-    if (busy || recording) return
+    if (busy || recording || captureRunning || capturePending) return
     mode = next
     proposal = null
     selectedApp = null
@@ -281,7 +288,7 @@ class AssistantActivity : ComponentActivity() {
   }
 
   private fun send(instruction: String = prompt) {
-    if (busy || recording) return
+    if (busy || recording || captureRunning || capturePending) return
     val cfg = config() ?: return
     val currentMode = mode
     val user = instruction.trim()
@@ -448,6 +455,8 @@ class AssistantActivity : ComponentActivity() {
     } catch (_: RuntimeException) { status = "ROM không mở được hộp thoại. Thử thêm tile thủ công." }
   }
 
+  private fun openIntent(intent: Intent): Boolean = try { startActivity(intent); true } catch (_: RuntimeException) { false }
+
   private fun confirmAction() {
     val action = proposal ?: return
     if (busy || recording || !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return
@@ -464,6 +473,15 @@ class AssistantActivity : ComponentActivity() {
         if (!Reminders.allowed(this)) { notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS); return }
         Reminders.schedule(this, action.minutes, action.label)
       }
+      is PhoneAction.Dial -> openIntent(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", action.number, null)))
+      is PhoneAction.DraftSms -> openIntent(Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", action.number, null))
+        .putExtra("sms_body", action.message))
+      is PhoneAction.CalendarDraft -> openIntent(Intent(Intent.ACTION_INSERT, android.provider.CalendarContract.Events.CONTENT_URI)
+        .putExtra(android.provider.CalendarContract.Events.TITLE, action.title)
+        .putExtra(android.provider.CalendarContract.EXTRA_EVENT_BEGIN_TIME, java.time.OffsetDateTime.parse(action.start).toInstant().toEpochMilli())
+        .putExtra(android.provider.CalendarContract.EXTRA_EVENT_END_TIME, java.time.OffsetDateTime.parse(action.end).toInstant().toEpochMilli()))
+      is PhoneAction.WebSearch -> openIntent(Intent(Intent.ACTION_VIEW, Uri.Builder().scheme("https").authority("www.google.com")
+        .path("search").appendQueryParameter("q", action.query).build()))
       is PhoneAction.Answer -> false
     }
     proposal = null
@@ -495,13 +513,27 @@ class AssistantActivity : ComponentActivity() {
           Text(if (roleHeld) "Đã chọn trợ lý mặc định" else "Chọn làm trợ lý Android")
         }
         if (configOpen) {
-          Text("Singapore · API key chỉ giữ trong RAM phiên hiện tại. Dữ liệu được gửi tới Alibaba Cloud Model Studio, có thể tính phí.")
+          Text("Singapore · Mặc định API key chỉ giữ trong RAM. Có thể lưu mã hóa bằng Android Keystore. Dữ liệu gửi tới Alibaba Cloud, có thể tính phí.")
           OutlinedTextField(endpoint, { endpoint = it.take(240) }, label = { Text("DashScope base URL") }, singleLine = true, enabled = enabled, modifier = Modifier.fillMaxWidth())
           OutlinedTextField(key, { key = it.take(512) }, label = { Text("API key") }, singleLine = true,
             visualTransformation = PasswordVisualTransformation(), enabled = enabled, modifier = Modifier.fillMaxWidth())
           OutlinedTextField(textModel, { textModel = it.take(100) }, label = { Text("Text model") }, singleLine = true, enabled = enabled, modifier = Modifier.fillMaxWidth())
           OutlinedTextField(visionModel, { visionModel = it.take(100) }, label = { Text("Vision model") }, singleLine = true, enabled = enabled, modifier = Modifier.fillMaxWidth())
           Text("ASR: qwen3-asr-flash. Model tùy theo quyền workspace.")
+          Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(enabled = enabled, onClick = {
+              config()?.let { cfg ->
+                val saved = vault.save(cfg)
+                if (saved) credentialSaved = true
+                status = if (saved) "Đã lưu cấu hình mã hóa trên máy." else "Không lưu được cấu hình."
+              }
+            }, modifier = Modifier.weight(1f)) { Text("Lưu mã hóa") }
+            OutlinedButton(enabled = enabled, onClick = {
+              val erased = vault.forget(); key = ""; credentialSaved = !erased
+              status = if (erased) "Đã xóa cấu hình đã lưu." else "Không xác nhận được xóa cấu hình. Kiểm tra dữ liệu ứng dụng."
+            }, modifier = Modifier.weight(1f)) { Text("Quên API key") }
+          }
+          Text(if (credentialSaved) "Có cấu hình lưu mã hóa." else "Không lưu cấu hình giữa các phiên.")
         }
         Mode.entries.chunked(3).forEach { group ->
           Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -577,7 +609,7 @@ class AssistantActivity : ComponentActivity() {
           }
         }
         if (mode == Mode.AGENT) {
-          Text("AI chỉ đề xuất mở ứng dụng, mở cài đặt hoặc đặt nhắc việc. Bạn xác nhận từng thao tác.")
+          Text("AI đề xuất mở ứng dụng/cài đặt, nhắc việc, bản nháp SMS/lịch, mở trình gọi hoặc tìm web. Bạn xác nhận từng thao tác; không tự gọi, gửi hay lưu lịch.")
           OutlinedButton(enabled = enabled, onClick = { Reminders.cancel(this@AssistantActivity); status = "Đã hủy nhắc việc đang chờ." },
             modifier = Modifier.fillMaxWidth()) { Text("Hủy nhắc việc đang chờ") }
         }
@@ -625,6 +657,10 @@ class AssistantActivity : ComponentActivity() {
               }
               is PhoneAction.OpenSettings -> Text("Mở trang cài đặt: ${action.page}. Không tự thay đổi thiết lập.")
               is PhoneAction.Remind -> Text("Nhắc sau khoảng ${action.minutes} phút: ${action.label}. Thay thế nhắc việc đang chờ.")
+              is PhoneAction.Dial -> Text("Mở trình gọi điện với số ${action.number}. Bạn tự bấm gọi.")
+              is PhoneAction.DraftSms -> Text("Mở bản nháp SMS tới ${action.number}:\n${action.message}\nBạn tự gửi.")
+              is PhoneAction.CalendarDraft -> Text("Mở bản nháp lịch: ${action.title}\n${action.start} – ${action.end}\nBạn tự lưu.")
+              is PhoneAction.WebSearch -> Text("Mở Google Search trong trình duyệt: ${action.query}")
               is PhoneAction.Answer -> Text(action.text)
             }
           }
