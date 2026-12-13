@@ -50,4 +50,4 @@ The app targets Android 13 (API 33). Overlay access must be allowed from the app
 - `service/`: event coordinator, foreground service, battery/screen/configuration handling, and permission watcher.
 - `ui/main/`: Compose settings and permission controls.
 
-See `docs/ARCHITECTURE.md`, `docs/ROUND_01B_REPORT.md`, and `docs/DEVICE_TEST_REPORT.md` for implementation and device-validation details.
+See `docs/ARCHITECTURE.md`, `docs/ROUND_01B_REPORT.md`, `docs/ROUND_01C_REPORT.md`, and `docs/DEVICE_TEST_REPORT.md` for implementation and device-validation details.
