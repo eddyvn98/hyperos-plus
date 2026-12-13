@@ -208,6 +208,25 @@ class AssistantActivity : ComponentActivity() {
       } catch (_: RuntimeException) { status = "ROM không cho khởi động chụp màn hình." }
     } else status = "Đã hủy cấp quyền chụp màn hình."
   }
+  // Use the system camera, not a persistent camera permission or a screenshot.
+  private val cameraFile: java.io.File
+    get() = java.io.File(java.io.File(cacheDir,"camera").apply { mkdirs() },"capture.jpg")
+  private val cameraPicker = registerForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+    val file=cameraFile
+    if(ok && file.isFile && file.length()>0) {
+      val uri=androidx.core.content.FileProvider.getUriForFile(this,"${packageName}.camera",file)
+      clearAttachment();attachmentLabel="Hình vừa chụp";importImage(uri,deleteAfter=file)
+    } else file.delete()
+  }
+  private fun openCamera() {
+    try {
+      val file=cameraFile
+      if(file.exists())file.delete()
+      file.createNewFile()
+      val uri=androidx.core.content.FileProvider.getUriForFile(this,"${packageName}.camera",file)
+      cameraPicker.launch(uri)
+    }catch(_:Exception){cameraFile.delete();status="Không mở được camera trên thiết bị."}
+  }
   private val imagePicker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
     if (uri != null) { clearAttachment(); attachmentLabel="Ảnh"; importImage(uri) }
   }
@@ -592,10 +611,10 @@ class AssistantActivity : ComponentActivity() {
     documents=emptyList();includedDocs=emptySet();replaceTextAllowed=false
   }
 
-  private fun importImage(uri: Uri) {
+  private fun importImage(uri: Uri, deleteAfter:java.io.File?=null) {
     if (uri.scheme != "content") { status = "Chỉ nhận ảnh từ trình chọn/chia sẻ Android."; return }
     startWork {
-      image = AttachmentReader.image(this, uri)
+      image = try { AttachmentReader.image(this, uri) } finally { deleteAfter?.delete() }
       mode = Mode.CHAT
       proposal = null
       status = "Ảnh đã chuẩn bị trên máy. Bấm gửi để phân tích."
@@ -1358,21 +1377,20 @@ class AssistantActivity : ComponentActivity() {
     }
     if (attachmentMenu) ModalBottomSheet(onDismissRequest = { attachmentMenu = false }) {
       Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-        Text("Đính kèm", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(12.dp))
-        if (skillEnabled(Mode.SCREEN)) {
-          AgentSettingsRow("Ảnh", "", enabled = enabled, onClick = { attachmentMenu = false; imagePicker.launch("image/*") })
-        }
-        if (skillEnabled(Mode.SCREEN) || skillEnabled(Mode.TEXT)) {
-          if (skillEnabled(Mode.SCREEN)) SettingsDivider()
-          AgentSettingsRow("Tệp", "", enabled = enabled, onClick = {
-            attachmentMenu = false
-            val types = (if (skillEnabled(Mode.TEXT)) AttachmentReader.documentTypes.toList() else emptyList()) +
-              (if (skillEnabled(Mode.SCREEN)) listOf("application/pdf","video/mp4") else emptyList())
-            attachmentPicker.launch(types.toTypedArray())
-          })
-        }
-        if (!skillEnabled(Mode.SCREEN) && !skillEnabled(Mode.TEXT)) Text("Bật đọc ảnh hoặc tài liệu trong Bảo mật và quyền.",
-          modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium)
+        AgentSettingsRow("Chụp hình", "", Icons.Default.CameraAlt, enabled = enabled && skillEnabled(Mode.SCREEN), onClick = {
+          attachmentMenu = false; openCamera()
+        })
+        SettingsDivider()
+        AgentSettingsRow("Hình", "", Icons.Default.Image, enabled = enabled && skillEnabled(Mode.SCREEN), onClick = {
+          attachmentMenu = false; imagePicker.launch("image/*")
+        })
+        SettingsDivider()
+        AgentSettingsRow("Tệp", "", Icons.Default.AttachFile, enabled = enabled && (skillEnabled(Mode.SCREEN)||skillEnabled(Mode.TEXT)), onClick = {
+          attachmentMenu = false
+          val types = (if (skillEnabled(Mode.TEXT)) AttachmentReader.documentTypes.toList() else emptyList()) +
+            (if (skillEnabled(Mode.SCREEN)) listOf("application/pdf","video/mp4") else emptyList())
+          attachmentPicker.launch(types.toTypedArray())
+        })
         Spacer(Modifier.height(16.dp))
       }
     }

@@ -24,6 +24,9 @@ internal fun MemorySettings() {
   var busy by remember { mutableStateOf(false) }
   var query by remember { mutableStateOf("") }
   var filter by remember { mutableStateOf<MemoryKind?>(null) }
+  var filterMenu by remember { mutableStateOf(false) }
+  var kindMenu by remember { mutableStateOf(false) }
+  var advanced by remember { mutableStateOf(false) }
   var edit by remember { mutableStateOf(false) }
   var editing by remember { mutableStateOf<MemoryEntry?>(null) }
   var kind by remember { mutableStateOf(MemoryKind.PERSONAL) }
@@ -63,6 +66,9 @@ internal fun MemorySettings() {
       Switch(current.automatic,{ value -> perform { MemoryEngine.settings(ctx,current.enabled,value) } },enabled=current.enabled&&!busy)
     }
     SettingsDivider()
+    AgentSettingsRow("Nâng cao",if(advanced)"Thu gọn" else "Kiến thức AI, tìm theo ngữ nghĩa",onClick={advanced=!advanced})
+    if(advanced){
+    SettingsDivider()
     Row(Modifier.fillMaxWidth().padding(16.dp),verticalAlignment=Alignment.CenterVertically) {
       Column(Modifier.weight(1f)) { Text("Tích lũy kiến thức AI"); Text("Ghi chú từ câu trả lời, luôn đánh dấu chưa kiểm chứng.",style=MaterialTheme.typography.bodySmall) }
       Switch(current.learnKnowledge,{ value -> perform { MemoryEngine.settings(ctx,current.enabled,current.automatic,value) } },enabled=current.enabled&&current.automatic&&!busy)
@@ -72,6 +78,7 @@ internal fun MemorySettings() {
       Column(Modifier.weight(1f)) { Text("Tìm theo ngữ nghĩa"); Text("Gửi truy vấn và tối đa 9 ký ức chưa lập chỉ mục tới DashScope để tạo vector. Có thể tính phí.",style=MaterialTheme.typography.bodySmall) }
       Switch(current.semantic,{ value -> perform { MemoryEngine.settings(ctx,current.enabled,current.automatic,semantic=value) } },enabled=current.enabled&&!busy)
     }
+    }
   }
   Text("Ký ức được mã hóa trên máy. Khi bật, phần liên quan có thể gửi tới DashScope trong yêu cầu mới. Tắt không xóa ký ức. Không tự nhập hội thoại cũ, email hay màn hình.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
   Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
@@ -79,12 +86,12 @@ internal fun MemorySettings() {
     TextButton(enabled=current.enabled&&!busy,onClick={ editing=null; kind=MemoryKind.PERSONAL;topic="";body="";edit=true }) { Text("Thêm") }
   }
   OutlinedTextField(query,{query=it.take(120)},placeholder={Text("Tìm ký ức")},singleLine=true,modifier=Modifier.fillMaxWidth())
-  Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-    TextButton(onClick={ filter=null }) { Text("Tất cả") }
-    TextButton(onClick={
-      val values=MemoryKind.entries
-      filter=if(filter==null) values.first() else values.getOrNull(values.indexOf(filter)+1)
-    }) { Text(filter?.label ?: "Loại ký ức") }
+  Box {
+    TextButton(onClick={filterMenu=true}){Text((filter?.label?:"Tất cả loại")+" ▾")}
+    DropdownMenu(expanded=filterMenu,onDismissRequest={filterMenu=false}){
+      DropdownMenuItem(text={Text("Tất cả loại")},onClick={filter=null;filterMenu=false})
+      MemoryKind.entries.forEach{k->DropdownMenuItem(text={Text(k.label)},onClick={filter=k;filterMenu=false})}
+    }
   }
   val matches=current.entries.filter { (filter==null || it.kind==filter) &&
     MemoryPolicy.normalize(it.topic+" "+it.text).contains(MemoryPolicy.normalize(query)) }
@@ -104,7 +111,10 @@ internal fun MemorySettings() {
   if(edit) AlertDialog(onDismissRequest={edit=false},title={Text(if(editing==null)"Thêm ký ức" else "Xem / sửa ký ức")},
     text={
       Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-        TextButton(onClick={kind=MemoryKind.entries[(kind.ordinal+1)%MemoryKind.entries.size]}) { Text("Loại: "+kind.label+" ▾") }
+        Box {
+          TextButton(onClick={kindMenu=true}){Text("Loại: "+kind.label+" ▾")}
+          DropdownMenu(expanded=kindMenu,onDismissRequest={kindMenu=false}){MemoryKind.entries.forEach{k->DropdownMenuItem(text={Text(k.label)},onClick={kind=k;kindMenu=false})}}
+        }
         OutlinedTextField(topic,{topic=it.take(80)},label={Text("Chủ đề")})
         OutlinedTextField(body,{body=it.take(600)},label={Text("Nội dung")},minLines=3)
         editing?.let { Text(if(it.manual)"Nguồn: bạn đã lưu" else if(it.source.startsWith("ai:"))"Nguồn: câu trả lời AI, chưa kiểm chứng" else "Nguồn: "+it.source.substringBefore(':')+

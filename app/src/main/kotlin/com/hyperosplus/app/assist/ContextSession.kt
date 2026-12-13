@@ -237,13 +237,15 @@ internal class ContextSession(private val ctx: Context) : VoiceInteractionSessio
         }
       }
     }
-    button("Mở chat") {
+    val footer=LinearLayout(ctx).apply{orientation=LinearLayout.HORIZONTAL}
+    container.addView(footer,LinearLayout.LayoutParams(-1,-2))
+    button("Mở chat",footer,true) {
       if (unlocked()) {
         runCatching { startAssistantActivity(Intent(ctx, AssistantActivity::class.java)) }
         hide()
       }
     }
-    button("Đóng") { hide() }
+    button("Đóng",footer,true) { hide() }
   }
 
   private fun reset() {
