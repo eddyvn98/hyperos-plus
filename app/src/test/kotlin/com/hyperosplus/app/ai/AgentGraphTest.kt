@@ -95,4 +95,57 @@ class AgentGraphTest{
     assertEquals(5,restored.budget)
     assertEquals(old.observations,restored.observations)
   }
+  @Test fun reviewerRequestsOneAdditionalValidTool()=runBlocking{
+    val scope=AgentGraph.scope("test",false,false)
+    var reviews=0;var calls=0
+    val result=AgentGraph.traverse(scope,"",{}, {"""{"tool":"finish","arg":"summary"}"""},
+      {a->calls++;AgentGraph.Observation(a,true,"evidence")},
+      {reviews++;if(reviews==1)"""{"verdict":"more","notes":"need recall","next":{"tool":"memory","arg":""}}""" else """{"verdict":"ready","notes":"checked"}"""},{_,_->})
+    assertEquals(1,calls);assertEquals(2,reviews);assertEquals(1,result.reviewPasses)
+    assertEquals("checked",result.review)
+  }
+  @Test fun approvedDeviceScopeExcludesWebAndRecall()=runBlocking{
+    val scope=AgentGraph.scope("read https://example.com/",true,true,device=true)
+    assertFalse(scope.permitted(AgentGraph.Action("search")))
+    assertFalse(scope.permitted(AgentGraph.Action("memory")))
+    assertTrue(scope.permitted(AgentGraph.Action("device")))
+    val result=AgentGraph.traverse(scope,"",{}, {"""{"tool":"finish","arg":"summary"}"""},
+      {a->AgentGraph.Observation(a,true,"approved")},{"checked"},{_,_->})
+    assertEquals("device",result.observations.single().action.tool)
+  }
+  @Test fun localRecallExpansionRequiresRelevantTerm(){
+    val scope=AgentGraph.scope("compare Mimi browser",false,false)
+    assertTrue(scope.permitted(AgentGraph.Action("memory","Mimi web crawler")))
+    assertFalse(scope.permitted(AgentGraph.Action("memory","unrelated accounts")))
+    assertFalse(scope.permitted(AgentGraph.Action("memory","Mimi api key")))
+    assertTrue(AgentGraph.requested("agent koog: plan"))
+    assertEquals("plan",AgentGraph.goal("agent koog: plan"))
+  }
+  @Test fun usageCountsOnceAndRestores()=runBlocking{
+    val meter=GraphMeter.restore("")
+    kotlinx.coroutines.withContext(meter){
+      val first=checkNotNull(GraphMeter.ticket())
+      first.finish(30);first.finish(900)
+      val second=checkNotNull(GraphMeter.ticket());second.finish(null)
+    }
+    val saved=meter.checkpoint(AgentGraph.encode(AgentGraph.State()))
+    val restored=GraphMeter.restore(saved).snapshot()
+    assertEquals(2,restored.calls);assertEquals(1,restored.reported);assertEquals(30L,restored.tokens)
+  }
+  @Test fun completedAnswerCheckpointSurvivesWithoutPlannerReplay()=runBlocking{
+    val scope=AgentGraph.scope("test",false,false)
+    val done=AgentGraph.State(plan="summary",review="checked",finalAnswer="completed response")
+    val restored=AgentGraph.traverse(scope,AgentGraph.encode(done),{},
+      {error("planner must not run")},{error("tool must not run")},{error("review must not run")},{_,_->})
+    assertEquals(done,restored)
+  }
+  @Test fun nestedFailureBeforeFirstCheckpointCanReplan()=runBlocking{
+    val scope=AgentGraph.scope("test",false,false)
+    var decisions=0
+    val result=AgentGraph.traverse(scope,"",{},
+      {if(decisions++==0)"""{"tool":"skill","arg":"PLAN"}""" else """{"tool":"finish","arg":"done"}"""},
+      {error("wrong adapter")},{"reviewed"},{_,_->},{_,_,_->throw IllegalStateException("synthetic")})
+    assertFalse(result.observations.single().ok)
+    assertEquals("reviewed",result.review)
+  }
 }

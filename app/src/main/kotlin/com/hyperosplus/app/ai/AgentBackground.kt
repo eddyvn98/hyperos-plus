@@ -167,7 +167,7 @@ internal object AgentBackground {
       while(run.pending.isNotEmpty()&&!run.stopped){
         terminal=null
         val request=run.pending.removeFirst();run.current=request;requestId=request.id
-        run.user=request.user;run.answer="";run.tokens=null;run.mascot=MascotState.RECEIVE;run.status="Đang chờ lượt xử lý"
+        run.user=request.user;run.answer="";run.tokens=null;run.graphTrace=null;run.mascot=MascotState.RECEIVE;run.status="Đang chờ lượt xử lý"
         publish(run);persist(run)
         slots.acquire()
         try{
@@ -183,7 +183,19 @@ internal object AgentBackground {
             if(force||now-lastUi>=50){lastUi=now;publish(run)}
             if(now-lastCheckpoint>=15_000&&run.answer.isNotBlank()){lastCheckpoint=now;persist(run)}
           }
-          if(request.appReadParts.isNotEmpty()){
+          if(request.appReadParts.isNotEmpty()&&AgentGraph.requested(request.input)){
+            // The user already reviewed these snapshots. No public web, unrelated memory,
+            // persisted raw observations, or unattended device action.
+            val meter=GraphMeter.restore("")
+            withContext(meter){
+              AgentGraph.run(cfg,request.input,false,emptyList(),SessionDigest(),
+                "Dữ liệu ứng dụng đã duyệt; chỉ phân tích, không điều khiển thiết bị.","",{""},{},
+                {state,message->run.mascot=state;run.status=message;publish(run)},
+                {text->run.answer=text;run.mascot=MascotState.WRITE;streamProgress()},
+                {count->run.tokens=count;streamProgress(true)},request.appReadParts,
+                {trace->run.graphTrace=trace;publish(run)})
+            }
+          }else if(request.appReadParts.isNotEmpty()){
             AppReadAnalysis.run(cfg,request.input,request.appReadParts,{state,message->run.mascot=state;run.status=message;publish(run)},
               {text->run.answer=text;run.mascot=MascotState.WRITE;streamProgress()},
               {count->run.tokens=count;streamProgress(true)})
@@ -259,13 +271,19 @@ internal object AgentBackground {
             if(artifact.kind==CreativeKind.VIDEO)completedVideo=artifact
           }else if(request.plain&&AgentGraph.requested(request.user)){
             val saved=withContext(Dispatchers.IO){db.graphNotes(request.id,run.owner)}
-            val context=MemoryEngine.system(ctx,"Bạn là Mimi, trợ lý cá nhân xuyên suốt các hội thoại.",request.user,cfg)
-            usedWeb=AgentGraph.run(cfg,request.user,request.web,run.history,run.digest,context,saved,
-              {recall(db,run,request.user)},
-              {notes->withContext(Dispatchers.IO){db.checkpointGraph(request.id,run.owner,notes)}},
-              {state,message->run.mascot=state;run.status=message;publish(run)},
-              {text->run.answer=text;streamProgress()},
-              {count->run.tokens=count;streamProgress(true)})
+            val meter=GraphMeter.restore(saved)
+            val cached=saved.isNotBlank()&&!org.json.JSONObject(saved).isNull("finalAnswer")
+            if(!cached&&GraphPlanners.isKoog(request.user))GraphPlanners.select(request.user)
+            usedWeb=withContext(meter){
+              val context=if(cached)"" else MemoryEngine.system(ctx,"Bạn là Mimi, trợ lý cá nhân xuyên suốt các hội thoại.",request.user,cfg)
+              AgentGraph.run(cfg,request.user,request.web,run.history,run.digest,context,saved,
+                {query->recall(db,run,query,true)},
+                {notes->withContext(Dispatchers.IO){db.checkpointGraph(request.id,run.owner,notes)}},
+                {state,message->run.mascot=state;run.status=message;publish(run)},
+                {text->run.answer=text;run.mascot=MascotState.WRITE;streamProgress()},
+                {count->run.tokens=count;streamProgress(true)},
+                onTrace={trace->run.graphTrace=trace;publish(run)})
+            }
           }else{
             val webQuery=if(request.plain)SessionContext.publicFollowUp(request.user,run.history)else request.user
             val wantsWeb=request.plain&&!SessionRecall.explicit(request.user)&&(WebResearchPolicy.requested(request.user)||webQuery!=request.user)
@@ -354,8 +372,8 @@ internal object AgentBackground {
       }
     }
   }
-  private suspend fun recall(db:AgentWebHistoryStore,run:ConversationRun,query:String)=withContext(Dispatchers.IO){
-    try{db.recall(run.owner,query,run.history)}catch(e:CancellationException){throw e}catch(_:Exception){""}
+  private suspend fun recall(db:AgentWebHistoryStore,run:ConversationRun,query:String,force:Boolean=false)=withContext(Dispatchers.IO){
+    try{db.recall(run.owner,query,run.history,force)}catch(e:CancellationException){throw e}catch(_:Exception){""}
   }
 }
 

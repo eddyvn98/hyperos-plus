@@ -153,6 +153,7 @@ internal object WebResearch {
     require(AiPolicy.validKey(config.key))
     val bytes=WebResearchPolicy.request(config,query).toString().toByteArray(Charsets.UTF_8)
     val conn=URL(chat.removeSuffix("/chat/completions")+"/responses").openConnection() as HttpsURLConnection
+    val meter=GraphMeter.ticket();var usage:Int?=null
     try {
       conn.instanceFollowRedirects=false;conn.connectTimeout=15000;conn.readTimeout=90000
       conn.requestMethod="POST";conn.doOutput=true
@@ -170,12 +171,12 @@ internal object WebResearch {
           val data=reader.next() ?: break
           for(update in parser.accept(data)){
             if(update is WebUpdate.Text){length+=update.value.length;require(length<=28_000)}
-            if(update is WebUpdate.Finished)done=true
+            if(update is WebUpdate.Finished){done=true;usage=update.tokens}
             emit(update)
           }
         }
       }
       if(!done||length==0)throw AiFailure("Nghiên cứu web chưa hoàn tất; nội dung có thể thiếu.")
-    }finally{conn.disconnect()}
+    }finally{meter?.finish(usage);conn.disconnect()}
   }.flowOn(Dispatchers.IO)
 }

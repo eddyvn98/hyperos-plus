@@ -237,8 +237,8 @@ internal class AgentWebHistoryStore(context: Context) {
     val pattern="%"+q.replace("\\","\\\\").replace("%","\\%").replace("_","\\_")+"%"
     db.rawQuery("SELECT id FROM sessions WHERE title LIKE ? ESCAPE '\\' OR EXISTS(SELECT 1 FROM turns WHERE session_id=sessions.id AND (user_text LIKE ? ESCAPE '\\' OR assistant_text LIKE ? ESCAPE '\\'))",arrayOf(pattern,pattern,pattern)).use{c->buildSet{while(c.moveToNext())add(c.getString(0))}}
   }
-  suspend fun recall(owner:String,query:String,current:List<ChatTurn>):String = mutex.withLock{
-    if(!SessionRecall.needed(query,current))return@withLock ""
+  suspend fun recall(owner:String,query:String,current:List<ChatTurn>,force:Boolean=false):String = mutex.withLock{
+    if(!force&&!SessionRecall.needed(query,current))return@withLock ""
     val keys=SessionRecall.queryTerms(query,current)
     if(keys.isEmpty())return@withLock ""
     val db=db();val hits=linkedMapOf<Pair<String,Int>,RecallHit>()

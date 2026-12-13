@@ -6,12 +6,13 @@ import org.json.JSONObject
 internal object GraphToolRegistry{
   internal data class Tool(val id:String,val label:String,val cost:Int,val parallel:Boolean,val description:String)
   val tools=listOf(
-    Tool("memory","Bộ nhớ",1,true,"arg là chuỗi rỗng, tìm hội thoại theo mục tiêu hiện tại."),
+    Tool("memory","Bộ nhớ",1,true,"arg rỗng hoặc từ khóa mở rộng liên quan trực tiếp mục tiêu; chỉ tìm trong hội thoại cục bộ."),
     Tool("calculate","Tính toán",1,true,"arg là object {title,inputs:[{id,label,value,unit}],expression,unit}; expression là số, id, hoặc [op,left,right]; op +,-,*,/,pow,min,max."),
     Tool("page","Đọc trang",1,true,"arg là URL đã được người dùng cung cấp."),
     Tool("search","Tìm web",2,false,"arg là chuỗi rỗng, tìm công khai bằng chính yêu cầu hiện tại."),
     Tool("browser","Duyệt nhiều trang",3,false,"arg là URL đã được người dùng cung cấp; đọc tối đa 3 trang cùng host."),
     Tool("skill","Kỹ năng",2,false,"arg là một trong ANALYSIS, WRITING, DEBUG, PLAN, COMPARE."),
+    Tool("device","Nội dung ứng dụng đã duyệt",2,false,"arg rỗng; chỉ dùng dữ liệu người dùng vừa duyệt, không điều khiển thêm ứng dụng."),
     Tool("finish","Hoàn thành",0,false,"arg là kế hoạch tổng hợp ngắn, tối đa 1200 ký tự.")
   )
   fun definition(id:String)=tools.firstOrNull{it.id==id}
@@ -19,12 +20,15 @@ internal object GraphToolRegistry{
   fun available(id:String,scope:AgentGraph.Scope)=when(id){
     "page","browser"->scope.web&&scope.urls.isNotEmpty()
     "search"->scope.search
+    "memory"->!scope.device
+    "device"->scope.device
     else->definition(id)!=null
   }
   fun permitted(a:AgentGraph.Action,scope:AgentGraph.Scope):Boolean{
     if(!available(a.tool,scope))return false
     return when(a.tool){
-      "memory","search"->a.arg.isEmpty()
+      "memory"->a.arg.isEmpty()||(a.arg.length<=240&&com.hyperosplus.app.memory.MemoryPolicy.safe(a.arg)&&SessionRecall.terms(a.arg).intersect(SessionRecall.terms(scope.question)).isNotEmpty())
+      "search","device"->a.arg.isEmpty()
       "page","browser"->a.arg in scope.urls
       "skill"->GeneralSkill.entries.any{it.name==a.arg}
       "calculate"->try{a.arg.length<=4000&&LocalCalculator.parse(JSONObject(a.arg)).inputs.isNotEmpty()}catch(_:Exception){false}

@@ -4,6 +4,8 @@ plugins {
   alias(libs.plugins.kotlin.serialization)
 }
 
+val mimiKoog = providers.gradleProperty("mimiKoog").orNull == "true"
+
 android {
   namespace = "com.hyperosplus.app"
   compileSdk = 36
@@ -45,6 +47,10 @@ kotlin {
   jvmToolchain(17)
 }
 
+androidComponents.onVariants { variant ->
+  if (mimiKoog && variant.buildType == "debug") variant.sources.kotlin?.addStaticSourceDirectory("src/koog/kotlin")
+}
+
 dependencies {
   val composeBom = platform(libs.androidx.compose.bom)
   implementation(composeBom)
@@ -72,6 +78,13 @@ dependencies {
   implementation("androidx.webkit:webkit:1.18.0")
   implementation(libs.kotlinx.coroutines.android)
   implementation("androidx.work:work-runtime-ktx:2.12.0")
+  // Optional Koog planner transport; regular APK remains independent of beta dependencies.
+  if (mimiKoog) {
+    debugImplementation("ai.koog:prompt-executor-dashscope-client:1.3.0-beta")
+    debugImplementation("ai.koog:http-client-okhttp:1.3.0")
+    // Koog provider internals can emit prompts at DEBUG. Suppress its SLF4J output in this experimental build.
+    debugImplementation("org.slf4j:slf4j-nop:2.0.17")
+  }
   // Tooling
   debugImplementation(libs.androidx.compose.ui.tooling)
   // Instrumented tests

@@ -1309,6 +1309,7 @@ class AssistantActivity : ComponentActivity() {
             Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(horizontal = 12.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
           ) {
+            queueRevision.let{activeRun()?.graphTrace}?.let{GraphTracePanel(it)}
             if(!busy&&!chatRunning)ownTasks.forEach{task->TaskJournalRow(task,enabled)}
             if(!busy&&!chatRunning)ownResearch.forEach{job->ResearchRecoveryRow(job,enabled)}
             if(!busy&&!chatRunning)ownVideos.forEach{job->VideoRecoveryRow(job,enabled,{recoverVideo(job)},{forgetVideo=job})}

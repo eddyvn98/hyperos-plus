@@ -16,6 +16,7 @@ internal class ConversationRun(val owner:String,initial:AgentWebConversation){
   var draft=initial.draft
   var status="Đang chuẩn bị"
   var tokens:Int?=null
+  var graphTrace:GraphTrace?=null
   var mascot=MascotState.RECEIVE
   var stopped=false
   var finishing=false

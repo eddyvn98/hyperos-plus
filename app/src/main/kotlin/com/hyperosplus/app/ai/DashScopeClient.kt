@@ -63,6 +63,7 @@ internal object DashScopeClient {
     AgentModelPolicy.applyThinking(body, model, config.effort, image != null)
     val bytes = body.toString().toByteArray(Charsets.UTF_8)
     val connection = URL(endpoint).openConnection() as HttpsURLConnection
+    val meter=GraphMeter.ticket();var usage:Int?=null
     try {
       connection.instanceFollowRedirects = false
       connection.connectTimeout = 15_000
@@ -86,13 +87,13 @@ internal object DashScopeClient {
           when (update) {
             is StreamUpdate.Delta -> { length += update.text.length; require(length <= 128_000) }
             StreamUpdate.Done -> done = true
-            else -> Unit
+            is StreamUpdate.Usage -> usage=update.tokens
           }
           emit(update)
         }
       }
       if (!done || length == 0) throw AiFailure("Phản hồi streaming chưa hoàn tất; kết quả có thể thiếu.")
-    } finally { connection.disconnect() }
+    } finally { meter?.finish(usage);connection.disconnect() }
   }.flowOn(Dispatchers.IO)
 
   /** Dedicated extraction request, non-thinking and no previous chat or memory. */
@@ -102,7 +103,7 @@ internal object DashScopeClient {
 
   /** Official Singapore embedding endpoint. No arbitrary destination, no redirect, no retry. */
   suspend fun memoryEmbeddings(config: AiConfig, inputs:List<String>): List<String> =
-    runInterruptible(Dispatchers.IO) {
+    GraphMeter.track({result:Pair<List<String>,Int?>->result.second}) { runInterruptible(Dispatchers.IO) {
       require(inputs.size in 1..10 && inputs.all { it.length in 1..6000 })
       val chatUrl=AiPolicy.endpoint(config.endpoint) ?: throw AiFailure("Endpoint không hợp lệ.")
       require(AiPolicy.validKey(config.key))
@@ -121,7 +122,8 @@ internal object DashScopeClient {
         connection.outputStream.use { it.write(bytes) }
         if(connection.responseCode !in 200..299) throw AiFailure("Embedding không khả dụng.")
         val result=connection.inputStream.use { readBounded(it,256_000) }
-        val data=JSONObject(result.toString(Charsets.UTF_8)).getJSONArray("data")
+        val json=JSONObject(result.toString(Charsets.UTF_8))
+        val data=json.getJSONArray("data")
         require(data.length()==inputs.size)
         val output=mutableMapOf<Int,String>()
         for(j in 0 until data.length()) {
@@ -131,9 +133,9 @@ internal object DashScopeClient {
           require(vector.length()==com.hyperosplus.app.memory.MemoryVectors.DIMENSIONS)
           output[index]=com.hyperosplus.app.memory.MemoryVectors.encode((0 until vector.length()).map { vector.getDouble(it) })
         }
-        inputs.indices.map { output.getValue(it) }
+        inputs.indices.map { output.getValue(it) } to json.optJSONObject("usage")?.optInt("total_tokens",-1)?.takeIf{it>=0}
       } finally { connection.disconnect() }
-    }
+    } }.first
 
   suspend fun transcribe(config: AiConfig, wav: ByteArray): AiReply {
     require(wav.size in 45..1_000_000)
@@ -147,7 +149,7 @@ internal object DashScopeClient {
   private fun message(role: String, text: String) = JSONObject().put("role", role).put("content", text)
 
   private suspend fun request(config: AiConfig, model: String, messages: JSONArray, extra: JSONObject): AiReply =
-    runInterruptible(Dispatchers.IO) {
+    GraphMeter.track({reply:AiReply->reply.tokens}) { runInterruptible(Dispatchers.IO) {
       val endpoint = AiPolicy.endpoint(config.endpoint) ?: throw AiFailure("Endpoint Singapore không hợp lệ.")
       if (!AiPolicy.validKey(config.key) || !AiPolicy.validModel(model)) throw AiFailure("Kiểm tra API key và model.")
       val body = JSONObject().put("model", model).put("messages", messages).put("stream", false)
@@ -184,7 +186,7 @@ internal object DashScopeClient {
       } finally {
         connection.disconnect()
       }
-    }
+    } }
 
   fun readBounded(input: InputStream, limit: Int): ByteArray {
     val out = ByteArrayOutputStream()
