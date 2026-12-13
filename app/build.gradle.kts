@@ -67,6 +67,8 @@ dependencies {
   implementation("androidx.compose.material:material-icons-extended")
   // GPL-3.0 wrapper; pinned, no runtime self-update or FFmpeg binary dependency.
   implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
+  implementation("com.squareup.okhttp3:okhttp:4.12.0")
+  implementation("org.jsoup:jsoup:1.18.3")
   // Tooling
   debugImplementation(libs.androidx.compose.ui.tooling)
   // Instrumented tests
