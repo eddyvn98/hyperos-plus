@@ -93,6 +93,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import com.hyperosplus.app.media.MediaPolicy
+import com.hyperosplus.app.media.MediaTasks
+import com.hyperosplus.app.media.MediaTaskActivity
 import com.hyperosplus.app.memory.MemoryEngine
 import com.hyperosplus.app.memory.MemoryKind
 import com.hyperosplus.app.memory.MemorySettings
@@ -134,6 +137,8 @@ class AssistantActivity : ComponentActivity() {
   private var chatBeforeTool: AgentWebConversation? = null
   private var streamEnabled by mutableStateOf(true)
   private var webEnabled by mutableStateOf(false)
+  private var mediaPending by mutableStateOf<Pair<String,Boolean>?>(null)
+  private var mediaQuestion by mutableStateOf("")
   private var pdfUri by mutableStateOf<Uri?>(null)
   private var pdfPage by mutableStateOf("1")
   private var pdfTotal by mutableStateOf<Int?>(null)
@@ -209,7 +214,10 @@ class AssistantActivity : ComponentActivity() {
   private val attachmentPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
     if (uri != null && uri.scheme == "content") {
       val mime = runCatching { contentResolver.getType(uri) }.getOrNull()
-      if (mime == "application/pdf" && skillEnabled(Mode.SCREEN)) {
+      if (mime?.startsWith("video/") == true) {
+        mediaPending=uri.toString() to true
+        mediaQuestion=prompt.ifBlank { "Phân tích video này" }
+      } else if (mime == "application/pdf" && skillEnabled(Mode.SCREEN)) {
         if (mode != Mode.SCREEN) switchMode(Mode.SCREEN)
         pdfUri = uri; pdfPage = "1"; pdfTotal = null; renderPdf()
       } else if (skillEnabled(Mode.TEXT) && mime != "application/pdf") {
@@ -612,6 +620,9 @@ class AssistantActivity : ComponentActivity() {
     val currentMode = mode
     if (currentMode == Mode.COMPUTER) return
     val user = instruction.trim()
+    if(currentMode==Mode.CHAT) MediaPolicy.fromPrompt(user)?.let { url ->
+      mediaPending=url to false;mediaQuestion=user;return
+    }
     val attachment = if (currentMode == Mode.SCREEN) image else null
     if (currentMode == Mode.SCREEN && attachment == null) { status = "Chọn hoặc chia sẻ ảnh trước."; return }
     val selectedText = when (currentMode) {
@@ -953,6 +964,13 @@ class AssistantActivity : ComponentActivity() {
     val connected by AgentSession.connected.collectAsState()
     val agentRunning by AgentSession.running.collectAsState()
     val agentStatus by AgentSession.status.collectAsState()
+    val mediaTask by MediaTasks.state.collectAsState()
+    LaunchedEffect(mediaTask?.id,mediaTask?.phase,activeConversationId,agentWebHistoryReady) {
+      val t=mediaTask
+      if(t!=null&&t.phase=="done"&&t.owner==activeConversationId&&mode==Mode.CHAT&&lastUser==t.question&&answer.isBlank()&&agentWebHistoryReady){
+        answer=t.report;history=(history+ChatTurn(lastUser,answer)).takeLast(20);status=t.status;saveAgentWebNow()
+      }
+    }
     val enabled = !busy && !recording && !captureRunning && !capturePending && !agentRunning
     val scroll = rememberScrollState()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -1050,13 +1068,19 @@ class AssistantActivity : ComponentActivity() {
     ) { padding ->
       Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
         if (page == Page.MAIN) {
-          val emptyChat = mode == Mode.CHAT && !busy && !agentRunning && lastUser.isBlank() && answer.isBlank() && history.isEmpty()
+          val emptyChat = mode == Mode.CHAT && !busy && !agentRunning && mediaTask==null && lastUser.isBlank() && answer.isBlank() && history.isEmpty()
           if (emptyChat) Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
             AgentWebEmptyState()
           } else Column(
             Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
           ) {
+            mediaTask?.let { task ->
+              if(task.owner==activeConversationId || task.phase=="running") AgentSettingsGroup {
+                AgentSettingsRow("Video · "+task.status,task.question.take(90),onClick={openIntent(Intent(this@AssistantActivity,MediaTaskActivity::class.java).putExtra("id",task.id))})
+                if(task.phase=="running") LinearProgressIndicator(Modifier.fillMaxWidth())
+              }
+            }
             if (agentRunning) {
               Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1345,6 +1369,7 @@ class AssistantActivity : ComponentActivity() {
                   AgentSettingsSection.MEMORY -> MemorySettings()
                   AgentSettingsSection.STORAGE -> {
                     Text("Dữ liệu trên thiết bị", style = MaterialTheme.typography.titleMedium)
+                AgentSettingsRow("Tác vụ và tệp video","Xem kết quả, xuất hoặc xóa tệp đã tải",onClick={openIntent(Intent(this@AssistantActivity,MediaTaskActivity::class.java))})
                 Text("${agentWebConversations.size}/50 hội thoại · tối đa 20 turn mỗi hội thoại · private AtomicFile · không sao lưu cloud. Xóa lịch sử cũng xóa ký ức tự học; ký ức bạn lưu thủ công vẫn giữ.")
                 OutlinedButton(enabled = enabled, onClick = { clearHistoryConfirm = true },
                   modifier = Modifier.fillMaxWidth()) { Text("Xóa toàn bộ lịch sử chat") }
@@ -1441,6 +1466,19 @@ class AssistantActivity : ComponentActivity() {
       }
     }
     }
+    mediaPending?.let { (input,local) ->
+      AlertDialog(onDismissRequest={mediaPending=null},title={Text("Phân tích video?")},
+        text={Text("Tối đa 10 phút, 80 MB. Tải công khai hoặc đọc tệp đã chọn, gửi mẫu hình và audio tới DashScope; có thể phát sinh nhiều lượt API. Chạy nền có thông báo, không chiếm màn hình. Không dùng cookie đăng nhập.")},
+        confirmButton={TextButton(onClick={
+          val cfg=config();val question=mediaQuestion.take(1500);mediaPending=null
+          if(cfg!=null){
+            if(!Reminders.allowed(this@AssistantActivity)){notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS);status="Cấp quyền thông báo rồi gửi lại yêu cầu video."}
+            else if(MediaTasks.start(this@AssistantActivity,activeConversationId,question,input,local,cfg)){
+              lastUser=question;answer="";prompt="";status="Đang phân tích video ở nền.";tokens=null;persistAgentWeb()
+            }else status="Đang có tác vụ video hoặc không thể khởi chạy."
+          }
+        }){Text("Bắt đầu")}},dismissButton={TextButton(onClick={mediaPending=null}){Text("Hủy")}})
+    }
     if (attachmentMenu) ModalBottomSheet(onDismissRequest = { attachmentMenu = false }) {
       Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
         Text("Đính kèm", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(12.dp))
@@ -1452,7 +1490,7 @@ class AssistantActivity : ComponentActivity() {
           AgentSettingsRow("Tệp", "", enabled = enabled, onClick = {
             attachmentMenu = false
             val types = (if (skillEnabled(Mode.TEXT)) AttachmentReader.documentTypes.toList() else emptyList()) +
-              (if (skillEnabled(Mode.SCREEN)) listOf("application/pdf") else emptyList())
+              (if (skillEnabled(Mode.SCREEN)) listOf("application/pdf","video/*") else emptyList())
             attachmentPicker.launch(types.toTypedArray())
           })
         }

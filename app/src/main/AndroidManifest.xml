@@ -13,7 +13,7 @@
         </intent>
         <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
     </queries>
-    <application android:allowBackup="false" android:usesCleartextTraffic="false"
+    <application android:allowBackup="false" android:usesCleartextTraffic="false" android:extractNativeLibs="true"
         android:icon="@mipmap/ic_launcher" android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round" android:supportsRtl="true"
         android:theme="@style/Theme.HyperOSPlus">
@@ -67,6 +67,8 @@
             <meta-data android:name="android.accessibilityservice" android:resource="@xml/mobile_agent_service"/>
         </service>
         <receiver android:name=".agent.AgentStopReceiver" android:exported="false"/>
+        <service android:name=".media.MediaTaskService" android:exported="false" android:foregroundServiceType="dataSync"/>
+        <activity android:name=".media.MediaTaskActivity" android:exported="false"/>
         <service android:name=".ai.ScreenCaptureService" android:exported="false"
             android:foregroundServiceType="mediaProjection"/>
         <receiver android:name=".ai.ReminderReceiver" android:exported="false"/>

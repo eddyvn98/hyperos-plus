@@ -34,6 +34,7 @@ android {
   }
 
   packaging {
+    jniLibs { useLegacyPackaging = true }
     resources {
       excludes += "/META-INF/{AL2.0,LGPL2.1}"
     }
@@ -64,6 +65,8 @@ dependencies {
   implementation(libs.androidx.compose.ui.tooling.preview)
   implementation(libs.androidx.compose.material3)
   implementation("androidx.compose.material:material-icons-extended")
+  // GPL-3.0 wrapper; pinned, no runtime self-update or FFmpeg binary dependency.
+  implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
   // Tooling
   debugImplementation(libs.androidx.compose.ui.tooling)
   // Instrumented tests
