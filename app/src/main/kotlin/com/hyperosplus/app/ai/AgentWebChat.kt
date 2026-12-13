@@ -57,14 +57,14 @@ internal fun AgentWebTopBar(
 internal fun AgentWebEmptyState() {
   Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalAlignment = Alignment.CenterHorizontally,
     verticalArrangement = Arrangement.spacedBy(6.dp)) {
-    Text("How can I help?", fontSize = 26.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
+    Text("Tôi có thể giúp gì?", fontSize = 26.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
   }
 }
 
 @Composable
 internal fun AgentWebMessageList(
   history: List<ChatTurn>, lastUser: String, answer: String, busy: Boolean,
-  onCopy: (String) -> Unit, onRegenerate: () -> Unit,
+  onCopy: (String) -> Unit, onRegenerate: () -> Unit, canRegenerate:Boolean=true,
 ) {
   val latestCompleted = !busy && answer.isNotBlank() && history.lastOrNull()?.assistant == answer &&
     history.lastOrNull()?.user == lastUser
@@ -84,7 +84,7 @@ internal fun AgentWebMessageList(
     }
   }
   if (answer.isNotBlank()) {
-    AgentWebAssistantMessage(answer, onCopy, regenerate = if (busy) null else onRegenerate)
+    AgentWebAssistantMessage(answer, onCopy, regenerate = if (busy || !canRegenerate) null else onRegenerate)
   }
 }
 
@@ -137,6 +137,7 @@ internal fun AgentWebComposer(
   status: String, tokens: Int?, onValueChange: (String) -> Unit,
   onModel: (String) -> Unit, onEffort: (String) -> Unit,
   onTools: () -> Unit, onMic: () -> Unit, onSend: () -> Unit, onStop: () -> Unit,
+  recording:Boolean=false,attachment:String="",attachmentReady:Boolean=false,onAttachmentPreview:()->Unit={},onRemoveAttachment:()->Unit={},
 ) {
   val focus = LocalFocusManager.current
   val keyboard = LocalSoftwareKeyboardController.current
@@ -151,6 +152,10 @@ internal fun AgentWebComposer(
       Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant), shadowElevation = 2.dp) {
         Column(Modifier.fillMaxWidth().padding(6.dp)) {
+          if(attachment.isNotBlank()) Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
+            TextButton(enabled=enabled,onClick=onAttachmentPreview,modifier=Modifier.weight(1f)){Icon(Icons.Default.AttachFile,null);Text(attachment,maxLines=1,overflow=TextOverflow.Ellipsis)}
+            IconButton(enabled=enabled,onClick=onRemoveAttachment){Icon(Icons.Default.Close,"Bỏ đính kèm")}
+          }
           BasicTextField(value, onValueChange, enabled = enabled, minLines = 1, maxLines = 4,
             textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp, lineHeight = 25.sp),
             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("agent-input"),
@@ -179,11 +184,11 @@ internal fun AgentWebComposer(
               Icon(Icons.Default.ArrowDropDown, "Choose effort", Modifier.size(16.dp))
             }
             // Separate stable targets. Typing cannot turn a microphone tap into a send.
-            IconButton(enabled = enabled && micEnabled && !busy, onClick = onMic,
+            IconButton(enabled = micEnabled && !busy && (enabled || recording), onClick = onMic,
               modifier = Modifier.size(48.dp).testTag("agent-mic")) {
-              Icon(Icons.Default.Mic, "Voice input")
+              Icon(if(recording) Icons.Default.Stop else Icons.Default.Mic, if(recording)"Dừng ghi âm" else "Nhập giọng nói")
             }
-            val canSend = enabled && value.isNotBlank()
+            val canSend = enabled && (value.isNotBlank() || attachmentReady)
             IconButton(enabled = busy || canSend, onClick = if (busy) onStop else onSend,
               modifier = Modifier.size(48.dp).testTag("agent-send")) {
               Surface(Modifier.size(36.dp), shape = CircleShape,
@@ -236,16 +241,15 @@ internal fun AgentWebSidebar(
   conversations: List<AgentWebConversation>, activeId: String,
   onSelect: (String) -> Unit, onNew: () -> Unit,
   onPin: (String, Boolean) -> Unit, onRename: (String, String) -> Unit, onDelete: (String) -> Unit,
-  onSkills: () -> Unit, onAutomation: () -> Unit, onSettings: () -> Unit,
+  onAutomation: () -> Unit, onSettings: () -> Unit,
 ) {
   var query by remember { mutableStateOf("") }
   var searching by remember { mutableStateOf(false) }
   var renameTarget by remember { mutableStateOf<AgentWebConversation?>(null) }
   var deleteTarget by remember { mutableStateOf<AgentWebConversation?>(null) }
-  val filtered = conversations.filter { it.title.contains(query.trim(), true) }
+  val filtered = conversations.filter { it.title.contains(query.trim(), true) || it.turns.any { t -> t.user.contains(query.trim(),true) || t.assistant.contains(query.trim(),true) } }
   Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
-    SidebarAction(Icons.Default.Extension, "Công cụ", onSkills)
-    SidebarAction(Icons.Default.Schedule, "Automation", onAutomation)
+    SidebarAction(Icons.Default.Schedule, "Tác vụ", onAutomation)
     if (searching) OutlinedTextField(query, { query = it.take(100) }, singleLine = true,
       placeholder = { Text("Tìm hội thoại") }, leadingIcon = { Icon(Icons.Default.Search, null) },
       shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
@@ -282,7 +286,7 @@ internal fun AgentWebSidebar(
   }
   deleteTarget?.let { target ->
     AlertDialog(onDismissRequest = { deleteTarget = null }, title = { Text("Xóa hội thoại?") },
-      text = { Text("“${target.title}” sẽ bị xóa khỏi thiết bị.") },
+      text = { Text("“${target.title}” và ký ức tự học liên quan sẽ bị xóa. Tệp video được quản lý riêng trong Tác vụ.") },
       confirmButton = { TextButton(onClick = { onDelete(target.id); deleteTarget = null }) { Text("Xóa") } },
       dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Hủy") } })
   }

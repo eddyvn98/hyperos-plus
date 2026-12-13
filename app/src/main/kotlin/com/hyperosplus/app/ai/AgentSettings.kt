@@ -103,8 +103,9 @@ internal fun AgentSettingsTopBar(title: String, onBack: () -> Unit) {
       Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Quay lại") }
-        Text(title, Modifier.weight(1f).padding(start = 8.dp),
+        Text(title, Modifier.weight(1f),textAlign=androidx.compose.ui.text.style.TextAlign.Center,
           style = MaterialTheme.typography.titleLarge)
+        Spacer(Modifier.size(48.dp))
       }
       HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     }
