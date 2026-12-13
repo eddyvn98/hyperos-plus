@@ -1,6 +1,6 @@
 # HyperOS AI — Android phone assistant
 
-Source prototype v0.2.0-ai-alpha01. Separate app ID com.hyperosplus.ai; previous Island and Quick Tools branches remain untouched. Neither feature's source is compiled in this variant. Android 13/API33, JDK17, SDK36.
+Source prototype v0.2.0-ai-agentweb01. Separate app ID com.hyperosplus.ai; previous Island and Quick Tools branches remain untouched. Neither feature's source is compiled in this variant. Android 13/API33, JDK17, SDK36.
 
 - DashScope Singapore OpenAI-compatible chat (default qwen-plus), vision (qwen3-vl-plus), speech recognition (qwen3-asr-flash).
 - Android share/process-text targets, selected screenshots and UTF-8 text documents, manual clipboard paste, local app and up to eight explicitly selected UTF-8 document search (RAM-only, document-level opt-in for cloud upload).
@@ -32,3 +32,8 @@ Completion requires a submitted search, known result marker and exact local quer
 Optional per-source Gmail/Outlook/Teams/Zalo notification reading, local priority heuristic, separate remembered automatic DashScope consent, in-memory summaries and editable draft/reply via a fresh original RemoteInput action. Not full mailbox access; no background screenshot monitoring, in-place translation overlay, OAuth mail/calendar, or unrestricted cross-app agent yet. Explicit send confirmation; dispatch is not delivery. Bank/crypto and all other packages excluded from this inbox. Work data requires organizational authorization. No notification body persisted by this module. Source not built/tested yet.
 
 Alpha04 calendar addition: local writable Android calendars only, user chooses account and confirms event. Google/Outlook cloud sync depends on installed sync adapter. No OAuth connector, guest invites, or cloud confirmation yet.
+
+## Agent Web UI — native Android slice
+Agent Web-inspired chat, rounded user bubbles, full-width assistant Markdown responses and actions, rounded composer with tools/mic/send-stop, and a modal drawer with search, pinned/recent chats, rename/delete, Skills and Automation. This is a native Jetpack Compose implementation based on the Agent Web components, not a WebView or the Agent Web backend.
+
+Up to 50 local conversations with 20 completed turns each, active answer and per-chat draft are stored in a bounded private AtomicFile. Conversations survive process restart; attachments, API keys and cloud credentials are never written to this history. `allowBackup=false` remains unchanged. Skills toggles are remembered and remove the corresponding modes from Tools. Automation exposes existing confirmed reminders, inbox consent, calendar and YouTube Agent; it does not add unattended execution. 3D/CAD, sandbox, project workspace and Agent Web account integration are intentionally excluded.

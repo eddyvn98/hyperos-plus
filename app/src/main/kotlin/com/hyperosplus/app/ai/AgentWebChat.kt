@@ -1,0 +1,465 @@
+package com.hyperosplus.app.ai
+
+import android.graphics.Rect
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+@Composable
+internal fun AgentWebTopBar(
+  title: String, voiceEnabled: Boolean, enabled: Boolean, onMenu: () -> Unit, onVoice: () -> Unit,
+) {
+  Surface(color = MaterialTheme.colorScheme.background) {
+    Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp),
+      verticalAlignment = Alignment.CenterVertically) {
+      Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surface) {
+        IconButton(enabled = enabled, onClick = onMenu) { Icon(Icons.Default.Menu, "Open chats") }
+      }
+      if (title != "New chat") Text(title, Modifier.weight(1f), maxLines = 1,
+        overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, style = MaterialTheme.typography.titleMedium)
+      else Spacer(Modifier.weight(1f))
+      if (voiceEnabled) Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surface) {
+        IconButton(enabled = enabled, onClick = onVoice) { Icon(Icons.Default.Mic, "Voice input") }
+      } else Spacer(Modifier.size(48.dp))
+    }
+  }
+}
+
+@Composable
+internal fun AgentWebEmptyState() {
+  Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalAlignment = Alignment.CenterHorizontally,
+    verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Spacer(Modifier.height(34.dp))
+    Text("How can I help?", fontSize = 26.sp, fontWeight = FontWeight.Normal, textAlign = TextAlign.Center)
+    Text("Hôm nay bạn tò mò về điều gì?", fontSize = 20.sp,
+      color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+  }
+}
+
+@Composable
+internal fun AgentWebMessageList(
+  history: List<ChatTurn>, lastUser: String, answer: String, busy: Boolean,
+  onCopy: (String) -> Unit, onRegenerate: () -> Unit,
+) {
+  val latestCompleted = !busy && answer.isNotBlank() && history.lastOrNull()?.assistant == answer &&
+    history.lastOrNull()?.user == lastUser
+  val previous = if (latestCompleted) history.dropLast(1) else history
+  previous.forEach { turn ->
+    AgentWebUserBubble(turn.user)
+    AgentWebAssistantMessage(turn.assistant, onCopy, regenerate = null)
+  }
+  if (lastUser.isNotBlank()) AgentWebUserBubble(lastUser)
+  if (busy && answer.isBlank()) {
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+      AgentWebMascot()
+      Column {
+        Text("Đang suy nghĩ…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        LinearProgressIndicator(Modifier.width(140.dp).padding(top = 6.dp))
+      }
+    }
+  }
+  if (answer.isNotBlank()) {
+    AgentWebAssistantMessage(answer, onCopy, regenerate = if (busy) null else onRegenerate)
+  }
+}
+
+@Composable
+private fun AgentWebUserBubble(text: String) {
+  BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+    Box(Modifier.align(Alignment.CenterEnd).widthIn(max = maxWidth * 0.9f)) {
+      Surface(shape = RoundedCornerShape(24.dp, 24.dp, 6.dp, 24.dp),
+        color = if (MaterialTheme.colorScheme.background.luminance() < 0.2f)
+          MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.secondaryContainer) {
+        SelectionContainer {
+          Text(text, Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+            fontSize = 15.sp, lineHeight = 28.sp)
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun AgentWebMascot() {
+  Surface(Modifier.size(30.dp), shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
+    Box(contentAlignment = Alignment.Center) {
+      Text("✦", color = MaterialTheme.colorScheme.onPrimaryContainer, fontSize = 15.sp)
+    }
+  }
+}
+
+@Composable
+private fun AgentWebAssistantMessage(
+  text: String, onCopy: (String) -> Unit, regenerate: (() -> Unit)?,
+) {
+  Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    AgentWebMascot()
+    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+      AgentWebMarkdown(text)
+      Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
+        IconButton(onClick = { onCopy(text) }) { Icon(Icons.Default.ContentCopy, "Copy response", Modifier.size(18.dp)) }
+        regenerate?.let {
+          IconButton(onClick = it) { Icon(Icons.Default.Refresh, "Regenerate response", Modifier.size(19.dp)) }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun Modifier.avoidAgentWebIme(): Modifier {
+  val density = LocalDensity.current
+  val imeBottom = WindowInsets.ime.getBottom(density)
+  val view = LocalView.current
+  var bottom by remember { mutableStateOf(0) }
+  var shift by remember { mutableStateOf(0) }
+  LaunchedEffect(imeBottom) {
+    shift = 0
+    withFrameNanos {}
+    val visible = Rect()
+    view.getWindowVisibleDisplayFrame(visible)
+    shift = (bottom - visible.bottom).coerceAtLeast(0)
+  }
+  return onGloballyPositioned { bottom = it.boundsInWindow().bottom.toInt() }
+    .graphicsLayer { translationY = -shift.toFloat() }
+}
+
+@Composable
+internal fun AgentWebComposer(
+  value: String, model: String, effort: String, enabled: Boolean, micEnabled: Boolean, busy: Boolean,
+  status: String, tokens: Int?, onValueChange: (String) -> Unit,
+  onModel: (String) -> Unit, onEffort: (String) -> Unit,
+  onTools: () -> Unit, onMic: () -> Unit, onSend: () -> Unit, onStop: () -> Unit,
+) {
+  var modelMenu by remember { mutableStateOf(false) }
+  var effortMenu by remember { mutableStateOf(false) }
+  Surface(modifier = Modifier.fillMaxWidth().avoidAgentWebIme(), color = MaterialTheme.colorScheme.background) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)) {
+      Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant), shadowElevation = 2.dp) {
+        Column(Modifier.fillMaxWidth().padding(6.dp)) {
+          BasicTextField(value, onValueChange, enabled = enabled, minLines = 1, maxLines = 4,
+            textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp, lineHeight = 25.sp),
+            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary), modifier = Modifier.fillMaxWidth(),
+            decorationBox = { inner ->
+              Box(Modifier.padding(horizontal = 8.dp, vertical = 8.dp)) {
+                if (value.isEmpty()) Text("Hỏi bất kỳ điều gì", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                inner()
+              }
+            })
+          Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(enabled = enabled, onClick = onTools) { Icon(Icons.Default.Add, "Add tools") }
+            Box(Modifier.weight(1f)) {
+              TextButton(enabled = enabled, onClick = { modelMenu = true },
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
+                Text(model, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
+                Icon(Icons.Default.ArrowDropDown, "Choose model", Modifier.size(18.dp))
+              }
+            }
+            Box {
+              TextButton(enabled = enabled && AgentModelPolicy.effortLevels(model).isNotEmpty(),
+                onClick = { effortMenu = true }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
+                Text(effort, style = MaterialTheme.typography.labelLarge)
+                Icon(Icons.Default.ArrowDropDown, "Choose effort", Modifier.size(18.dp))
+              }
+            }
+            if (busy || value.isNotBlank()) Surface(Modifier.size(48.dp), shape = CircleShape,
+              color = MaterialTheme.colorScheme.primary) {
+              IconButton(enabled = busy || enabled, onClick = if (busy) onStop else onSend) {
+                Icon(if (busy) Icons.Default.Stop else Icons.AutoMirrored.Filled.Send,
+                  if (busy) "Stop response" else "Send message", tint = MaterialTheme.colorScheme.onPrimary)
+              }
+            } else if (micEnabled) IconButton(onClick = onMic) { Icon(Icons.Default.Mic, "Voice input") }
+            else Spacer(Modifier.size(48.dp))
+          }
+        }
+        if (status.isNotBlank() || tokens != null) Text(
+          listOfNotNull(status.ifBlank { null }, tokens?.let { "$it token" }).joinToString(" · "),
+          Modifier.padding(start = 12.dp, end = 12.dp, bottom = 4.dp), maxLines = 2,
+          style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+      }
+    }
+    if (modelMenu) AgentSelectionSheet("Mô hình", AgentModelPolicy.options.map { it.id }, model,
+      onSelect = { onModel(it); modelMenu = false }, onDismiss = { modelMenu = false })
+    if (effortMenu) AgentSelectionSheet("Mức độ lập luận", AgentModelPolicy.effortLevels(model), effort,
+      onSelect = { onEffort(it); effortMenu = false }, onDismiss = { effortMenu = false })
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AgentSelectionSheet(
+  title: String, options: List<String>, selected: String,
+  onSelect: (String) -> Unit, onDismiss: () -> Unit,
+) {
+  ModalBottomSheet(onDismissRequest = onDismiss) {
+    Text(title, Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+      style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+    options.forEach { option ->
+      Surface(onClick = { onSelect(option) }, color = MaterialTheme.colorScheme.surface) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp),
+          verticalAlignment = Alignment.CenterVertically) {
+          Text(option, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+          if (option == selected) Icon(Icons.Default.Check, "Selected")
+        }
+      }
+    }
+    Spacer(Modifier.height(24.dp))
+  }
+}
+
+@Composable
+internal fun AgentWebSidebar(
+  conversations: List<AgentWebConversation>, activeId: String,
+  onSelect: (String) -> Unit, onNew: () -> Unit,
+  onPin: (String, Boolean) -> Unit, onRename: (String, String) -> Unit, onDelete: (String) -> Unit,
+  onSkills: () -> Unit, onAutomation: () -> Unit, onSettings: () -> Unit,
+) {
+  var query by remember { mutableStateOf("") }
+  var searching by remember { mutableStateOf(false) }
+  var renameTarget by remember { mutableStateOf<AgentWebConversation?>(null) }
+  var deleteTarget by remember { mutableStateOf<AgentWebConversation?>(null) }
+  val filtered = conversations.filter { it.title.contains(query.trim(), true) }
+  Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 12.dp)) {
+    SidebarAction(Icons.Default.Extension, "Skills", onSkills)
+    SidebarAction(Icons.Default.Schedule, "Automation", onAutomation)
+    if (searching) OutlinedTextField(query, { query = it.take(100) }, singleLine = true,
+      placeholder = { Text("Search chats") }, leadingIcon = { Icon(Icons.Default.Search, null) },
+      shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
+    Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+      val renameDialog: (String, String) -> Unit = { id, _ -> renameTarget = conversations.find { it.id == id } }
+      val deleteDialog: (String) -> Unit = { id -> deleteTarget = conversations.find { it.id == id } }
+      ConversationGroup("Pinned", filtered.filter { it.pinned }, activeId, onSelect, onPin, renameDialog, deleteDialog)
+      ConversationGroup("Recent", filtered.filterNot { it.pinned }, activeId, onSelect, onPin, renameDialog, deleteDialog)
+      if (filtered.isEmpty()) Text("No chats found", Modifier.padding(12.dp),
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+      Button(onClick = onNew, shape = RoundedCornerShape(24.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00A6F0), contentColor = Color.White),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp)) {
+        Icon(Icons.Default.Edit, null, Modifier.size(20.dp)); Spacer(Modifier.width(8.dp)); Text("Mới")
+      }
+      Spacer(Modifier.weight(1f))
+      IconButton(onClick = { searching = !searching; if (!searching) query = "" }) {
+        Icon(Icons.Default.Search, "Search chats")
+      }
+      IconButton(onClick = onSettings) { Icon(Icons.Default.Settings, "Settings") }
+    }
+    Spacer(Modifier.height(32.dp))
+  }
+  renameTarget?.let { target ->
+    var title by remember(target.id) { mutableStateOf(target.title) }
+    AlertDialog(onDismissRequest = { renameTarget = null }, title = { Text("Rename chat") },
+      text = { OutlinedTextField(title, { title = it.take(80) }, singleLine = true) },
+      confirmButton = { TextButton(enabled = title.isNotBlank(), onClick = {
+        onRename(target.id, title); renameTarget = null
+      }) { Text("Save") } },
+      dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("Cancel") } })
+  }
+  deleteTarget?.let { target ->
+    AlertDialog(onDismissRequest = { deleteTarget = null }, title = { Text("Delete chat?") },
+      text = { Text("“${target.title}” will be removed from this device.") },
+      confirmButton = { TextButton(onClick = { onDelete(target.id); deleteTarget = null }) { Text("Delete") } },
+      dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Cancel") } })
+  }
+}
+
+@Composable
+private fun ConversationGroup(
+  label: String, items: List<AgentWebConversation>, activeId: String,
+  onSelect: (String) -> Unit, onPin: (String, Boolean) -> Unit,
+  onRename: (String, String) -> Unit, onDelete: (String) -> Unit,
+) {
+  if (items.isEmpty()) return
+  Text(label, Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+    style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+  items.forEach { item ->
+    var menu by remember(item.id) { mutableStateOf(false) }
+    Surface(onClick = { onSelect(item.id) }, shape = RoundedCornerShape(10.dp),
+      color = if (item.id == activeId) MaterialTheme.colorScheme.secondaryContainer
+      else MaterialTheme.colorScheme.surface) {
+      Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text(item.title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+          fontWeight = if (item.id == activeId) FontWeight.SemiBold else FontWeight.Normal)
+        Box {
+          IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "Chat actions") }
+          DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(text = { Text(if (item.pinned) "Unpin" else "Pin") }, onClick = {
+              onPin(item.id, !item.pinned); menu = false
+            })
+            DropdownMenuItem(text = { Text("Rename") }, onClick = { onRename(item.id, item.title); menu = false })
+            DropdownMenuItem(text = { Text("Delete") }, onClick = { onDelete(item.id); menu = false })
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun SidebarAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
+  TextButton(onClick = onClick, modifier = Modifier.fillMaxWidth().height(48.dp),
+    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)) {
+    Icon(icon, null); Spacer(Modifier.width(12.dp)); Text(label); Spacer(Modifier.weight(1f))
+  }
+}
+
+private sealed interface MarkdownBlock {
+  data class Heading(val level: Int, val text: String) : MarkdownBlock
+  data class Paragraph(val text: String) : MarkdownBlock
+  data class Bullet(val text: String, val number: String? = null) : MarkdownBlock
+  data class Quote(val text: String) : MarkdownBlock
+  data class Code(val text: String) : MarkdownBlock
+}
+
+@Composable
+internal fun AgentWebMarkdown(text: String) {
+  val blocks = remember(text) { parseAgentWebMarkdown(text) }
+  SelectionContainer {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+      blocks.forEach { block ->
+        when (block) {
+          is MarkdownBlock.Code -> Surface(shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant) {
+            Text(block.text, Modifier.fillMaxWidth().padding(12.dp),
+              fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 20.sp)
+          }
+          is MarkdownBlock.Heading -> MarkdownInline(block.text,
+            style = when (block.level) {
+              1 -> MaterialTheme.typography.headlineSmall
+              2 -> MaterialTheme.typography.titleLarge
+              else -> MaterialTheme.typography.titleMedium
+            }, fontWeight = FontWeight.SemiBold)
+          is MarkdownBlock.Bullet -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(block.number ?: "•", modifier = Modifier.widthIn(min = 18.dp))
+            Box(Modifier.weight(1f)) { MarkdownInline(block.text) }
+          }
+          is MarkdownBlock.Quote -> Surface(color = MaterialTheme.colorScheme.secondaryContainer,
+            shape = RoundedCornerShape(4.dp, 12.dp, 12.dp, 4.dp)) {
+            Box(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) { MarkdownInline(block.text, fontStyle = FontStyle.Italic) }
+          }
+          is MarkdownBlock.Paragraph -> MarkdownInline(block.text)
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun MarkdownInline(
+  text: String, style: TextStyle = MaterialTheme.typography.bodyLarge,
+  fontWeight: FontWeight? = null, fontStyle: FontStyle? = null,
+) {
+  val linkColor = MaterialTheme.colorScheme.primary
+  val codeColor = MaterialTheme.colorScheme.surfaceVariant
+  val content = remember(text, style, fontWeight, fontStyle, linkColor, codeColor) {
+    buildAnnotatedString {
+      var cursor = 0
+      AGENTWEB_INLINE.findAll(text).forEach { match ->
+        appendInline(text.substring(cursor, match.range.first), fontWeight, fontStyle)
+        val token = match.value
+        when {
+          token.startsWith("**") -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(token.removeSurrounding("**")) }
+          token.startsWith("`") -> withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = codeColor)) {
+            append(token.removeSurrounding("`"))
+          }
+          token.startsWith("[") -> {
+            val parts = AGENTWEB_LINK.matchEntire(token)
+            val url = parts?.groups?.get(2)?.value
+            if (url != null) withLink(LinkAnnotation.Url(url)) {
+              withStyle(SpanStyle(color = linkColor, textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline)) {
+                append(parts.groups[1]?.value.orEmpty())
+              }
+            } else append(token)
+          }
+          token.startsWith("*") -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(token.removeSurrounding("*")) }
+          else -> append(token)
+        }
+        cursor = match.range.last + 1
+      }
+      appendInline(text.substring(cursor), fontWeight, fontStyle)
+    }
+  }
+  Text(content, style = style, fontSize = 16.sp, lineHeight = 26.sp)
+}
+
+private fun AnnotatedString.Builder.appendInline(text: String, weight: FontWeight?, style: FontStyle?) {
+  withStyle(SpanStyle(fontWeight = weight, fontStyle = style)) { append(text) }
+}
+
+private val AGENTWEB_INLINE = Regex("(\\*\\*[^*]+\\*\\*|\\*[^*\\n]+\\*|`[^`\\n]+`|\\[[^]\\n]+]\\(https://[^)\\s]+\\))")
+private val AGENTWEB_LINK = Regex("\\[([^]]+)]\\((https://[^)\\s]+)\\)")
+
+private fun parseAgentWebMarkdown(text: String): List<MarkdownBlock> {
+  val result = mutableListOf<MarkdownBlock>()
+  val lines = text.replace("\r\n", "\n").split("\n")
+  var index = 0
+  while (index < lines.size) {
+    val line = lines[index]
+    if (line.trimStart().startsWith("```")) {
+      val code = StringBuilder()
+      index++
+      while (index < lines.size && !lines[index].trimStart().startsWith("```")) {
+        if (code.isNotEmpty()) code.append('\n')
+        code.append(lines[index]); index++
+      }
+      if (index < lines.size) index++
+      result.add(MarkdownBlock.Code(code.toString()))
+      continue
+    }
+    val content = line.trim()
+    when {
+      content.isEmpty() -> Unit
+      content.startsWith("### ") -> result.add(MarkdownBlock.Heading(3, content.drop(4)))
+      content.startsWith("## ") -> result.add(MarkdownBlock.Heading(2, content.drop(3)))
+      content.startsWith("# ") -> result.add(MarkdownBlock.Heading(1, content.drop(2)))
+      content.startsWith("> ") -> result.add(MarkdownBlock.Quote(content.drop(2)))
+      content.startsWith("- ") || content.startsWith("* ") -> result.add(MarkdownBlock.Bullet(content.drop(2)))
+      ORDERED_LIST.containsMatchIn(content) -> {
+        val match = ORDERED_LIST.find(content)!!
+        result.add(MarkdownBlock.Bullet(match.groupValues[2], match.groupValues[1] + "."))
+      }
+      else -> result.add(MarkdownBlock.Paragraph(content))
+    }
+    index++
+  }
+  return result
+}
+
+private val ORDERED_LIST = Regex("^(\\d+)\\.\\s+(.+)$")

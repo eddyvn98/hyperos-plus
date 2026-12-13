@@ -6,7 +6,6 @@ import android.content.pm.PackageManager
 import android.os.Bundle
 import android.provider.CalendarContract.Calendars
 import android.provider.CalendarContract.Events
-import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -43,7 +42,6 @@ class CalendarActivity : ComponentActivity() {
   }
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
     enableEdgeToEdge()
     title = intent.getStringExtra("title").orEmpty().take(200)
     val now = OffsetDateTime.now().plusHours(1).withSecond(0).withNano(0)

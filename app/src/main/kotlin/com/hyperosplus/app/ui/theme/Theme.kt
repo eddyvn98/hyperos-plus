@@ -28,23 +28,23 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
 
 private val DarkColorScheme = darkColorScheme(
-    primary = Color(0xFFFFB28A), onPrimary = Color(0xFF46200B),
-    primaryContainer = Color(0xFF59301D), onPrimaryContainer = Color(0xFFFFDCC7),
-    background = Color(0xFF151413), surface = Color(0xFF151413),
-    onBackground = Color(0xFFF3EFEA), onSurface = Color(0xFFF3EFEA),
-    surfaceVariant = Color(0xFF282624), onSurfaceVariant = Color(0xFFCCC2B8),
-    secondaryContainer = Color(0xFF34302C), onSecondaryContainer = Color(0xFFF3EFEA),
-    outline = Color(0xFF95897D), outlineVariant = Color(0xFF423B35)
+    primary = Color(0xFFECECEC), onPrimary = Color(0xFF212121),
+    primaryContainer = Color(0xFF2F2F2F), onPrimaryContainer = Color(0xFFECECEC),
+    background = Color(0xFF212121), surface = Color(0xFF2F2F2F),
+    onBackground = Color(0xFFECECEC), onSurface = Color(0xFFECECEC),
+    surfaceVariant = Color(0xFF2F2F2F), onSurfaceVariant = Color(0xFFB4B4B4),
+    secondaryContainer = Color(0xFF2F2F2F), onSecondaryContainer = Color(0xFFECECEC),
+    outline = Color(0xFF707070), outlineVariant = Color(0xFF424242)
 )
 
 private val LightColorScheme = lightColorScheme(
-    primary = Color(0xFF9E421D), onPrimary = Color.White,
-    primaryContainer = Color(0xFFFFE3D3), onPrimaryContainer = Color(0xFF4B210E),
-    background = Color(0xFFFAF9F6), surface = Color(0xFFFAF9F6),
-    onBackground = Color(0xFF24211F), onSurface = Color(0xFF24211F),
-    surfaceVariant = Color(0xFFF0ECE7), onSurfaceVariant = Color(0xFF615B54),
-    secondaryContainer = Color(0xFFECE5DD), onSecondaryContainer = Color(0xFF28221D),
-    outline = Color(0xFF86796D), outlineVariant = Color(0xFFDDD5CC)
+    primary = Color(0xFF0D0D0D), onPrimary = Color.White,
+    primaryContainer = Color(0xFFF4F4F4), onPrimaryContainer = Color(0xFF0D0D0D),
+    background = Color(0xFFFBFBFB), surface = Color.White,
+    onBackground = Color(0xFF0D0D0D), onSurface = Color(0xFF0D0D0D),
+    surfaceVariant = Color(0xFFF4F4F4), onSurfaceVariant = Color(0xFF707070),
+    secondaryContainer = Color(0xFFF4F4F4), onSecondaryContainer = Color(0xFF0D0D0D),
+    outline = Color(0xFF9A9A9A), outlineVariant = Color(0xFFE8E8E8)
 )
 
 @Composable

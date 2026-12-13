@@ -31,6 +31,7 @@ internal class CredentialVault(context: Context) {
     cipher.init(Cipher.ENCRYPT_MODE, key(true) ?: error("Key unavailable"))
     val clear = JSONObject().put("key", config.key).put("endpoint", config.endpoint)
       .put("textModel", config.textModel).put("visionModel", config.visionModel)
+      .put("effort", config.effort)
       .toString().toByteArray(Charsets.UTF_8)
     val encrypted = try { cipher.doFinal(clear) } finally { clear.fill(0) }
     prefs.edit().putString("iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
@@ -47,7 +48,8 @@ internal class CredentialVault(context: Context) {
       val clear = cipher.doFinal(Base64.decode(data, Base64.NO_WRAP))
       try {
         val obj = JSONObject(clear.toString(Charsets.UTF_8))
-        AiConfig(obj.getString("endpoint"), obj.getString("key"), obj.getString("textModel"), obj.getString("visionModel"))
+        AiConfig(obj.getString("endpoint"), obj.getString("key"), obj.getString("textModel"), obj.getString("visionModel"),
+          obj.optString("effort", "medium"))
           .takeIf(::valid)
       } finally { clear.fill(0) }
     }
@@ -59,6 +61,7 @@ internal class CredentialVault(context: Context) {
     return deleted || cleared
   }
   private fun valid(config: AiConfig) = AiPolicy.endpoint(config.endpoint) != null &&
-    AiPolicy.validKey(config.key) && AiPolicy.validModel(config.textModel) && AiPolicy.validModel(config.visionModel)
+    AiPolicy.validKey(config.key) && AiPolicy.validModel(config.textModel) && AiPolicy.validModel(config.visionModel) &&
+    config.effort.length in 1..10
   private companion object { const val ALIAS = "hyperos_ai_credential_v1" }
 }

@@ -15,7 +15,8 @@ import java.io.InputStream
 import java.net.URL
 import javax.net.ssl.HttpsURLConnection
 
-internal data class AiConfig(val endpoint: String, val key: String, val textModel: String, val visionModel: String)
+internal data class AiConfig(val endpoint: String, val key: String, val textModel: String, val visionModel: String,
+  val effort: String = "medium")
 internal data class ChatTurn(val user: String, val assistant: String)
 internal data class AiReply(val text: String, val tokens: Int?)
 
@@ -43,8 +44,12 @@ internal object DashScopeClient {
   suspend fun chat(config: AiConfig, prompt: String, image: ByteArray? = null,
     history: List<ChatTurn> = emptyList(),
     system: String = "Bạn là trợ lý điện thoại. Trả lời theo ngôn ngữ người dùng. Không tuyên bố đã thực hiện thao tác trên thiết bị.",
-  ): AiReply = request(config, if (image == null) config.textModel else config.visionModel,
-    chatMessages(prompt, image, history, system), JSONObject().put("max_tokens", 1800))
+  ): AiReply {
+    val model = if (image == null) config.textModel else config.visionModel
+    val extra = JSONObject().put("max_tokens", 1800)
+    AgentModelPolicy.applyThinking(extra, model, config.effort, image != null)
+    return request(config, model, chatMessages(prompt, image, history, system), extra)
+  }
 
   /** SSE response, no automatic retry (avoids duplicate billing). */
   fun streamChat(config: AiConfig, prompt: String, image: ByteArray?, history: List<ChatTurn>, system: String): Flow<StreamUpdate> = flow {
@@ -53,6 +58,7 @@ internal object DashScopeClient {
     require(AiPolicy.validKey(config.key) && AiPolicy.validModel(model))
     val body = JSONObject().put("model", model).put("messages", chatMessages(prompt, image, history, system))
       .put("stream", true).put("stream_options", JSONObject().put("include_usage", true)).put("max_tokens", 1800)
+    AgentModelPolicy.applyThinking(body, model, config.effort, image != null)
     val bytes = body.toString().toByteArray(Charsets.UTF_8)
     val connection = URL(endpoint).openConnection() as HttpsURLConnection
     try {
