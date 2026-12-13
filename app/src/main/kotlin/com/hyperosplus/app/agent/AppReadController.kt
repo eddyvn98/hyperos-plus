@@ -53,6 +53,7 @@ internal class AppReadController(private val service:AccessibilityService,privat
         while(current.next<current.packages.size){
           ensureActive()
           if(ticket!=generation||!allowed())return@launch
+          if(observed&&service.rootInActiveWindow?.packageName?.toString()!=target){pause("Bạn đã chuyển ứng dụng.");return@launch}
           val pkg=current.packages[current.next]
           val name=AppReadPolicy.apps.getValue(pkg)
           target=pkg;observed=false
@@ -67,10 +68,10 @@ internal class AppReadController(private val service:AccessibilityService,privat
           try{service.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))}
           catch(_:RuntimeException){pause("Android không cho mở "+name+".");return@launch}
           var ready=false
-          repeat(12){
+          for(attempt in 0 until 12){
             delay(250)
             if(ticket!=generation||!allowed())return@launch
-            if(service.rootInActiveWindow?.packageName?.toString()==pkg){ready=true;observed=true;return@repeat}
+            if(service.rootInActiveWindow?.packageName?.toString()==pkg){ready=true;observed=true;delay(500);break}
           }
           if(!ready||service.rootInActiveWindow?.packageName?.toString()!=pkg){
             pause("Không xác minh được cửa sổ "+name+".");return@launch
@@ -81,6 +82,7 @@ internal class AppReadController(private val service:AccessibilityService,privat
           if(text==null){pause("Màn hình "+name+" không an toàn hoặc không đọc được. Hãy mở đúng nội dung rồi tiếp tục.");return@launch}
           current=current.copy(collected=current.collected+(name to text),next=current.next+1)
           AppReadSession.state.value=current
+          delay(500) // let user reclaim the foreground before the next launch
         }
         if(ticket==generation){
           val done=current.copy(phase="review",status="Đã thu nội dung hiển thị. Xem lại trước khi gửi AI.")

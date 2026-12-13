@@ -20,7 +20,7 @@ import java.util.UUID
 import org.json.JSONObject
 
 internal data class MediaTask(val id:String,val owner:String,val question:String,val input:String,val local:Boolean,
-  val status:String="Đang chuẩn bị",val phase:String="running",val report:String="")
+  val status:String="Đang chuẩn bị",val phase:String="running",val report:String="",val verifyWeb:Boolean=false)
 internal object MediaTasks {
   val state=MutableStateFlow<MediaTask?>(null)
   private var config:AiConfig?=null
@@ -29,9 +29,9 @@ internal object MediaTasks {
     require(runCatching { UUID.fromString(id).toString()==id }.getOrDefault(false))
     return File(root(ctx),id)
   }
-  fun start(ctx:Context,owner:String,question:String,input:String,local:Boolean,cfg:AiConfig):Boolean {
+  fun start(ctx:Context,owner:String,question:String,input:String,local:Boolean,cfg:AiConfig,verifyWeb:Boolean):Boolean {
     if(state.value?.phase=="running"||!Reminders.allowed(ctx))return false
-    val task=MediaTask(UUID.randomUUID().toString(),owner,question.take(1500),input,local)
+    val task=MediaTask(UUID.randomUUID().toString(),owner,question.take(1500),input,local,verifyWeb=verifyWeb)
     config=cfg;state.value=task
     return try {
       ctx.startForegroundService(Intent(ctx,MediaTaskService::class.java).setAction("start").putExtra("id",task.id))
@@ -90,13 +90,13 @@ class MediaTaskService:Service() {
       MediaTasks.state.value=task.copy(phase="failed",status="Android không cho chạy tác vụ nền.")
       active=null;stopSelf();return START_NOT_STICKY
     }
-    job=scope.launch {
+    val started=scope.launch(start=CoroutineStart.LAZY) {
       var end=task.copy(phase="failed",status="Tác vụ không hoàn tất.")
       try {
         withContext(Dispatchers.IO){MediaTasks.prune(this@MediaTaskService,task.id);MediaTasks.save(this@MediaTaskService,task)}
         val result=withTimeout(20*60_000L) {
           withContext(Dispatchers.IO) {
-            MediaPipeline.run(this@MediaTaskService,cfg,task.input,task.local,task.question,MediaTasks.directory(this@MediaTaskService,task.id)){ message ->
+            MediaPipeline.run(this@MediaTaskService,cfg,task.input,task.local,task.question,task.verifyWeb,MediaTasks.directory(this@MediaTaskService,task.id)){ message ->
               withContext(Dispatchers.Main.immediate) {
                 val next=task.copy(status=message);MediaTasks.state.value=next
                 manager().notify(NOTIFICATION,notification(next,true))
@@ -120,6 +120,7 @@ class MediaTaskService:Service() {
         }
       }
     }
+    job=started;started.start()
     return START_NOT_STICKY
   }
   private fun notification(task:MediaTask,running:Boolean):android.app.Notification {

@@ -219,7 +219,7 @@ class AssistantActivity : ComponentActivity() {
   private val attachmentPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
     if (uri != null && uri.scheme == "content") {
       val mime = runCatching { contentResolver.getType(uri) }.getOrNull()
-      if (mime?.startsWith("video/") == true) {
+      if (mime == "video/mp4") {
         mediaPending=uri.toString() to true
         mediaQuestion=prompt.ifBlank { "Phân tích video này" }
       } else if (mime == "application/pdf" && skillEnabled(Mode.SCREEN)) {
@@ -294,7 +294,7 @@ class AssistantActivity : ComponentActivity() {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { Screen() }
       }
     }
-    if (savedInstanceState == null) handleShare(intent)
+    if (savedInstanceState == null && intent.action !in setOf(Intent.ACTION_SEND,Intent.ACTION_PROCESS_TEXT)) handleShare(intent)
   }
 
   @Suppress("DEPRECATION")
@@ -354,6 +354,7 @@ class AssistantActivity : ComponentActivity() {
       restoreAgentWeb(active)
       agentWebHistoryReady = true
       saveAgentWebNow()
+      if(incomingShare)handleShare(intent)
     }
   }
 
@@ -522,6 +523,7 @@ class AssistantActivity : ComponentActivity() {
       return
     }
     if (incoming == null || incoming.action !in setOf(Intent.ACTION_SEND, Intent.ACTION_PROCESS_TEXT)) return
+    AgentSession.service?.pauseRead("Đã tạm dừng khi bạn chia sẻ nội dung.")
     AgentSession.service?.stopTask("Đã dừng vì mở nội dung chia sẻ mới.")
     page = Page.MAIN
     lastUser = ""
@@ -548,8 +550,11 @@ class AssistantActivity : ComponentActivity() {
       val uri = incoming.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
       if (uri != null) importImage(uri) else status = "Không có ảnh hợp lệ."
     } else if (incoming.type == "text/plain") {
+      val shared=incoming.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.take(AiPolicy.MAX_TEXT).orEmpty()
+      val url=MediaPolicy.linkIn(shared)
+      if(url!=null){mode=Mode.CHAT;prompt="Phân tích video "+url;status="Đã nhận link; bấm Gửi để phân tích.";return}
       mode = Mode.TEXT
-      source = incoming.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.take(AiPolicy.MAX_TEXT).orEmpty()
+      source = shared
       status = "Văn bản đã nhận. Chưa gửi lên AI."
     }
   }
@@ -978,9 +983,9 @@ class AssistantActivity : ComponentActivity() {
     val agentStatus by AgentSession.status.collectAsState()
     val mediaTask by MediaTasks.state.collectAsState()
     val readTask by AppReadSession.state.collectAsState()
-    LaunchedEffect(mediaTask?.id,mediaTask?.phase,activeConversationId,agentWebHistoryReady) {
+    LaunchedEffect(mediaTask?.id,mediaTask?.phase,activeConversationId,agentWebHistoryReady,busy) {
       val t=mediaTask
-      if(t!=null&&t.phase=="done"&&t.owner==activeConversationId&&mode==Mode.CHAT&&lastUser==t.question&&answer.isBlank()&&agentWebHistoryReady){
+      if(t!=null&&t.phase=="done"&&t.owner==activeConversationId&&mode==Mode.CHAT&&lastUser==t.question&&answer.isBlank()&&!busy&&agentWebHistoryReady){
         answer=t.report;history=(history+ChatTurn(lastUser,answer)).takeLast(20);status=t.status;saveAgentWebNow()
       }
     }
@@ -1094,7 +1099,7 @@ class AssistantActivity : ComponentActivity() {
                 if(task.phase=="running") LinearProgressIndicator(Modifier.fillMaxWidth())
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){
                   if(task.phase=="running") TextButton(onClick={AgentSession.service?.pauseRead()}){Text("Tạm dừng")}
-                  if(task.phase=="paused") TextButton(onClick={if(AgentSession.service?.resumeRead()!=true)status="Không thể tiếp tục."}){Text("Tiếp tục")}
+                  if(task.phase=="paused") TextButton(enabled=task.owner==activeConversationId&&!busy,onClick={if(AgentSession.service?.resumeRead()!=true)status="Không thể tiếp tục."}){Text("Tiếp tục")}
                   if(task.collected.isNotEmpty()&&task.phase!="running") TextButton(onClick={readInstruction=task.instruction;reviewAppRead=true}){Text("Xem nội dung")}
                   TextButton(onClick={AgentSession.service?.cancelRead()}){Text("Hủy")}
                 }
@@ -1524,12 +1529,12 @@ class AssistantActivity : ComponentActivity() {
     }
     mediaPending?.let { (input,local) ->
       AlertDialog(onDismissRequest={mediaPending=null},title={Text("Phân tích video?")},
-        text={Text("Tối đa 10 phút, 80 MB. Tải công khai hoặc đọc tệp đã chọn, gửi mẫu hình và audio tới DashScope; có thể phát sinh nhiều lượt API. Chạy nền có thông báo, không chiếm màn hình. Không dùng cookie đăng nhập.")},
+        text={Text("Tối đa 10 phút, 80 MiB. Tải công khai hoặc đọc MP4 đã chọn; gửi mẫu hình/audio tới DashScope (có thể tính phí). Nếu nghiên cứu web đã bật, thử kiểm chứng nguồn công khai với model hỗ trợ. Chạy nền, không chiếm màn hình, không dùng cookie đăng nhập.")},
         confirmButton={TextButton(onClick={
           val cfg=config();val question=mediaQuestion.take(1500);mediaPending=null
           if(cfg!=null){
             if(!Reminders.allowed(this@AssistantActivity)){notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS);status="Cấp quyền thông báo rồi gửi lại yêu cầu video."}
-            else if(MediaTasks.start(this@AssistantActivity,activeConversationId,question,input,local,cfg)){
+            else if(MediaTasks.start(this@AssistantActivity,activeConversationId,question,input,local,cfg,webEnabled)){
               lastUser=question;answer="";prompt="";status="Đang phân tích video ở nền.";tokens=null;persistAgentWeb()
             }else status="Đang có tác vụ video hoặc không thể khởi chạy."
           }
@@ -1546,7 +1551,7 @@ class AssistantActivity : ComponentActivity() {
           AgentSettingsRow("Tệp", "", enabled = enabled, onClick = {
             attachmentMenu = false
             val types = (if (skillEnabled(Mode.TEXT)) AttachmentReader.documentTypes.toList() else emptyList()) +
-              (if (skillEnabled(Mode.SCREEN)) listOf("application/pdf","video/*") else emptyList())
+              (if (skillEnabled(Mode.SCREEN)) listOf("application/pdf","video/mp4") else emptyList())
             attachmentPicker.launch(types.toTypedArray())
           })
         }

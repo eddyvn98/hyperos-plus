@@ -32,10 +32,9 @@ internal object MediaPolicy {
       uri.port in setOf(-1,443) && host in allowed && isVideo &&
       uri.rawFragment==null && !Regex("(?i)(?:^|&)(token|access_token|auth|session|key|signature|sig|password)=").containsMatchIn(uri.rawQuery.orEmpty()) }
   } catch (_:Exception){null}
+  fun linkIn(prompt:String):String? = url.findAll(prompt).mapNotNull { publicVideoUrl(it.value) }.distinct().toList().singleOrNull()
   fun fromPrompt(prompt:String):String? {
-    val links=url.findAll(prompt).mapNotNull { publicVideoUrl(it.value) }.distinct().toList()
-    if(links.size!=1) return null
-    val link=links.single()
+    val link=linkIn(prompt) ?: return null
     val rest=prompt.replace(link,"").trim().trim('.','!','?')
     return link.takeIf { rest.isBlank() || Regex("(?i)(video|clip|reel|xem|phân tích|tóm tắt|giải thích|chép lời|transcript|analy[sz]e|summari[sz]e|watch|đọc nội dung|nội dung)").containsMatchIn(rest) }
   }
