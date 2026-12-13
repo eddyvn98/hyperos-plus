@@ -32,3 +32,12 @@ docs/*.png
 !docs/r01b-below-status-100.png
 !docs/r01b-camera-100.png
 !docs/r01c-previewing-camera.png
+
+# Never commit local signing keys, credentials, or distribution artifacts.
+*.jks
+*.keystore
+*.p12
+*.pfx
+keystore.properties
+signing.properties
+/release-artifacts/

@@ -87,7 +87,9 @@ class IslandOverlayController(private val context: Context) {
     val params = layoutParams ?: return false
     val bounds = effectiveResolution.bounds ?: return false
     val collapsedWidth = dp(56)
-    if (settings.chargingAnimation || state.mode == IslandMode.PREVIEW) {
+    if (ValueAnimator.areAnimatorsEnabled() &&
+      (settings.chargingAnimation || state.mode == IslandMode.PREVIEW)
+    ) {
       animateWidth(
         view = view,
         params = params,
@@ -98,6 +100,7 @@ class IslandOverlayController(private val context: Context) {
       ) {
         handler.postDelayed({ dismiss(notifyFinished = true) }, VISIBLE_DURATION)
       }
+      if (islandView !== view) return false
       view.animate().alpha(1f).setDuration(APPEAR_DURATION).start()
     } else {
       params.width = bounds.width
@@ -177,7 +180,7 @@ class IslandOverlayController(private val context: Context) {
       removeView(view, notifyFinished)
       return
     }
-    if (immediate || view is MediaIslandView) {
+    if (immediate || view is MediaIslandView || !ValueAnimator.areAnimatorsEnabled()) {
       removeView(view, notifyFinished)
       return
     }
@@ -201,7 +204,7 @@ class IslandOverlayController(private val context: Context) {
       sizeAnimator = this
       start()
     }
-    view.animate().alpha(0f).setDuration(DISMISS_DURATION).start()
+    if (islandView === view) view.animate().alpha(0f).setDuration(DISMISS_DURATION).start()
   }
 
   private fun attach(

@@ -1,6 +1,10 @@
 package com.hyperosplus.app.ui.main
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.os.Build
+import android.animation.ValueAnimator
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -65,6 +69,7 @@ import com.hyperosplus.app.notification.NotificationApps
 import com.hyperosplus.app.recovery.RecoveryStore
 import com.hyperosplus.app.recovery.RecoveryEnvironment
 import com.hyperosplus.app.recovery.RecoveryPreferences
+import com.hyperosplus.app.diagnostics.DiagnosticSnapshot
 import com.hyperosplus.app.service.IslandForegroundService
 import com.hyperosplus.app.service.IslandServiceMode
 import com.hyperosplus.app.ui.theme.HyperOSPlusTheme
@@ -80,6 +85,7 @@ fun MainScreen() {
   var recovery by remember { mutableStateOf(recoveryStore.read()) }
   var recoveryEnvironment by remember { mutableStateOf(RecoveryEnvironment.read(appContext)) }
   var recoveryError by remember { mutableStateOf(false) }
+  var settingsError by remember { mutableStateOf<String?>(null) }
   val settings by store.settings.collectAsStateWithLifecycle(initialValue = IslandSettings())
   val scope = rememberCoroutineScope()
   val lifecycleOwner = LocalLifecycleOwner.current
@@ -96,6 +102,15 @@ fun MainScreen() {
   }
   val listenerConnected by NotificationIslandBridge.connected.collectAsStateWithLifecycle()
   var hasListenerAccess by remember { mutableStateOf(NotificationIslandBridge.hasAccess(appContext)) }
+
+  fun openSystemSettings(intent: android.content.Intent) {
+    settingsError = null
+    try {
+      context.startActivity(intent)
+    } catch (_: RuntimeException) {
+      settingsError = "This settings page is unavailable on your device. Open Settings manually."
+    }
+  }
 
   val overlayLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.StartActivityForResult(),
@@ -134,7 +149,7 @@ fun MainScreen() {
         accessGranted = hasListenerAccess,
         connected = listenerConnected,
         onOpenAccess = {
-          context.startActivity(android.content.Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+          openSystemSettings(android.content.Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         },
         onSelect = { pkg, selected ->
           scope.launch { store.setNotificationApp(pkg, selected) }
@@ -168,16 +183,48 @@ fun MainScreen() {
           runCatching { IslandForegroundService.refreshRecoveryPolicy(appContext) }
         },
         onBatterySettings = {
-          runCatching {
-            context.startActivity(android.content.Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-          }.onFailure {
-            context.startActivity(android.content.Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-              Uri.parse("package:${appContext.packageName}")))
-          }
+          openSystemSettings(android.content.Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
         },
         onAppSettings = {
-          context.startActivity(android.content.Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+          openSystemSettings(android.content.Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
             Uri.parse("package:${appContext.packageName}")))
+        },
+      )
+    },
+    supportSettings = {
+      DiagnosticsSettings(
+        error = settingsError,
+        onCopy = {
+          val environment = RecoveryEnvironment.read(appContext)
+          val snapshot = DiagnosticSnapshot(
+            appVersion = appContext.packageManager.getPackageInfo(appContext.packageName, 0)
+              .versionName.orEmpty(),
+            apiLevel = Build.VERSION.SDK_INT,
+            serviceMode = IslandForegroundService.serviceMode.value.name,
+            overlayAllowed = environment.overlayAllowed,
+            notificationsAllowed = environment.notificationsAllowed,
+            listenerAccess = NotificationIslandBridge.hasAccess(appContext),
+            listenerConnected = NotificationIslandBridge.connected.value,
+            selectedAppCount = settings.notificationPackages.size,
+            mediaEnabled = settings.mediaEnabled,
+            processRecovery = recovery.processRecovery,
+            bootRecovery = recovery.bootRecovery,
+            recoveryArmed = recovery.armed,
+            backgroundRestricted = environment.backgroundRestricted,
+            batteryExempt = environment.batteryExempt,
+            animationsEnabled = ValueAnimator.areAnimatorsEnabled(),
+            placement = settings.position.name,
+            widthDp = settings.widthDp,
+            heightDp = settings.heightDp,
+            offsetDp = settings.verticalOffsetDp,
+          )
+          try {
+            appContext.getSystemService(ClipboardManager::class.java)
+              .setPrimaryClip(ClipData.newPlainText("HyperOS Plus diagnostics", snapshot.toReport()))
+            true
+          } catch (_: RuntimeException) {
+            false
+          }
         },
       )
     },
@@ -186,7 +233,12 @@ fun MainScreen() {
         Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
         Uri.parse("package:${appContext.packageName}"),
       )
-      overlayLauncher.launch(intent)
+      try {
+        settingsError = null
+        overlayLauncher.launch(intent)
+      } catch (_: RuntimeException) {
+        settingsError = "Overlay settings could not be opened. Open Settings manually."
+      }
     },
     onGrantNotifications = {
       notificationsLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -222,6 +274,7 @@ internal fun MainScreenContent(
   isRunning: Boolean = false,
   isPreviewing: Boolean = false,
   notificationSettings: @Composable () -> Unit = {},
+  supportSettings: @Composable () -> Unit = {},
   onGrantOverlay: () -> Unit = {},
   onGrantNotifications: () -> Unit = {},
   onStart: () -> Unit = {},
@@ -275,7 +328,7 @@ internal fun MainScreenContent(
 
       SettingsSection(
         title = "Permissions",
-        subtitle = "HyperIsland needs these permissions to appear and keep you updated.",
+        subtitle = "Step 1: Grant overlay and service notification permissions. Notification Access is optional.",
       ) {
           PermissionItem(
             title = "Display over other apps",
@@ -293,12 +346,10 @@ internal fun MainScreenContent(
           )
       }
 
-      notificationSettings()
-
       SettingsSection(
         title = "Island controls",
         subtitle = if (canControlIsland) {
-          "Your island is ready. Start it or take a look with a test preview."
+          "Step 2: Start the island or use the temporary test preview."
         } else {
           "Grant both permissions to start the island and use test preview."
         },
@@ -341,7 +392,7 @@ internal fun MainScreenContent(
 
       SettingsSection(
         title = "Appearance",
-        subtitle = "Tune the island to feel at home on your screen.",
+        subtitle = "Step 3: Adjust placement and size. Optional features are below.",
       ) {
           Row(
             modifier = Modifier
@@ -426,6 +477,9 @@ internal fun MainScreenContent(
           )
       }
 
+      notificationSettings()
+      supportSettings()
+
       OutlinedButton(
         onClick = onReset,
         modifier = Modifier.fillMaxWidth(),
@@ -433,7 +487,7 @@ internal fun MainScreenContent(
         Text("Reset defaults")
       }
       Text(
-        text = "Changes are saved automatically.",
+        text = "Reset clears appearance, notification selections, media and recovery opt-ins. Android permissions are managed in system settings.",
         modifier = Modifier.align(Alignment.CenterHorizontally),
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -861,5 +915,37 @@ private fun RecoverySwitch(label: String, enabled: Boolean, onChange: (Boolean) 
   ) {
     Text(label, modifier = Modifier.weight(1f))
     Switch(checked = enabled, onCheckedChange = null)
+  }
+}
+
+@Composable
+private fun DiagnosticsSettings(error: String?, onCopy: () -> Boolean) {
+  var copied by remember { mutableStateOf<Boolean?>(null) }
+  SettingsSection(
+    title = "About & diagnostics",
+    subtitle = "HyperOS Plus is an independent Android companion, not an official Xiaomi feature.",
+  ) {
+    Text(
+      "Release candidate for Android 13 / Redmi K40. " +
+        "No Internet permission, root, or ROM modification. Optional media and notification features use Android Notification Access.",
+      style = MaterialTheme.typography.bodyMedium,
+    )
+    if (error != null) Text(error, color = MaterialTheme.colorScheme.error)
+    OutlinedButton(
+      onClick = { copied = onCopy() },
+      modifier = Modifier.fillMaxWidth(),
+    ) { Text("Copy diagnostics") }
+    copied?.let {
+      Text(
+        if (it) "Diagnostics copied. Review before sharing." else "Could not copy diagnostics.",
+        color = if (it) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+        style = MaterialTheme.typography.bodySmall,
+      )
+    }
+    Text(
+      "Includes version, Android API, permission flags and island settings only. " +
+        "No device ID, account, app selection names, notification text, track title or logs.",
+      style = MaterialTheme.typography.bodySmall,
+    )
   }
 }

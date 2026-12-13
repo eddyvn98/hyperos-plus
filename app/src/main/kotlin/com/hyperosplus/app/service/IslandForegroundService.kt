@@ -178,6 +178,11 @@ class IslandForegroundService : Service() {
     when (intent?.action) {
       ACTION_STOP -> stopIsland()
       ACTION_START -> {
+        // Require visible service notification permission on explicit Start too.
+        if (!RecoveryEnvironment.read(this).notificationsAllowed) {
+          stopIsland()
+          return START_NOT_STICKY
+        }
         // Only an explicit Start arms future recovery.
         if (!recoveryStore.setArmed(true)) {
           android.util.Log.w("HyperIsland", "Could not persist recovery start state")
@@ -210,6 +215,10 @@ class IslandForegroundService : Service() {
         }
       }
       ACTION_PREVIEW -> {
+        if (!RecoveryEnvironment.read(this).notificationsAllowed) {
+          if (eventCoordinator.mode == IslandServiceMode.STOPPED) stopSelfResult(startId)
+          return START_NOT_STICKY
+        }
         clearNotificationTracking()
         val ticket = eventCoordinator.beginPreview(nowMs())
         publishRunningState()

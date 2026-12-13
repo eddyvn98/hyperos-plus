@@ -1,53 +1,50 @@
-# HyperOS Plus
+# HyperOS Plus — v0.1.0-rc01
 
-Public source repository: https://github.com/eddyvn98/hyperos-plus
+Independent, offline Android companion for Redmi K40 / Android 13 (API 33).
+Not an official Xiaomi app or an operating-system upgrade. No root, bootloader unlock,
+Shizuku, Accessibility, network permission, hidden API or ROM modifications.
 
-HyperOS Plus is a standalone Android companion app for the Redmi K40. Round 01/01B validates a HyperIsland-style overlay without root, bootloader unlock, Shizuku, Accessibility, or ROM modifications.
+**Status: release-candidate source; NOT an approved release.** Round 01C is the accepted
+baseline. Rounds 02–05 require integrated local verification before merge or distribution.
 
-## Round 01B scope
+## Features
+- Charging and battery preview with measured camera-area/below-status-bar capsule.
+- Optional notification island: selected app label + New only, no message/sender content.
+- Optional media card: current title/artist and supported playback controls; no history.
+- Optional process/boot recovery, default off; Android/HyperOS may deny recovery.
+- Local preferences, explicit Start/Stop, permission setup, reduced system animation
+  handling, and user-initiated privacy-limited diagnostic copy.
 
-- Native `WindowManager` overlay with measured camera-area and below-status-bar placements.
-- Charging and battery-percent preview with expand/collapse animation and a three-second timeout.
-- Lifecycle coordinator with generation IDs, bounded event lifetime, stale-event invalidation, and preview ownership.
-- Foreground service with a Stop notification action, `START_NOT_STICKY`, and overlay-permission revocation handling.
-- Compose Material 3 settings for service control, preview, dimensions, vertical offset, placement, and charging animation.
-- Preferences stored locally with DataStore. The app has no Internet permission.
-- HyperOS 4-inspired controlled transparency, restrained energy light, and continuous motion. These visuals are not presented as an official Xiaomi charging-island feature.
+## Quick start
+1. Grant overlay and service notification permissions in Settings.
+2. Start Island or Test preview (temporary).
+3. Adjust dimensions and placement. Enable optional notification/media features only
+   if desired; they require Android Notification Access.
+4. Background recovery is optional. Stop or disarm recovery to prevent future restoration.
 
-NotificationListener, media controls, and boot restoration remain outside Round 01B.
-
-## Build and checks
-
-Requirements: JDK 17, Android SDK platform 36, and the connected Android device.
-
-```bash
-./gradlew lintDebug testDebugUnitTest assembleDebug assembleDebugAndroidTest
-adb install -r app/build/outputs/apk/debug/app-debug.apk
-adb shell monkey -p com.hyperosplus.app -c android.intent.category.LAUNCHER 1
-```
-
-On MIUI devices that reject direct ADB installation with `INSTALL_FAILED_USER_RESTRICTED`, the verified alternative is:
+## Build
+JDK 17, Android SDK platform 36, Gradle wrapper. Target SDK 33 is intentionally retained
+for the local Android 13 prototype; this is not a Play Store compliance claim.
 
 ```bash
-adb push app/build/outputs/apk/debug/app-debug.apk /data/local/tmp/HyperOSPlus.apk
-adb shell pm install --user 0 -r /data/local/tmp/HyperOSPlus.apk
+./gradlew lintDebug testDebugUnitTest assembleDebug assembleDebugAndroidTest lintRelease assembleRelease
 ```
 
-Install the instrumentation APK with the same method, then run:
-
-```bash
-adb push app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk /data/local/tmp/HyperOSPlusTest.apk
-adb shell pm install --user 0 -r /data/local/tmp/HyperOSPlusTest.apk
-adb shell am instrument -w -r com.hyperosplus.app.test/androidx.test.runner.AndroidJUnitRunner
-```
-
-The app targets Android 13 (API 33). Overlay access must be allowed from the app settings screen. Notification permission is requested separately on Android 13. MIUI may block instrumentation Activity launches from the background; do not disable that security mechanism. See the Round 01B report for the affected test count.
+Use the normal Android installation flow with user consent. Do not bypass OEM security
+restrictions. A debug APK is for local tests; the release APK is unsigned unless an
+authorized local signing workflow is used. Do not publish debug builds or signing keys.
 
 ## Project layout
+- core/: persisted feature preferences
+- island/: geometry, measured layout, overlay, charging/notification renderer
+- notification/: filtered Android notification listener
+- media/: active media sessions and explicit user controls
+- recovery/: opt-in restart and boot policy
+- diagnostics/: fixed-field privacy-limited report
+- service/: event coordination and lifecycle
+- ui/main/: Compose setup and feature settings
 
-- `core/`: sanitized persisted island settings.
-- `island/`: charging state machine, measured layout, geometry resolver, native view, and overlay lifecycle.
-- `service/`: event coordinator, foreground service, battery/screen/configuration handling, and permission watcher.
-- `ui/main/`: Compose settings and permission controls.
-
-See `docs/ARCHITECTURE.md`, `docs/ROUND_01B_REPORT.md`, `docs/ROUND_01C_REPORT.md`, and `docs/DEVICE_TEST_REPORT.md` for implementation and device-validation details.
+## Verification
+See [Round 01C report](docs/ROUND_01C_REPORT.md), [Round 02](docs/ROUND_02_IMPLEMENTATION.md),
+[Round 03](docs/ROUND_03_IMPLEMENTATION.md), [Round 04](docs/ROUND_04_IMPLEMENTATION.md),
+and [Round 05 release checklist](docs/ROUND_05_RELEASE_CHECKLIST.md).

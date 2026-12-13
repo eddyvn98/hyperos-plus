@@ -1,0 +1,47 @@
+package com.hyperosplus.app.diagnostics
+
+/** An explicitly constructed allowlist; never dumps arbitrary system/app state. */
+data class DiagnosticSnapshot(
+  val appVersion: String,
+  val apiLevel: Int,
+  val serviceMode: String,
+  val overlayAllowed: Boolean,
+  val notificationsAllowed: Boolean,
+  val listenerAccess: Boolean,
+  val listenerConnected: Boolean,
+  val selectedAppCount: Int,
+  val mediaEnabled: Boolean,
+  val processRecovery: Boolean,
+  val bootRecovery: Boolean,
+  val recoveryArmed: Boolean,
+  val backgroundRestricted: Boolean,
+  val batteryExempt: Boolean,
+  val animationsEnabled: Boolean,
+  val placement: String,
+  val widthDp: Int,
+  val heightDp: Int,
+  val offsetDp: Int,
+) {
+  fun toReport(): String = listOf(
+    "HyperOS Plus diagnostics",
+    "version=${appVersion.filter { it.isLetterOrDigit() || it in ".-_" }.take(32)}",
+    "androidApi=$apiLevel",
+    "serviceMode=${serviceMode.takeIf { it in setOf("STOPPED", "PREVIEW_ONLY", "RUNNING") } ?: "UNKNOWN"}",
+    "overlayAllowed=$overlayAllowed",
+    "notificationsAllowed=$notificationsAllowed",
+    "listenerAccess=$listenerAccess",
+    "listenerConnected=$listenerConnected",
+    "selectedAppCount=$selectedAppCount",
+    "mediaEnabled=$mediaEnabled",
+    "processRecovery=$processRecovery",
+    "bootRecovery=$bootRecovery",
+    "recoveryArmed=$recoveryArmed",
+    "backgroundRestricted=$backgroundRestricted",
+    "batteryExempt=$batteryExempt",
+    "animationsEnabled=$animationsEnabled",
+    "placement=${placement.takeIf { it in setOf("CAMERA_AREA", "BELOW_STATUS_BAR") } ?: "UNKNOWN"}",
+    "widthDp=$widthDp",
+    "heightDp=$heightDp",
+    "offsetDp=$offsetDp",
+  ).joinToString("\n")
+}
