@@ -43,7 +43,7 @@ import androidx.compose.ui.window.DialogProperties
           }
           Column(horizontalAlignment=Alignment.CenterHorizontally){
             val speakerIcon=if(speaker)Icons.Default.VolumeUp else Icons.Default.Hearing
-            val speakerLabel=if(speaker)"Loa ngoài" else "Loa thoại"
+            val speakerLabel=if(speaker)"Loa ngoài" else "Tự động / tai nghe"
             FilledTonalIconButton(enabled=running,onClick=onSpeaker){Icon(speakerIcon,"Loa")}
             Text(speakerLabel)
           }

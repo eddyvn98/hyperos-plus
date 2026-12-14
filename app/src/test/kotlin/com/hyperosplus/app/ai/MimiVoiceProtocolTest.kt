@@ -42,7 +42,17 @@ class MimiVoiceProtocolTest{
     assertEquals(700,session.getJSONObject("turn_detection").getInt("silence_duration_ms"))
     assertTrue(session.getString("instructions").contains("chủ động chào"))
     assertEquals("response.create",MimiLiveCall.greetingEvent().getString("type"))
-    assertTrue(MimiCallControl().speaker.get())
+    assertFalse(MimiCallControl().speaker.get())
+  }
+  @Test fun autoRoutePrefersHeadsetAndExplicitSpeakerOverrides(){
+    val speaker=android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+    val earpiece=android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+    val bt=android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+    val wired=android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET
+    assertEquals(bt,MimiLiveCall.routeType(listOf(speaker,earpiece,bt),false))
+    assertEquals(wired,MimiLiveCall.routeType(listOf(speaker,earpiece,wired),false))
+    assertEquals(speaker,MimiLiveCall.routeType(listOf(speaker,bt),true))
+    assertEquals(speaker,MimiLiveCall.routeType(listOf(speaker,earpiece),false))
   }
   @Test fun responseExtractsTranscriptOnlyFromMessageItems(){
     val response=JSONObject("""{"output":[{"type":"function_call","arguments":"ignore"},{"type":"message","content":[{"type":"audio","transcript":"Xin chào"},{"type":"text","text":"Xin chào"}]}]}""")

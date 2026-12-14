@@ -20,7 +20,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal class MimiCallControl{
   val capture=VoiceCapture()
   val muted=AtomicBoolean(false)
-  val speaker=AtomicBoolean(true)
+  val speaker=AtomicBoolean(false)
   fun stop(){capture.cancel()}
 }
 
@@ -72,6 +72,28 @@ internal object MimiLiveCall{
     return session
   }
   fun greetingEvent()=MimiVoiceEngine.event("response.create")
+  /** Auto mode preserves a connected communication headset; explicit speaker toggle overrides it. */
+  fun routeType(types:List<Int>,forceSpeaker:Boolean):Int?{
+    val speaker=android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+    if(forceSpeaker&&speaker in types)return speaker
+    return listOf(android.media.AudioDeviceInfo.TYPE_BLE_HEADSET,android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+      android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET,android.media.AudioDeviceInfo.TYPE_USB_HEADSET,
+      android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES,android.media.AudioDeviceInfo.TYPE_HEARING_AID,
+      speaker,android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE).firstOrNull{it in types}
+  }
+  private fun route(manager:AudioManager,forceSpeaker:Boolean):Int?{
+    val devices=manager.availableCommunicationDevices
+    val type=routeType(devices.map{it.type},forceSpeaker)
+    val current=manager.communicationDevice
+    val target=devices.firstOrNull{it.type==type&&it.id==current?.id}?:devices.firstOrNull{it.type==type}
+    if(target==null){manager.clearCommunicationDevice();return null}
+    if(current?.id!=target.id&&!manager.setCommunicationDevice(target)){
+      manager.clearCommunicationDevice()
+      android.util.Log.w("MimiLiveCall","Communication route rejected type="+target.type)
+      return null
+    }
+    return target.id
+  }
   fun providerError(event:JSONObject):String{
     val error=event.optJSONObject("error")
     val code=error?.optString("code").orEmpty().takeIf{it.matches(Regex("[A-Za-z0-9_.-]{1,80}"))}.orEmpty()
@@ -114,9 +136,11 @@ internal object MimiLiveCall{
       val sound=Channel<Pair<Long,ByteArray>>(96)
       val ready=CompletableDeferred<Unit>()
       val failure=CompletableDeferred<Throwable>()
+      val firstAudio=CompletableDeferred<Unit>()
+      val firstPlayback=CompletableDeferred<Unit>()
       try{
         manager.mode=AudioManager.MODE_IN_COMMUNICATION
-        if(control.speaker.get())manager.availableCommunicationDevices.firstOrNull{it.type==android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER}?.let{manager.setCommunicationDevice(it)}
+        route(manager,control.speaker.get())
         onStatus("Đang kết nối máy chủ Omni…")
         val playback=MimiCallPlayback();player=playback
         val ws=MimiVoiceEngine.client.newWebSocket(Request.Builder().url(url).header("Authorization","Bearer "+config.key).build(),object:WebSocketListener(){
@@ -128,7 +152,7 @@ internal object MimiLiveCall{
           override fun onMessage(ws:WebSocket,text:String){
             try{
               val json=JSONObject(text)
-              if(json.optString("type")=="session.updated")ready.complete(Unit)
+              if(json.optString("type")=="session.updated"){android.util.Log.i("MimiLiveCall","session.updated");ready.complete(Unit)}
               if(!events.trySend(json).isSuccess){failure.complete(AiFailure("Quá tải dữ liệu cuộc gọi."));control.stop()}
             }catch(_:Exception){failure.complete(AiFailure("Dữ liệu cuộc gọi không hợp lệ."));control.stop()}
           }
@@ -165,21 +189,22 @@ internal object MimiLiveCall{
               ensureActive()
               val n=playback.write(epoch,bytes,offset)
               if(n<0)break
-              if(n==0)delay(8)else offset+=n
+              if(n==0)delay(8)else{offset+=n;if(firstPlayback.complete(Unit))android.util.Log.i("MimiLiveCall","First PCM accepted by AudioTrack")}
             }
           }
         }
         val routeJob=launch{
           var old:Boolean?=null
+          var oldDevices:List<Int> = emptyList()
           while(isActive){
             val speaker=control.speaker.get()
-            if(old!=speaker){
-              val deviceType=if(speaker)android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER else android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
-              val device=manager.availableCommunicationDevices.firstOrNull{it.type==deviceType}
-              if(device!=null)manager.setCommunicationDevice(device)else manager.clearCommunicationDevice()
-              old=speaker
+            val devices=manager.availableCommunicationDevices.map{it.id}.sorted()
+            if(old!=speaker||devices!=oldDevices){
+              val chosen=route(manager,speaker)
+              android.util.Log.i("MimiLiveCall","Audio route selected="+(chosen!=null)+" type="+manager.communicationDevice?.type)
+              old=speaker;oldDevices=devices
             }
-            delay(150)
+            delay(300)
           }
         }
         // Bind each generated response to the committed user item. Never save partial words as final.
@@ -190,6 +215,11 @@ internal object MimiLiveCall{
         val committedUsers=ArrayDeque<String>()
         var activeResponse=""
         var greetingPending=true
+        val audioWatch=launch{
+          ready.await()
+          if(withTimeoutOrNull(15_000){firstAudio.await();true}!=true)onStatus("Đã kết nối nhưng chưa có âm thanh từ Omni. Hãy nói một câu.")
+          else if(withTimeoutOrNull(5_000){firstPlayback.await();true}!=true)onStatus("Omni đã gửi âm thanh nhưng chưa phát được. Kiểm tra đầu ra âm thanh.")
+        }
         val interrupted=hashSetOf<String>()
         val saved=hashSetOf<String>()
         suspend fun saveIfReady(id:String){
@@ -239,6 +269,7 @@ internal object MimiLiveCall{
               "response.audio.delta"->if(id==activeResponse&&id !in interrupted){
                 val audio=Base64.decode(event.optString("delta"),Base64.DEFAULT)
                 if(audio.isNotEmpty()){
+                  if(firstAudio.complete(Unit))android.util.Log.i("MimiLiveCall","First response.audio.delta received")
                   onStatus("Mimi đang nói")
                   if(!sound.trySend(playback.generation() to audio).isSuccess)throw AiFailure("Bộ đệm loa quá tải.")
                 }
@@ -265,7 +296,7 @@ internal object MimiLiveCall{
         try{sendJob.join();onStatus("Đã kết thúc")}
         finally{
           control.stop();ws.cancel();events.cancel();sound.cancel();pcm.cancel()
-          receive.cancel();playJob.cancel();routeJob.cancel();input.cancel();failJob.cancel()
+          receive.cancel();playJob.cancel();routeJob.cancel();input.cancel();failJob.cancel();audioWatch.cancel()
         }
       }finally{
         control.stop();socket?.cancel();player?.close()

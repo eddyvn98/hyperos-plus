@@ -1134,7 +1134,7 @@ class AssistantActivity : ComponentActivity() {
     val control=MimiCallControl()
     val lease=try{MimiCallService.createLease{endLiveCall()}}catch(_:IllegalStateException){status="Cuộc gọi trước đang kết thúc.";return}
     callStartedAt=android.os.SystemClock.elapsedRealtime()
-    callControl=control;callOpen=true;callRunning=true;callUser="";callFinalUser="";callAssistant="";callMuted=false;callSpeaker=true;callStatus="Đang kết nối…"
+    callControl=control;callOpen=true;callRunning=true;callUser="";callFinalUser="";callAssistant="";callMuted=false;callSpeaker=false;callStatus="Đang kết nối…"
     callJob=lifecycleScope.launch{
       try{
         MimiCallService.start(this@AssistantActivity,lease)
