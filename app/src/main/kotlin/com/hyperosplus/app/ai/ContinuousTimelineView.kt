@@ -7,22 +7,58 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.dp
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+
+/** A single bubble renderer for incoming and outgoing messages. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable internal fun MimiChatBubble(
+  assistant:Boolean, modifier:Modifier=Modifier, onMenu:()->Unit, content:@Composable ColumnScope.()->Unit
+){
+  val colors=MaterialTheme.colorScheme
+  Surface(
+    modifier=modifier.testTag(if(assistant)"mimi-bubble-incoming" else "mimi-bubble-outgoing")
+      .combinedClickable(onClick={},onLongClickLabel="Thao tác tin nhắn",onLongClick=onMenu),
+    shape=RoundedCornerShape(17.dp),
+    color=if(assistant)colors.surfaceVariant else colors.primaryContainer,
+    contentColor=if(assistant)colors.onSurfaceVariant else colors.onPrimaryContainer
+  ){
+    Column(Modifier.padding(horizontal=12.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(4.dp),content=content)
+  }
+}
+
+/** Only completed long answers are folded. Streaming and rich actions remain unchanged. */
+@Composable internal fun MimiFoldableAnswer(
+  stableKey:String, text:String, complete:Boolean, content:@Composable ()->Unit
+){
+  val preview=remember(text,complete){
+    if(!complete||text.length<=700) "" else {
+      val plain=RichResponse.plain(text).trim()
+      if(plain.length<=620) "" else plain.take(560).substringBeforeLast(' ').ifBlank{plain.take(560)}+"…"
+    }
+  }
+  var fullAnswer by remember(stableKey){mutableStateOf(false)}
+  if(preview.isNotBlank()&&!fullAnswer)Text(preview,style=MaterialTheme.typography.bodyLarge)
+  else content()
+  if(preview.isNotBlank())TextButton(onClick={fullAnswer=!fullAnswer},contentPadding=PaddingValues(horizontal=4.dp)){
+    Text(if(fullAnswer)"Thu gọn" else "Đọc tiếp")
+  }
+}
 
 /** One visible chat. Work IDs and old conversation IDs are internal stable keys. */
 @OptIn(ExperimentalFoundationApi::class)
@@ -92,10 +128,11 @@ import java.time.format.DateTimeFormatter
     TextButton(enabled=selected.isNotEmpty(),onClick={onRedact(selected.toList());selectionMode=false;selected=emptySet()}){Text("Xóa")}
     TextButton(onClick={selectionMode=false;selected=emptySet()}){Text("Hủy")}
   }
-  Box(Modifier.weight(1f).fillMaxWidth()){
+  BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()){
+  val bubbleLimit=maxWidth*0.88f
   LazyColumn(Modifier.fillMaxSize(),state=listState,reverseLayout=true,
-    contentPadding=PaddingValues(horizontal=12.dp,vertical=14.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
-    items(reversed,key={it.key}){message->
+    contentPadding=PaddingValues(horizontal=12.dp,vertical=12.dp),verticalArrangement=Arrangement.spacedBy(7.dp)){
+    itemsIndexed(reversed,key={_,message->message.key}){index,message->
       val row=message.row
       val run=revision.let{runs[row.owner]}
       val working=run!=null&&!row.complete
@@ -113,12 +150,21 @@ import java.time.format.DateTimeFormatter
       val text=if(traceAt>=0)row.answer.substring(0,traceAt).trimEnd()else row.answer
       val trace=if(traceAt>=0)row.answer.substring(traceAt+traceMarker.length)else ""
       val date=Instant.ofEpochMilli(message.at.coerceAtLeast(0)).atZone(ZoneId.systemDefault())
-      val stamp=if(ContinuousTimeline.isWork(row.owner)||ContinuousTimeline.isEvent(row.owner))date.format(DateTimeFormatter.ofPattern("dd/MM · HH:mm"))else date.format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
+      val stamp=date.format(DateTimeFormatter.ofPattern("HH:mm"))
+      val olderDay=reversed.getOrNull(index+1)?.let{Instant.ofEpochMilli(it.at.coerceAtLeast(0)).atZone(date.zone).toLocalDate()}
       val flags by produceState(MimiMessageFlags(),message.key,durableRevision){value=try{kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){store.messageFlags(message.ref)}}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){MimiMessageFlags()}}
       fun flag(pinned:Boolean?=null,reaction:String?=null){scope.launch{try{kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){store.setMessageFlags(listOf(message.ref),pinned,reaction)}}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){}}}
       if(flags.hidden)return@items
       Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(5.dp)){
+        if(date.toLocalDate()!=olderDay)Surface(
+          modifier=Modifier.align(Alignment.CenterHorizontally).padding(vertical=6.dp),
+          color=MaterialTheme.colorScheme.surfaceVariant,shape=RoundedCornerShape(14.dp)
+        ){
+          Text(date.format(DateTimeFormatter.ofPattern("dd/MM/yyyy")),Modifier.padding(horizontal=10.dp,vertical=4.dp),style=MaterialTheme.typography.labelSmall)
+        }
         if(selectionMode&&row.complete)Checkbox(checked=message.ref in selected,onCheckedChange={checked->selected=if(checked)selected+message.ref else selected-message.ref})
+        MimiChatBubble(message.assistant,Modifier.align(if(message.assistant)Alignment.Start else Alignment.End)
+          .widthIn(max=bubbleLimit).then(swipe),onMenu={menu=true}){
         if(!message.assistant){
           val quote by produceState<MimiMessageQuote?>(null,row.owner,durableRevision,durableKeys.contains(message.key)){
             value=try{kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){store.replyQuote(row.owner)}}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){null}
@@ -126,18 +172,22 @@ import java.time.format.DateTimeFormatter
           quote?.let{q->TextButton(onClick={scope.launch{jump(q.ref)}},modifier=Modifier.align(Alignment.End)){
             Text("↳ "+q.preview,maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.labelMedium)
           }}
-          AgentWebUserBubble(row.user,swipe)
+          val caption=row.user.removePrefix("[Đính kèm]").trim()
+          if(caption.isNotBlank())Text(caption,style=MaterialTheme.typography.bodyLarge)
           val media by produceState(emptyList<MimiMediaInfo>(),row.owner,row.position,durableRevision){value=try{kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){store.mediaInfo(row.owner,row.position)}}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){emptyList()}}
           media.forEach{info->MimiMediaTile(info,store,onOpen={onMedia(info)})}
+          if(media.isEmpty()&&caption.isBlank()&&row.user.startsWith("[Đính kèm]"))Text("Tệp đính kèm")
         }else{
         if(ContinuousTimeline.isEvent(row.owner))Text(row.user.removePrefix("[Mimi chủ động] "),style=MaterialTheme.typography.titleSmall)
         else if(message.showReference)TextButton(onClick={scope.launch{jump(MimiMessageRef(row.owner,row.position,false))}},contentPadding=PaddingValues(0.dp)){Text("↳ "+row.user.take(85),style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)}
         if(text.isNotBlank()){
-          AgentWebAssistantMessage(text,onCopy,regenerate=null,onFollowUp=if(working)null else {q:String->onFollowUp(message,q)},
-            onExport=onExport,streaming=!row.complete,uiScope=if(row.complete&&!unsaved)UiTurnScope(store,row.owner,row.position)else null,compactActions=true,showActions=false)
+          MimiFoldableAnswer(message.key,text,row.complete){
+            AgentWebAssistantMessage(text,onCopy,regenerate=null,onFollowUp=if(working)null else {q:String->onFollowUp(message,q)},
+              onExport=onExport,streaming=!row.complete,uiScope=if(row.complete&&!unsaved)UiTurnScope(store,row.owner,row.position)else null,compactActions=true,showActions=false)
+          }
         }
         if(unsaved)TextButton(onClick=onRetrySave){Text("Chưa lưu được kết quả · Thử lưu lại")}
-        if(working||!row.complete||trace.isNotBlank()||ContinuousTimeline.isWork(row.owner)){
+        if(working||!row.complete||trace.isNotBlank()||run?.graphTrace!=null||expanded){
           Row(verticalAlignment=Alignment.CenterVertically){
             if(working){
               CircularProgressIndicator(Modifier.size(13.dp),strokeWidth=2.dp)
@@ -184,23 +234,16 @@ import java.time.format.DateTimeFormatter
         }
         }
         val body=if(!menu)"" else if(message.assistant)RichResponse.plain(text)else row.user
-        Row(Modifier.align(if(message.assistant)Alignment.Start else Alignment.End),verticalAlignment=Alignment.CenterVertically){
-          val delivery=when{
-            message.assistant->""
-            unsaved->" · Chưa lưu"
-            row.complete->" · Đã trả lời"
-            working&&message.key !in durableKeys->" · Đang lưu"
-            working&&run?.current==null->" · Đang chờ"
-            working->" · Đã tiếp nhận"
-            else->" · Chưa hoàn tất"
-          }
+        Row(Modifier.align(Alignment.End),verticalAlignment=Alignment.CenterVertically){
+          val delivery=if(!message.assistant&&unsaved)" · Chưa lưu" else ""
           if(flags.pinned)Text("📌 ",style=MaterialTheme.typography.labelSmall)
           if(flags.reaction.isNotBlank())Text(flags.reaction)
-          Text(stamp+delivery,Modifier.combinedClickable(onClick={menu=true},onLongClick={menu=true}).padding(vertical=8.dp),style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
           Box{
-            IconButton(onClick={menu=true},modifier=Modifier.size(48.dp)){Icon(Icons.Default.MoreVert,"Thao tác tin nhắn",Modifier.size(18.dp))}
+            Text(stamp+delivery,Modifier.combinedClickable(onClick={menu=true},onLongClick={menu=true}),style=MaterialTheme.typography.labelSmall)
             DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
               DropdownMenuItem(text={Text("Trả lời")},onClick={menu=false;onFollowUp(message,"")})
+              if(message.assistant&&row.complete&&ContinuousTimeline.isWork(row.owner))
+                DropdownMenuItem(text={Text("Chi tiết công việc")},onClick={menu=false;expanded=true})
               if(body.isNotBlank()){
                 DropdownMenuItem(text={Text("Sao chép")},onClick={menu=false;onCopy(body)})
                 DropdownMenuItem(text={Text("Chia sẻ")},onClick={menu=false;onShare(body)})
@@ -229,6 +272,7 @@ import java.time.format.DateTimeFormatter
                 DropdownMenuItem(text={Text("Xóa lượt chat")},onClick={menu=false;onDelete(message)})
             }
           }
+        }
         }
       }
     }

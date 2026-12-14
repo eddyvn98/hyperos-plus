@@ -161,6 +161,37 @@ class AgentWebComposerTest {
       host.await("Setting opened"){opened.get()}
     }
   }
+  @Test(timeout=60_000) fun bothDirectionsUseTheSharedMessageBubble(){
+    withHost({
+      Column{
+        MimiChatBubble(assistant=false,onMenu={}){androidx.compose.material3.Text("Tin của Tú")}
+        MimiChatBubble(assistant=true,onMenu={}){androidx.compose.material3.Text("Tin của Mimi")}
+      }
+    }){host->
+      host.awaitTag("mimi-bubble-outgoing")
+      host.awaitTag("mimi-bubble-incoming")
+      assertTrue(host.hasText("Tin của Tú"))
+      assertTrue(host.hasText("Tin của Mimi"))
+      assertFalse(host.hasText("Chi tiết công việc"))
+    }
+  }
+
+  @Test(timeout=60_000) fun longAnswerExpandsInPlace(){
+    val long="Nội dung kiểm thử ".repeat(100)
+    withHost({
+      Column{
+        MimiFoldableAnswer("reply",long,true){androidx.compose.material3.Text("Nội dung đầy đủ ở đây")}
+      }
+    }){host->
+      host.await("Đọc tiếp visible"){host.hasText("Đọc tiếp")}
+      assertFalse(host.hasText("Nội dung đầy đủ ở đây"))
+      host.clickText("Đọc tiếp")
+      host.await("Full answer visible"){host.hasText("Nội dung đầy đủ ở đây")}
+      host.clickText("Thu gọn")
+      host.await("Full answer hidden"){!host.hasText("Nội dung đầy đủ ở đây")}
+    }
+  }
+
   @Test(timeout=60_000) fun headerDoesNotDuplicateVoiceControl(){
     withHost({AgentWebTopBar("New chat", true, onMenu = {})}){host->
       host.await("Open chats"){host.hasDescription("Open chats")}
