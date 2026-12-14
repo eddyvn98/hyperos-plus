@@ -32,7 +32,7 @@ import kotlinx.coroutines.delay
 
 @Composable internal fun MimiMediaTile(info:MimiMediaInfo,store:AgentWebHistoryStore,onOpen:()->Unit){
   val thumb by produceState<android.graphics.Bitmap?>(null,info){
-    if(info.kind=="image")value=try{withContext(Dispatchers.IO){val bytes=store.mediaBytes(info);BitmapFactory.decodeByteArray(bytes,0,bytes.size,BitmapFactory.Options().apply{inSampleSize=4})}}catch(e:CancellationException){throw e}catch(_:Exception){null}
+    if(MimiMessagePolicy.isImageKind(info.kind))value=try{withContext(Dispatchers.IO){val bytes=store.mediaBytes(info);BitmapFactory.decodeByteArray(bytes,0,bytes.size,BitmapFactory.Options().apply{inSampleSize=4})}}catch(e:CancellationException){throw e}catch(_:Exception){null}
   }
   Surface(shape=MaterialTheme.shapes.medium,color=MaterialTheme.colorScheme.surfaceVariant,modifier=Modifier.fillMaxWidth()){
     Column(Modifier.padding(8.dp)){
@@ -45,12 +45,12 @@ import kotlinx.coroutines.delay
 @Composable internal fun MimiMediaDialog(info:MimiMediaInfo,store:AgentWebHistoryStore,onClose:()->Unit,onSave:()->Unit,onReuse:()->Unit){
   val bytes by produceState<ByteArray?>(null,info){value=try{withContext(Dispatchers.IO){store.mediaBytes(info)}}catch(e:CancellationException){throw e}catch(_:Exception){null}}
   var fullScreen by remember(info){mutableStateOf(false)}
-  if(fullScreen&&bytes!=null&&info.kind=="image")MimiFullImage(bytes!!,info.name,{fullScreen=false})
+  if(fullScreen&&bytes!=null&&MimiMessagePolicy.isImageKind(info.kind))MimiFullImage(bytes!!,info.name,{fullScreen=false})
   else AlertDialog(onDismissRequest=onClose,title={Text(info.name)},text={
     Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState())){
       val data=bytes
       if(data==null)Text("Đang tải hoặc tệp không còn khả dụng.")
-      else when(info.kind){
+      else when(MimiMessagePolicy.imageKindBase(info.kind)){
         "image"->{val image=remember(data){BitmapFactory.decodeByteArray(data,0,data.size)?.asImageBitmap()};image?.let{Image(it,info.name,Modifier.fillMaxWidth(),contentScale=ContentScale.Fit)};TextButton(onClick={fullScreen=true}){Text("Toàn màn hình")}}
         "voice"->MimiVoicePlayer(data)
         "file"->Text("Tệp gốc · "+info.mime+" · "+(info.size/1024)+" KB. Lưu tệp để mở bằng ứng dụng phù hợp.")
@@ -115,7 +115,7 @@ import kotlinx.coroutines.delay
   var filter by remember{mutableStateOf("")}
   AlertDialog(onDismissRequest=onClose,title={Text("Ảnh, tệp và âm thanh")},text={Column{
     Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)){listOf("" to "Tất cả","image" to "Ảnh","text" to "Tệp","voice" to "Thoại").forEach{(id,label)->FilterChip(selected=filter==id,onClick={filter=id},label={Text(label)})}}
-    LazyColumn(Modifier.heightIn(max=420.dp)){items(media.filter{filter.isEmpty()||it.kind==filter||filter=="text"&&it.kind=="file"},key={it.owner+":"+it.position+":"+it.kind}){info->MimiMediaTile(info,store,onOpen={onOpen(info)});TextButton(onClick={onJump(info)}){Text("Mở tin nhắn")}}}
+    LazyColumn(Modifier.heightIn(max=420.dp)){items(media.filter{filter.isEmpty()||MimiMessagePolicy.imageKindBase(it.kind)==filter||filter=="text"&&it.kind=="file"},key={it.owner+":"+it.position+":"+it.kind}){info->MimiMediaTile(info,store,onOpen={onOpen(info)});TextButton(onClick={onJump(info)}){Text("Mở tin nhắn")}}}
     if(media.isEmpty())Text("Chưa có tệp đã lưu.")
   }},confirmButton={TextButton(onClick=onClose){Text("Đóng")}})
 }

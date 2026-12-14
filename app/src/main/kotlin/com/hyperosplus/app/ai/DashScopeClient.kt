@@ -23,7 +23,7 @@ internal data class AiReply(val text: String, val tokens: Int?)
 internal class AiFailure(message: String) : Exception(message)
 
 internal object DashScopeClient {
-  private fun chatMessages(prompt: String, image: ByteArray?, history: List<ChatTurn>, system: String,digest:SessionDigest=SessionDigest(),budgetBytes:Int=if(image==null)100_000 else 48_000): JSONArray {
+  private fun chatMessages(prompt: String, image: ByteArray?, history: List<ChatTurn>, system: String,digest:SessionDigest=SessionDigest(),budgetBytes:Int=if(image==null)100_000 else 48_000,extraImages:List<ByteArray> = emptyList()): JSONArray {
     require(prompt.length <= AiPolicy.MAX_TEXT)
     val messages = JSONArray().put(message("system", system))
     val context=SessionContext.prepare(history,prompt,system,image!=null,digest,budgetBytes)
@@ -32,12 +32,16 @@ internal object DashScopeClient {
       messages.put(message("user", it.user))
       messages.put(message("assistant", it.assistant))
     }
-    val content = if (image == null) prompt else {
-      require(image.size <= AiPolicy.MAX_IMAGE_BYTES)
-      JSONArray()
-        .put(JSONObject().put("type", "text").put("text", prompt))
-        .put(JSONObject().put("type", "image_url").put("image_url",
-          JSONObject().put("url", "data:image/jpeg;base64," + Base64.encodeToString(image, Base64.NO_WRAP))))
+    require(image!=null||extraImages.isEmpty())
+    val images=listOfNotNull(image)+extraImages
+    require(images.size<=MimiMessagePolicy.MAX_CHAT_IMAGES&&images.sumOf{it.size.toLong()}<=MimiMessagePolicy.MAX_CHAT_IMAGE_BYTES)
+    val content:Any=if(images.isEmpty())prompt else {
+      val parts=JSONArray().put(JSONObject().put("type","text").put("text",prompt))
+      for(bytes in images){
+        require(bytes.size in 1..AiPolicy.MAX_IMAGE_BYTES)
+        parts.put(JSONObject().put("type","image_url").put("image_url",JSONObject().put("url","data:image/jpeg;base64,"+Base64.encodeToString(bytes,Base64.NO_WRAP))))
+      }
+      parts
     }
     messages.put(JSONObject().put("role", "user").put("content", content))
     return messages
@@ -54,13 +58,13 @@ internal object DashScopeClient {
   }
 
   /** SSE response, no automatic retry (avoids duplicate billing). */
-  fun streamChat(config: AiConfig, prompt: String, image: ByteArray?, history: List<ChatTurn>, system: String,digest:SessionDigest=SessionDigest()): Flow<StreamUpdate> = flow {
+  fun streamChat(config: AiConfig, prompt: String, image: ByteArray?, history: List<ChatTurn>, system: String,digest:SessionDigest=SessionDigest(),extraImages:List<ByteArray> = emptyList()): Flow<StreamUpdate> = flow {
     val lease=ProviderGate.acquire()
     try{
     val endpoint = AiPolicy.endpoint(config.endpoint) ?: throw AiFailure("Endpoint không hợp lệ.")
     val model = if (image == null) config.textModel else config.visionModel
     require(AiPolicy.validKey(config.key) && AiPolicy.validModel(model))
-    val body = JSONObject().put("model", model).put("messages", chatMessages(prompt, image, history, system,digest,ModelCapabilities.contextBytes(model,image!=null,config.effort)))
+    val body = JSONObject().put("model", model).put("messages", chatMessages(prompt, image, history, system,digest,ModelCapabilities.contextBytes(model,image!=null,config.effort),extraImages))
       .put("stream", true).put("stream_options", JSONObject().put("include_usage", true)).put("max_tokens", ModelCapabilities.outputTokens(model,image!=null))
     AgentModelPolicy.applyThinking(body, model, config.effort, image != null)
     val bytes = body.toString().toByteArray(Charsets.UTF_8)

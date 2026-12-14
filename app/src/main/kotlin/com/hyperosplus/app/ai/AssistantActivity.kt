@@ -80,6 +80,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -133,6 +134,7 @@ class AssistantActivity : ComponentActivity() {
   private var prompt by mutableStateOf("")
   private var source by mutableStateOf("")
   private var image by mutableStateOf<ByteArray?>(null)
+  private var extraImages by mutableStateOf<List<ByteArray>>(emptyList())
   private var audio by mutableStateOf<ByteArray?>(null)
   private var answer by mutableStateOf("")
   private var status by mutableStateOf("")
@@ -284,7 +286,7 @@ class AssistantActivity : ComponentActivity() {
     val file=cameraFile
     if(ok && file.isFile && file.length()>0) {
       val uri=androidx.core.content.FileProvider.getUriForFile(this,"${packageName}.camera",file)
-      clearAttachment();attachmentLabel="Hình vừa chụp";importImage(uri,deleteAfter=file)
+      importImage(uri,deleteAfter=file)
     } else file.delete()
   }
   private fun openCamera() {
@@ -296,14 +298,14 @@ class AssistantActivity : ComponentActivity() {
       cameraPicker.launch(uri)
     }catch(_:Exception){cameraFile.delete();status="Không mở được camera trên thiết bị."}
   }
-  private val imagePicker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-    if (uri != null) { clearAttachment(); attachmentLabel="Ảnh"; importImage(uri) }
+  private val imagePicker = registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+    if(uris.isNotEmpty())importImages(uris)
   }
   private val docsPicker = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+    if (uris.isNotEmpty()&&hasDocumentDraft()){status="Bỏ tài liệu hiện tại trước khi chọn bộ tệp mới.";return@registerForActivityResult}
     if (uris.isNotEmpty()) startWork(allowParallel=true) {
-      clearAttachment()
       documents = AttachmentReader.documents(this, uris)
-      includedDocs = emptySet();attachmentLabel="Tài liệu đã chọn"
+      includedDocs = documents.indices.toSet();attachmentLabel="Tài liệu đã chọn"
       status = "Đã đọc ${documents.size} tài liệu trên máy. Chưa tải lên."
     }
   }
@@ -314,10 +316,12 @@ class AssistantActivity : ComponentActivity() {
         mediaPending=uri.toString() to true
         mediaQuestion=prompt.ifBlank { "Phân tích video này" }
       } else if (mime == "application/pdf" && skillEnabled(Mode.SCREEN)) {
+        if(image!=null||hasDocumentDraft()){status="Bỏ đính kèm hiện tại trước khi chọn PDF.";return@registerForActivityResult}
         clearAttachment();attachmentLabel="PDF"
         pdfUri = uri; pdfPage = "1"; pdfTotal = null; renderPdf()
       } else if (skillEnabled(Mode.TEXT) && mime != "application/pdf") {
-        clearAttachment();attachmentLabel="Tài liệu"
+        if(hasDocumentDraft()){status="Bỏ tài liệu hiện tại trước khi chọn tệp khác.";return@registerForActivityResult}
+        attachmentLabel="Tài liệu"
         importText(uri)
       } else status = "Loại tệp chưa được bật trong Công cụ."
     }
@@ -753,16 +757,52 @@ class AssistantActivity : ComponentActivity() {
   }
 
   private fun clearAttachment() {
-    image=null;source="";pdfUri=null;pdfPage="1";pdfTotal=null;attachmentLabel="";attachmentPreview=false
+    image=null;extraImages=emptyList();source="";pdfUri=null;pdfPage="1";pdfTotal=null;attachmentLabel="";attachmentPreview=false
     documents=emptyList();includedDocs=emptySet();replaceTextAllowed=false;originalMedia=null;originalAttempted=false
   }
 
-  private fun importImage(uri: Uri, deleteAfter:java.io.File?=null) {
-    if (uri.scheme != "content") { status = "Chỉ nhận ảnh từ trình chọn/chia sẻ Android."; return }
-    startWork(allowParallel=true) {
-      image = try { AttachmentReader.image(this, uri) } finally { deleteAfter?.delete() }
-        proposal = null
-      status = "Ảnh đã chuẩn bị trên máy. Bấm gửi để phân tích."
+  private fun selectedImages():List<ByteArray> = listOfNotNull(image)+extraImages
+  private fun hasDocumentDraft()=pdfUri!=null||source.isNotBlank()||documents.isNotEmpty()||originalMedia!=null
+  private fun removeDocumentDraft(){
+    if(busy)return
+    if(pdfUri!=null){clearAttachment();return}
+    source="";documents=emptyList();includedDocs=emptySet();originalMedia=null;originalAttempted=false;replaceTextAllowed=false;attachmentPreview=false;syncPhotoLabel()
+  }
+  private fun syncPhotoLabel(){
+    if(!hasDocumentDraft())attachmentLabel=if(image==null)""else "Ảnh đã chọn"
+  }
+  private fun appendImage(bytes:ByteArray):Boolean{
+    val current=selectedImages()
+    if(!MimiMessagePolicy.canAppendImage(current,bytes))return false
+    if(image==null)image=bytes else extraImages=extraImages+bytes
+    syncPhotoLabel()
+    return true
+  }
+  private fun removePhoto(index:Int){
+    if(busy||recording||pdfUri!=null)return
+    val current=selectedImages()
+    if(index !in current.indices)return
+    val left=current.filterIndexed{i,_->i!=index}
+    image=left.firstOrNull();extraImages=left.drop(1);syncPhotoLabel()
+  }
+  private fun importImage(uri:Uri,deleteAfter:java.io.File?=null)=importImages(listOf(uri),deleteAfter)
+  private fun importImages(uris:List<Uri>,deleteAfter:java.io.File?=null){
+    if(busy||recording||historyChanging||pdfUri!=null){deleteAfter?.delete();status="Hoàn tất hoặc bỏ PDF trước khi thêm ảnh.";return}
+    val room=MimiMessagePolicy.MAX_CHAT_IMAGES-selectedImages().size
+    if(room<=0){deleteAfter?.delete();status="Tối đa "+MimiMessagePolicy.MAX_CHAT_IMAGES+" ảnh mỗi lượt.";return}
+    startWork(allowParallel=true){
+      var added=0;var failed=0
+      try{
+        for(uri in uris.distinct().take(room)){
+          try{
+            val bytes=AttachmentReader.image(this,uri)
+            if(appendImage(bytes))added++ else failed++
+          }catch(e:CancellationException){throw e}catch(_:Exception){failed++}
+        }
+      }finally{deleteAfter?.delete()}
+      proposal=null
+      val skipped=uris.distinct().size-added
+      status=if(skipped>0)"Đã thêm "+added+" ảnh; "+skipped+" ảnh chưa thêm (giới hạn hoặc không đọc được)."else ""
     }
   }
 
@@ -852,6 +892,7 @@ class AssistantActivity : ComponentActivity() {
     if(!hasAttachment && skillEnabled(Mode.COMPUTER)) ChatIntent.videoQuery(user)?.let { computerQuery=it;requestComputerTask();return }
     val cfg = config() ?: return
     CreativeArtifacts.route(user,image!=null)?.let{request->
+      if(extraImages.isNotEmpty()){status="Công cụ tạo tệp/ảnh/video hiện chỉ nhận một ảnh đầu vào. Bỏ ảnh dư hoặc yêu cầu phân tích ảnh trong chat.";return}
       if(!request.kind.document&&(source.isNotBlank()||documents.isNotEmpty())){status="Công cụ tạo ảnh/video chưa nhận tài liệu văn bản đính kèm. Hãy dùng chat để đọc tài liệu trước.";return}
       if(request.kind.document&&documents.isNotEmpty()&&includedDocs.isEmpty()){status="Chọn tài liệu sẽ dùng trước khi tạo tệp.";return}
       if(request.kind==CreativeKind.VIDEO&&videoJobs.any{it.question.trim()==user.trim()&&it.terminal.isBlank()}){status="Yêu cầu video này đã được gửi hoặc chưa xác định kết quả. Kiểm tra thẻ lấy lại video trước khi gửi mới.";return}
@@ -885,11 +926,12 @@ class AssistantActivity : ComponentActivity() {
         else
           "Ảnh.jpg"
         attachment?.let{add(MimiMedia("image",pdfLabel,"image/jpeg",it))}
+        extraImages.forEachIndexed{index,bytes->add(MimiMedia(MimiMessagePolicy.imageKind(index+1),"Ảnh "+(index+2)+".jpg","image/jpeg",bytes))}
         if(selectedText.isNotBlank())add(MimiMedia("text","Văn bản trích xuất.txt","text/plain",selectedText.toByteArray(Charsets.UTF_8)))
         originalMedia?.let{add(it)}
         draftVoice?.let{add(MimiMedia("voice","Tin nhắn thoại.wav","audio/wav",it))}
       }
-      if(submitBackground(QueuedChat(java.util.UUID.randomUUID().toString(),label,cfg,false,input=combined,image=attachment,media=media))){clearAttachment();draftVoice=null}
+      if(submitBackground(QueuedChat(java.util.UUID.randomUUID().toString(),label,cfg,false,input=combined,image=attachment,media=media,extraImages=extraImages))){clearAttachment();draftVoice=null}
       return
     }
     pendingPlan = emptyList()
@@ -1201,7 +1243,8 @@ class AssistantActivity : ComponentActivity() {
     lifecycleScope.launch{
       try{
         val bytes=withContext(Dispatchers.IO){agentWebStore.mediaBytes(info)}
-        when(info.kind){
+        when(MimiMessagePolicy.imageKindBase(info.kind)){
+          "image"->{if(pdfUri!=null||!appendImage(bytes)){status="Không thể thêm ảnh: bỏ PDF hoặc giảm số ảnh/dung lượng.";return@launch}}
           "voice"->{draftVoice=bytes
             val transcript=withContext(Dispatchers.IO){agentWebStore.messageQuote(MimiMessageRef(info.owner,info.position,false))?.text}
             if(prompt.isBlank()&&!transcript.isNullOrBlank()&&!transcript.startsWith("[Đính kèm]"))prompt=transcript.take(AiPolicy.MAX_TEXT)
@@ -1211,11 +1254,12 @@ class AssistantActivity : ComponentActivity() {
             val prepared=withContext(Dispatchers.IO){agentWebStore.mediaInfo(info.owner,info.position).firstOrNull{it.kind=="text"||it.kind=="image"}}
             if(prepared==null){status="Chưa có bản đọc được của tài liệu.";return@launch}
             val payload=withContext(Dispatchers.IO){agentWebStore.mediaBytes(prepared)}
-            clearAttachment();attachmentLabel=info.name
+            if(hasDocumentDraft()||image!=null&&prepared.kind=="image"){status="Bỏ đính kèm xung đột trước khi dùng lại tệp.";return@launch}
+            attachmentLabel=info.name
             originalMedia=MimiMedia("file",info.name,info.mime,bytes);originalAttempted=true
             if(prepared.kind=="image")image=payload else source=payload.toString(Charsets.UTF_8)
           }
-          else->{clearAttachment();attachmentLabel=info.name;if(info.kind=="image")image=bytes else source=bytes.toString(Charsets.UTF_8)}
+          else->{if(hasDocumentDraft()){status="Bỏ tài liệu hiện tại trước khi dùng lại tệp.";return@launch};attachmentLabel=info.name;source=bytes.toString(Charsets.UTF_8)}
         }
         mediaPreview=null;libraryOpen=false
       }catch(e:CancellationException){throw e}catch(_:Exception){status="Không đọc được tệp."}
@@ -1541,20 +1585,21 @@ class AssistantActivity : ComponentActivity() {
           title = "Mimi",
           enabled = agentWebHistoryReady,
           onMenu = { closeKeyboard(); drawerScope.launch { drawerState.open() } },
-          onSearch={timelineSearching=!timelineSearching;if(!timelineSearching){timelineQuery="";pinnedOnly=false;resetTimelineWindow()}},onLibrary={libraryOpen=true})
+          onSearch={timelineSearching=!timelineSearching;if(!timelineSearching){timelineQuery="";pinnedOnly=false;resetTimelineWindow()}})
         else if (page == Page.SETTINGS) AgentSettingsTopBar(settingsSection.title) { backFromPage() }
-        else AgentSettingsTopBar(when(page){Page.ARTIFACTS->"Tệp Mimi";Page.EXTENSIONS->"MCP và kỹ năng";else->"Tác vụ"}) { backFromPage() }
+        else AgentSettingsTopBar(when(page){Page.ARTIFACTS->"Thư viện";Page.EXTENSIONS->"MCP và kỹ năng";else->"Tác vụ"}) { backFromPage() }
       },
       bottomBar = {
-        if (page == Page.MAIN) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        if (page == Page.MAIN) Box(Modifier.fillMaxWidth().padding(bottom=14.dp), contentAlignment = Alignment.Center) {
           Box(Modifier.widthIn(max = 768.dp).fillMaxWidth()) { AgentWebComposer(
           value = prompt, model = textModel, effort = effort, enabled = chatInputEnabled,
           micEnabled = (enabled || recording) && skillEnabled(Mode.VOICE), busy = false,
           queueAllowed=true,toolsEnabled=enabled,queued=0,minimal=true,
           replyQuote=replyQuote,onCancelReply=::clearReply,onJumpReply={jumpTarget=replyQuote?.ref;jumpRequest++},focusRequest=focusRequest,
           voiceReady=draftVoice!=null,onRemoveVoice={draftVoice=null},
-          recording=recording, attachment=attachmentLabel, attachmentReady=image!=null||source.isNotBlank()||includedDocs.isNotEmpty(),
-          onAttachmentPreview={attachmentPreview=true},onRemoveAttachment=::clearAttachment,
+          recording=recording, attachment=if(hasDocumentDraft())attachmentLabel else "", attachmentReady=!busy&&(image!=null||source.isNotBlank()||includedDocs.isNotEmpty()),
+          photoDrafts=if(pdfUri==null)selectedImages()else emptyList(),onRemovePhoto=::removePhoto,
+          onAttachmentPreview={attachmentPreview=true},onRemoveAttachment=::removeDocumentDraft,
           status = status, tokens = null,
           onValueChange = { prompt = it.take(AiPolicy.MAX_TEXT);AgentBackground.updateDraft(activeConversationId,prompt) },
           onModel = ::selectAgentModel, onEffort = ::selectAgentEffort,
@@ -1839,7 +1884,10 @@ class AssistantActivity : ComponentActivity() {
                   }
                 }
               }
-              Page.ARTIFACTS -> ArtifactWorkspace()
+              Page.ARTIFACTS -> {
+                TextButton(onClick={libraryOpen=true},modifier=Modifier.fillMaxWidth()){Text("Ảnh, tài liệu và bản ghi đã gửi")}
+                ArtifactWorkspace()
+              }
               Page.EXTENSIONS -> {
                 goalHandoff?.takeIf{it.engine==GoalEngine.MCP}?.let{h->
                   Text("Bàn giao mục tiêu · "+h.instruction,style=MaterialTheme.typography.bodySmall)
@@ -2149,15 +2197,15 @@ class AssistantActivity : ComponentActivity() {
       }}){Text("Xóa")}},dismissButton={TextButton(onClick={deleteMessage=null}){Text("Hủy")}})}
     if (attachmentMenu) ModalBottomSheet(onDismissRequest = { attachmentMenu = false }) {
       Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-        AgentSettingsRow("Chụp hình", "", Icons.Default.CameraAlt, enabled = enabled && skillEnabled(Mode.SCREEN), onClick = {
+        AgentSettingsRow("Camera", "Chụp ảnh mới", Icons.Default.CameraAlt, enabled = enabled && skillEnabled(Mode.SCREEN), onClick = {
           attachmentMenu = false; openCamera()
         })
         SettingsDivider()
-        AgentSettingsRow("Hình", "", Icons.Default.Image, enabled = enabled && skillEnabled(Mode.SCREEN), onClick = {
+        AgentSettingsRow("Ảnh", "Chọn nhiều ảnh", Icons.Default.Image, enabled = enabled && skillEnabled(Mode.SCREEN), onClick = {
           attachmentMenu = false; imagePicker.launch("image/*")
         })
         SettingsDivider()
-        AgentSettingsRow("Tệp", "", Icons.Default.AttachFile, enabled = enabled && (skillEnabled(Mode.SCREEN)||skillEnabled(Mode.TEXT)), onClick = {
+        AgentSettingsRow("Tệp", "PDF, văn bản, Office hoặc video", Icons.Default.Description, enabled = enabled && (skillEnabled(Mode.SCREEN)||skillEnabled(Mode.TEXT)), onClick = {
           attachmentMenu = false
           val types = (if (skillEnabled(Mode.TEXT)) AttachmentReader.documentTypes.toList() else emptyList()) +
             (if (skillEnabled(Mode.SCREEN)) listOf("application/pdf","video/mp4") else emptyList())

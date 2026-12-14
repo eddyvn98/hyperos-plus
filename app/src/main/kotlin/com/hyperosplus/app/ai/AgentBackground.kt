@@ -433,7 +433,7 @@ internal object AgentBackground {
               val global=if(request.plain&&!UnifiedRouting.isSimple(request.user))UnifiedIntelligence.global(ctx,request.user)else ""
               val system=MemoryEngine.system(ctx,base,request.user,if(UnifiedRouting.isSimple(request.user))null else cfg)+global+
                 UnifiedIntelligence.responseHint(request.user)+(if(old.isBlank())"" else "\n\nDữ liệu từ hội thoại khác (câu trả lời cũ chưa xác minh; nếu nhiều việc phù hợp không tự chọn bừa hoặc thực thi hành động):\n"+old)
-              DashScopeClient.streamChat(cfg,request.input,request.image,run.modelHistory,system,SessionDigest()).collect{u->
+              DashScopeClient.streamChat(cfg,request.input,request.image,run.modelHistory,system,SessionDigest(),request.extraImages).collect{u->
                 when(u){
                   is StreamUpdate.Delta->{output.append(u.text);captureOutput(output);run.mascot=MascotState.WRITE}
                   is StreamUpdate.Usage->{captureOutput(output,true);run.tokens=u.tokens}

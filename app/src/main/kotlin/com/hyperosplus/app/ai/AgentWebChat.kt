@@ -1,6 +1,12 @@
 package com.hyperosplus.app.ai
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import android.graphics.BitmapFactory
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -52,7 +58,7 @@ internal fun AgentWebTopBar(
       if (title != "New chat") Text(title, Modifier.weight(1f), maxLines = 1,
         overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, style = MaterialTheme.typography.titleMedium)
       else Spacer(Modifier.weight(1f))
-      onLibrary?.let{IconButton(onClick=it){Icon(Icons.Default.AttachFile,"Ảnh, tệp và âm thanh")}}
+      onLibrary?.let{IconButton(onClick=it){Icon(Icons.Default.FolderOpen,"Thư viện")}}
       if(onSearch!=null)IconButton(onClick=onSearch){Icon(Icons.Default.Search,"Tìm tin nhắn")}else Spacer(Modifier.size(48.dp))
     }
   }
@@ -160,6 +166,7 @@ internal fun AgentWebComposer(
   recording:Boolean=false,attachment:String="",attachmentReady:Boolean=false,onAttachmentPreview:()->Unit={},onRemoveAttachment:()->Unit={},
   queueAllowed:Boolean=false,toolsEnabled:Boolean=enabled,queued:Int=0,minimal:Boolean=false,
   replyQuote:MimiMessageQuote?=null,onCancelReply:()->Unit={},onJumpReply:()->Unit={},focusRequest:Int=0,voiceReady:Boolean=false,onRemoveVoice:()->Unit={},
+  photoDrafts:List<ByteArray> = emptyList(),onRemovePhoto:(Int)->Unit={},
 ) {
   val focus = LocalFocusManager.current
   val keyboard = LocalSoftwareKeyboardController.current
@@ -187,29 +194,30 @@ internal fun AgentWebComposer(
             IconButton(onClick=onCancelReply){Icon(Icons.Default.Close,"Bỏ trả lời")}
           }}
           if(voiceReady)Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Text("Bản ghi âm sẽ gửi kèm",Modifier.weight(1f).padding(start=8.dp),style=MaterialTheme.typography.labelMedium);IconButton(onClick=onRemoveVoice){Icon(Icons.Default.Close,"Bỏ bản ghi âm")}}
+          if(photoDrafts.isNotEmpty())MimiPhotoDraftStrip(photoDrafts,enabled&&toolsEnabled,onRemovePhoto)
           if(attachment.isNotBlank()) Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
-            TextButton(enabled=enabled,onClick=onAttachmentPreview,modifier=Modifier.weight(1f)){Icon(Icons.Default.AttachFile,null);Text(attachment,maxLines=1,overflow=TextOverflow.Ellipsis)}
+            TextButton(enabled=enabled,onClick=onAttachmentPreview,modifier=Modifier.weight(1f)){Icon(Icons.Default.Description,null);Text(attachment,maxLines=1,overflow=TextOverflow.Ellipsis)}
             IconButton(enabled=enabled,onClick=onRemoveAttachment){Icon(Icons.Default.Close,"Bỏ đính kèm")}
           }
           if(minimal){
-            Row(Modifier.fillMaxWidth().testTag("agent-actions"),verticalAlignment=Alignment.Bottom){
-              IconButton(enabled=toolsEnabled,onClick=onTools,modifier=Modifier.size(48.dp)){Icon(Icons.Default.AttachFile,"Đính kèm")}
-              BasicTextField(value,onValueChange,enabled=enabled,minLines=1,maxLines=5,
-                textStyle=TextStyle(color=MaterialTheme.colorScheme.onSurface,fontSize=16.sp,lineHeight=23.sp),
-                cursorBrush=SolidColor(MaterialTheme.colorScheme.primary),modifier=Modifier.weight(1f).heightIn(min=48.dp).focusRequester(requester).testTag("agent-input"),
-                decorationBox={inner->Box(Modifier.padding(vertical=12.dp,horizontal=2.dp)){if(value.isEmpty())Text("Nhắn tin...",color=MaterialTheme.colorScheme.onSurfaceVariant);inner()}})
+            BasicTextField(value,onValueChange,enabled=enabled,minLines=1,maxLines=5,
+              textStyle=TextStyle(color=MaterialTheme.colorScheme.onSurface,fontSize=16.sp,lineHeight=23.sp),
+              cursorBrush=SolidColor(MaterialTheme.colorScheme.primary),modifier=Modifier.fillMaxWidth().heightIn(min=44.dp).focusRequester(requester).testTag("agent-input"),
+              decorationBox={inner->Box(Modifier.padding(horizontal=12.dp,vertical=10.dp)){if(value.isEmpty())Text("Nhắn tin cho Mimi...",color=MaterialTheme.colorScheme.onSurfaceVariant);inner()}})
+            Row(Modifier.fillMaxWidth().testTag("agent-actions"),verticalAlignment=Alignment.CenterVertically){
+              IconButton(enabled=toolsEnabled,onClick=onTools,modifier=Modifier.size(48.dp).testTag("agent-add")){Icon(Icons.Default.Add,"Thêm đính kèm")}
+              Spacer(Modifier.weight(1f))
               IconButton(enabled=micEnabled&&!busy&&(enabled||recording),onClick=onMic,modifier=Modifier.size(48.dp).testTag("agent-mic")){
                 val micIcon=if(recording)Icons.Default.Stop else Icons.Default.Mic
-                val micDesc=if(recording)
-                  "Dừng ghi âm"
-                else
-                  "Ghi âm"
+                val micDesc=if(recording)"Dừng ghi âm" else "Ghi âm"
                 Icon(micIcon,micDesc)
               }
               val canSend=enabled&&(value.isNotBlank()||attachmentReady)&&(!busy||queueAllowed)
+              val sendColor=if(canSend)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
+              val sendTint=if(canSend)MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
               IconButton(enabled=canSend,onClick=onSend,modifier=Modifier.size(48.dp).testTag("agent-send")){
-                Surface(Modifier.size(36.dp),shape=CircleShape,color=if(canSend)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant){
-                  Box(contentAlignment=Alignment.Center){Icon(Icons.Default.ArrowUpward,"Gửi tin nhắn",Modifier.size(22.dp),tint=if(canSend)MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)}
+                Surface(Modifier.size(36.dp),shape=CircleShape,color=sendColor){
+                  Box(contentAlignment=Alignment.Center){Icon(Icons.Default.ArrowUpward,"Gửi tin nhắn",Modifier.size(22.dp),tint=sendTint)}
                 }
               }
             }
@@ -319,7 +327,7 @@ internal fun AgentWebSidebar(
     Column(Modifier.fillMaxSize().padding(12.dp)){
       Text("Mimi",Modifier.padding(12.dp),style=MaterialTheme.typography.titleLarge)
       SidebarAction(Icons.Default.Schedule,"Hoạt động",onAutomation)
-      onArtifacts?.let{SidebarAction(Icons.Default.AttachFile,"Tệp",it)}
+      onArtifacts?.let{SidebarAction(Icons.Default.FolderOpen,"Thư viện",it)}
       onExtensions?.let{SidebarAction(Icons.Default.Settings,"MCP và kỹ năng",it)}
       Spacer(Modifier.weight(1f))
       SidebarAction(Icons.Default.Settings,"Cài đặt",onSettings)
@@ -576,3 +584,23 @@ internal fun parseAgentWebMarkdown(text: String,streaming:Boolean=false): List<M
 }
 
 private val ORDERED_LIST = Regex("^(\\d+)\\.\\s+(.+)$")
+
+@Composable private fun MimiPhotoDraftStrip(photos:List<ByteArray>,enabled:Boolean,onRemove:(Int)->Unit){
+  Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(6.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+    photos.forEachIndexed{index,bytes->
+      key(bytes){
+        val thumb=remember(bytes){BitmapFactory.decodeByteArray(bytes,0,bytes.size,BitmapFactory.Options().apply{inSampleSize=4})?.asImageBitmap()}
+        Box(Modifier.size(92.dp).clip(RoundedCornerShape(12.dp))){
+          Surface(Modifier.fillMaxSize(),color=MaterialTheme.colorScheme.surfaceVariant){
+            if(thumb!=null)Image(thumb,"Ảnh "+(index+1),Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
+          }
+          Surface(modifier=Modifier.align(Alignment.TopEnd).padding(2.dp),shape=CircleShape,color=MaterialTheme.colorScheme.surface){
+            IconButton(enabled=enabled,onClick={onRemove(index)},modifier=Modifier.size(40.dp).testTag("remove-photo-"+index)){
+              Icon(Icons.Default.Close,"Bỏ ảnh "+(index+1),Modifier.size(20.dp))
+            }
+          }
+        }
+      }
+    }
+  }
+}
