@@ -266,6 +266,7 @@ internal object MimiLiveCall{
         val committedUsers=ArrayDeque<String>()
         var activeResponse=""
         var audioSkippedResponse=""
+        var waitingPlaybackTail=false
         var userSpeaking=false
         var waitingUserResponse=false
         var continuationPending=false
@@ -404,7 +405,7 @@ internal object MimiLiveCall{
               "conversation.item.input_audio_transcription.failed"->{waitingUserResponse=false;onStatus("Chưa nhận dạng được câu nói. Bạn thử nói lại.");flushResults()}
               "input_audio_buffer.committed"->{val item=event.optString("item_id");if(item.isNotBlank()&&item !in committedUsers){committedUsers.addLast(item);if(committedUsers.size>100)committedUsers.removeFirst()}}
               "input_audio_buffer.speech_started"->{
-                userSpeaking=true;waitingUserResponse=false;progressSpeech.stop();cancelCloud()
+                userSpeaking=true;waitingUserResponse=false;waitingPlaybackTail=false;progressSpeech.stop();cancelCloud()
                 if(activeResponse.isNotBlank())interrupted.add(activeResponse)
                 playback.interrupt();clearQueuedSound()
                 onFinalUser("");onUser("")
@@ -423,7 +424,7 @@ internal object MimiLiveCall{
               "response.created"->{
                 progressSpeech.stop();cancelCloud();waitingUserResponse=false
                 activeResponse=event.optJSONObject("response")?.optString("id").orEmpty()
-                audioSkippedResponse=""
+                audioSkippedResponse="";waitingPlaybackTail=false
                 if(activeResponse.isNotBlank()){
                   if(continuationPending||continuationTimedOut&&committedUsers.isEmpty()){toolResponses.add(activeResponse);continuationPending=false;continuationTimedOut=false}
                   else{responseUsers[activeResponse]=committedUsers.removeFirstOrNull().orEmpty();responseOwners[activeResponse]=ContinuousTimeline.owner()}
@@ -439,6 +440,7 @@ internal object MimiLiveCall{
               }
               "mimi.tick"->{
                 val now=android.os.SystemClock.elapsedRealtime()
+                if(waitingPlaybackTail&&queuedSound.get()==0&&now-lastPcmWrite.get()>500&&!userSpeaking&&activeResponse.isBlank()){waitingPlaybackTail=false;onStatus("Đang nghe")}
                 if(waitingUserResponse&&now-waitingSince>=20_000){
                   waitingUserResponse=false;onStatus("Chưa nhận được phản hồi giọng nói. Bạn có thể nói tiếp.")
                 }
@@ -472,7 +474,7 @@ internal object MimiLiveCall{
                 val audio=Base64.decode(event.optString("delta"),Base64.DEFAULT)
                 if(audio.isNotEmpty()){
                   if(firstAudio.complete(Unit))android.util.Log.i("MimiLiveCall","First response.audio.delta received")
-                  onStatus("Mimi đang nói")
+                  if(id!=audioSkippedResponse)onStatus("Mimi đang nói")
                   if(id!=audioSkippedResponse&&!queueSound(playback.generation(),audio)){
                     audioSkippedResponse=id
                     playback.interrupt();clearQueuedSound()
@@ -498,7 +500,7 @@ internal object MimiLiveCall{
                   if(text.isNotBlank()){onAssistant(text);if(rid in responseUsers&&rid !in toolResponses){pending[rid]=text;saveIfReady(rid)}}
                 }
                 if(response.optString("status")=="failed")throw AiFailure(providerError(response.optJSONObject("status_details")?:JSONObject(),"tạo phản hồi"))
-                if(activeResponse==rid){activeResponse="";continuationTimedOut=false;phase.set("nhận giọng nói");onStatus(if(audioSkippedResponse==rid)"Lượt âm thanh bị gián đoạn · bạn có thể nói tiếp" else if(queuedSound.get()>0)"Mimi đang nói" else "Đang nghe")}
+                if(activeResponse==rid){activeResponse="";continuationTimedOut=false;waitingPlaybackTail=audioSkippedResponse!=rid&&queuedSound.get()>0;phase.set("nhận giọng nói");onStatus(if(audioSkippedResponse==rid)"Lượt âm thanh bị gián đoạn · bạn có thể nói tiếp" else if(queuedSound.get()>0)"Mimi đang nói" else "Đang nghe")}
                 if(response.optString("status")=="completed"&&rid !in interrupted)pendingCalls.remove(rid)?.forEach{launchTool(it)}else pendingCalls.remove(rid)
                 flushResults()
               }
