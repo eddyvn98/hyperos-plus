@@ -197,9 +197,9 @@ internal object DashScopeClient {
       .put("to",stringField("Recipient email",254)).put("from",stringField("Requested sender account, optional",254))
       .put("subject",stringField("Email subject",250)).put("body",stringField("Complete draft body",8000)))
       .put("required",JSONArray().put("to").put("subject").put("body"))))
-    put(tool("set_alarm","Set a real Android clock alarm at a local time of day. Use current device time for relative requests; for an exact countdown use set_timer. Not a notification reminder.",JSONObject().put("type","object").put("properties",JSONObject()
-      .put("hour",integerField(0,23)).put("minute",integerField(0,59)).put("label",stringField("Optional alarm label",160)))
-      .put("required",JSONArray().put("hour").put("minute"))))
+    put(tool("set_alarm","Set a real Android clock alarm. Provide either hour and minute for local clock time, or in_minutes for a relative alarm calculated on the device at execution. For a countdown requested as a timer use set_timer.",JSONObject().put("type","object").put("properties",JSONObject()
+      .put("hour",integerField(0,23)).put("minute",integerField(0,59)).put("in_minutes",integerField(1,1439)).put("label",stringField("Optional alarm label",160)))
+      .put("oneOf",JSONArray().put(JSONObject().put("required",JSONArray().put("hour").put("minute"))).put(JSONObject().put("required",JSONArray().put("in_minutes"))))))
     put(tool("set_timer","Start an Android clock countdown for a precise relative duration in seconds, e.g. 5 minutes = 300 seconds. Not a notification reminder.",JSONObject().put("type","object").put("properties",JSONObject()
       .put("seconds",integerField(1,86400)).put("label",stringField("Optional timer label",160)))
       .put("required",JSONArray().put("seconds"))))
@@ -241,7 +241,13 @@ internal object DashScopeClient {
       when (fn.optString("name")) {
         "open_app" -> PhoneAction.OpenApp(field(args, "name", 100))
         "draft_email" -> PhoneAction.DraftEmail(email("to"),field(args,"subject",250),field(args,"body",8000),email("from",true))
-        "set_alarm" -> PhoneAction.Alarm(integer("hour",0,23),integer("minute",0,59),optional("label",160))
+        "set_alarm" -> {
+          val label=optional("label",160)
+          if(args.has("in_minutes")){
+            if(args.has("hour")||args.has("minute"))invalid("use in_minutes OR hour/minute")
+            PhoneAction.Alarm(0,0,label,integer("in_minutes",1,1439))
+          }else PhoneAction.Alarm(integer("hour",0,23),integer("minute",0,59),label)
+        }
         "set_timer" -> PhoneAction.Timer(integer("seconds",1,86400),optional("label",160))
         "computer_use" -> {
           val goal = field(args,"goal",com.hyperosplus.app.agent.ComputerPolicy.MAX_GOAL)
