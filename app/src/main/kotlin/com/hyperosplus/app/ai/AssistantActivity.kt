@@ -196,6 +196,7 @@ class AssistantActivity : ComponentActivity() {
   private var appReadPending by mutableStateOf<Pair<String,List<String>>?>(null)
   private var reviewAppRead by mutableStateOf(false)
   private var computerGoal by mutableStateOf<String?>(null)
+  private var computerApprovalId by mutableStateOf<String?>(null)
   private var computerResume by mutableStateOf<ComputerTask?>(null)
   private var computerReview by mutableStateOf<ComputerTask?>(null)
   private var computerDiscard by mutableStateOf(false)
@@ -760,7 +761,7 @@ class AssistantActivity : ComponentActivity() {
     agentSkillVersion++
     if(!enabled && skill==AgentSkill.forMode(Mode.VOICE.name))endLiveCall()
     if(!enabled && skill==AgentSkill.COMPUTER){AgentSession.service?.cancelRead();AgentSession.service?.pauseComputer("Đã tắt thao tác ứng dụng.");AgentSession.service?.stopTask("Đã tắt thao tác ứng dụng.")}
-    if(!enabled && skill==AgentSkill.PHONE)AgentBackground.cancelPhoneApprovals()
+    if(!enabled && skill==AgentSkill.PHONE){AgentBackground.cancelPhoneApprovals();if(ComputerSession.state.value?.scoped==true)AgentSession.service?.pauseComputer("Đã tắt Phone Agent.")}
     if(!enabled && skill==AgentSkill.SCREEN)AgentSession.service?.pauseComputer("Đã tắt đọc hình; xác nhận lại trước khi dùng Vision.")
   }
 
@@ -967,7 +968,7 @@ class AssistantActivity : ComponentActivity() {
     val hasAttachment=image!=null||source.isNotBlank()||documents.isNotEmpty()
     val goalSuggested=!hasAttachment&&GoalPolicy.requested(user)
     val scheduleSuggested=!hasAttachment&&UnifiedRouting.scheduleSuggestion(user)
-    val deviceOrMedia=goalSuggested||scheduleSuggested||ComputerPolicy.requested(user)||ChatIntent.capture(user)||ChatIntent.localSearch(user)||ChatIntent.videoQuery(user)!=null||MediaPolicy.fromPrompt(user)!=null||CreativeArtifacts.route(user,image!=null)!=null||AppReadPolicy.targets(user).isNotEmpty()
+    val deviceOrMedia=goalSuggested||scheduleSuggested||ComputerPolicy.requested(user)||ChatIntent.capture(user)||ChatIntent.localSearch(user)||(!skillEnabled(Mode.AGENT)&&ChatIntent.videoQuery(user)!=null)||MediaPolicy.fromPrompt(user)!=null||CreativeArtifacts.route(user,image!=null)!=null||AppReadPolicy.targets(user).isNotEmpty()
     // Ordinary chat does not contend for the device or UI action lane.
     if(!hasAttachment&&!deviceOrMedia&&user.isBlank()&&draftVoice!=null){status="Nhập hoặc nhận dạng nội dung bản ghi trước khi gửi.";return}
     if(!hasAttachment&&!deviceOrMedia&&user.isNotBlank()){
@@ -1004,7 +1005,7 @@ class AssistantActivity : ComponentActivity() {
       if(skillEnabled(Mode.SEARCH)){showLocalSearch=true;searchQuery=user.substringAfter(":").trim().take(120)} else status="Bật tìm kiếm trên máy trong Bảo mật và quyền."
       return
     }
-    if(!hasAttachment && skillEnabled(Mode.COMPUTER)) ChatIntent.videoQuery(user)?.let { computerQuery=it;requestComputerTask();return }
+    if(!hasAttachment && !skillEnabled(Mode.AGENT) && skillEnabled(Mode.COMPUTER)) ChatIntent.videoQuery(user)?.let { computerQuery=it;requestComputerTask();return }
     val cfg = config() ?: return
     CreativeArtifacts.route(user,image!=null)?.let{request->
       if(extraImages.isNotEmpty()){status="Công cụ tạo tệp/ảnh/video hiện chỉ nhận một ảnh đầu vào. Bỏ ảnh dư hoặc yêu cầu phân tích ảnh trong chat.";return}
@@ -1475,6 +1476,7 @@ class AssistantActivity : ComponentActivity() {
 
   private fun describeAction(action: PhoneAction): String = when (action) {
     is PhoneAction.OpenApp -> "Mở ${action.name}"
+    is PhoneAction.ComputerUse -> action.goal+" · "+action.apps.joinToString(" → ")
     is PhoneAction.OpenSettings -> "Mở cài đặt ${action.page}"
     is PhoneAction.Remind -> "Nhắc sau ${action.minutes} phút: ${action.label}" +
       (if (action.daily) " · mỗi 24h" else "") + (action.batteryBelow?.let { " · nếu pin dưới $it%" } ?: "")
@@ -1509,6 +1511,15 @@ class AssistantActivity : ComponentActivity() {
       return
     }
     val action = approval.action
+    if(action is PhoneAction.ComputerUse){
+      if(!skillEnabled(Mode.COMPUTER)){
+        AgentBackground.resolvePhoneApproval(approval.id,AgentBackground.PhoneOutcome("unavailable","Computer Use đang tắt.",true))
+        return
+      }
+      computerApprovalId=approval.id
+      computerGoal=action.goal
+      return
+    }
     if (action is PhoneAction.OpenApp) {
       apps = runCatching { AppCatalog.list(this) }.getOrDefault(emptyList())
       appMatches = apps.filter { it.label.equals(action.name, true) || it.component.substringBefore('/').equals(action.name, true) }
@@ -1544,6 +1555,7 @@ class AssistantActivity : ComponentActivity() {
     val targetLabel = selectedApp?.label
     val ok = runCatching {
       when (action) {
+        is PhoneAction.ComputerUse -> false // executed only through scope approval
         is PhoneAction.OpenApp -> {
           val target = selectedApp ?: return
           AppCatalog.launch(this, target.component)
@@ -1567,6 +1579,7 @@ class AssistantActivity : ComponentActivity() {
       }
     }.getOrDefault(false)
     val detail = if (!ok) "Không thực hiện được: "+describeAction(action) else when (action) {
+      is PhoneAction.ComputerUse -> "Chưa chạy Computer Use."
       is PhoneAction.OpenApp -> "Android đã mở ứng dụng "+(targetLabel ?: action.name)+"."
       is PhoneAction.OpenSettings -> "Android đã mở trang cài đặt "+action.page+"; chưa thay đổi cài đặt."
       is PhoneAction.Remind -> "Đã đặt nhắc sau khoảng ${action.minutes} phút: ${action.label}. Android có thể trì hoãn."
@@ -1580,6 +1593,33 @@ class AssistantActivity : ComponentActivity() {
     status = detail
     if (approvalId != null) AgentBackground.resolvePhoneApproval(approvalId,
       AgentBackground.PhoneOutcome(if(ok)"ok" else "failed", detail))
+  }
+
+  /** Launching an unambiguous app is reversible; no dialog or screen data transfer. */
+  private fun tryAutomaticOpen(approval:AgentBackground.PhoneApproval) {
+    val action=approval.action as? PhoneAction.OpenApp?:return
+    if(!skillEnabled(Mode.AGENT)||AgentBackground.phoneApproval(approval.id)==null||busy||
+      proposal!=null||computerGoal!=null||AgentSession.running.value||!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))return
+    val match=runCatching{AppCatalog.list(this)}.getOrDefault(emptyList()).filter{
+      it.label.equals(action.name,true)||it.component.substringBefore('/').equals(action.name,true)
+    }.singleOrNull()?:return
+    val ok=AppCatalog.launch(this,match.component)
+    val detail=if(ok)"Android đã mở ứng dụng "+match.label+". Chưa thao tác bên trong." else "Android không mở được "+match.label+"."
+    AgentBackground.resolvePhoneApproval(approval.id,AgentBackground.PhoneOutcome(if(ok)"ok" else "failed",detail))
+    status=detail
+  }
+
+  private fun startApprovedComputer(id:String,packages:List<String>,query:String,vision:Boolean) {
+    if(!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)||AgentSession.running.value||busy)return
+    if(!AgentSession.connected.value){status="Bật Mobile Agent trong Accessibility để tiếp tục.";openAccessibilitySettings();return}
+    if(!Reminders.allowed(this)){notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS);return}
+    if(AgentBackground.startComputerApproval(id,packages,query,vision)){
+      computerApprovalId=null
+      computerGoal=null
+      status="Mimi đang thao tác trong các ứng dụng đã duyệt."
+    }else{
+      status="Chưa bắt đầu được. Kiểm tra quyền hoặc tác vụ Computer Use đang lưu."
+    }
   }
 
   private fun openAccessibilitySettings() {
@@ -1631,7 +1671,7 @@ class AssistantActivity : ComponentActivity() {
     changeHistory {
       saveLocked()
       if(owner!=activeConversationId||!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))return@changeHistory
-      val ok=AgentSession.service?.startComputer(owner,goal,packages,query,vision,cfg)==true
+      val ok=AgentSession.service?.startComputer(owner,goal,packages,query,vision,cfg,scoped=true)==true
       if(ok&&ComputerPolicy.requested(prompt)){prompt="";saveLocked()}
       status=if(ok)"Đang thao tác điện thoại." else "Không bắt đầu được; kiểm tra app, quyền hoặc checkpoint."
     }
@@ -1642,7 +1682,7 @@ class AssistantActivity : ComponentActivity() {
       Column(Modifier.fillMaxWidth().padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
         Text("Computer Use · "+task.steps+"/"+ComputerPolicy.MAX_STEPS+" bước",style=MaterialTheme.typography.titleMedium)
         Text(task.goal.take(200),style=MaterialTheme.typography.bodySmall)
-        Text(task.packages.map{ComputerPolicy.apps[it]?:it}.joinToString(" → "),style=MaterialTheme.typography.bodySmall)
+        Text(task.packages.map{ComputerPolicy.appName(this@AssistantActivity,it)}.joinToString(" → "),style=MaterialTheme.typography.bodySmall)
         Text(task.status)
         if(task.pending.isNotBlank())Text("Bước chưa xác định: "+task.pending,color=MaterialTheme.colorScheme.error)
         task.log.takeLast(4).forEach{Text(it,style=MaterialTheme.typography.bodySmall)}
@@ -1687,6 +1727,17 @@ class AssistantActivity : ComponentActivity() {
       }
     }
     val enabled = !busy && !recording && !captureRunning && !capturePending && !agentRunning && !historyChanging && agentWebHistoryReady
+    val scopedApprovalId=computerApprovalId
+    val scopedApproval=scopedApprovalId?.let(AgentBackground::phoneApproval)
+    LaunchedEffect(scopedApprovalId,scopedApproval){
+      if(scopedApprovalId!=null&&scopedApproval==null){computerApprovalId=null;computerGoal=null}
+    }
+    LaunchedEffect(phoneApproval?.id,enabled,page,proposal,computerGoal){
+      val pending=phoneApproval
+      if(enabled&&page==Page.MAIN&&proposal==null&&computerGoal==null&&pending?.action is PhoneAction.OpenApp){
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED){tryAutomaticOpen(pending)}
+      }
+    }
     val localTools=enabled&&!chatRunning
     val chatInputEnabled=agentWebHistoryReady&&!captureRunning&&!capturePending&&!historyChanging&&!dictationFinishing&&!preparingAttachment
     LaunchedEffect(page){if(page!=Page.MAIN&&recording){dictationSend=false;capture?.cancel();voiceJob?.cancel()}}
@@ -1901,7 +1952,7 @@ class AssistantActivity : ComponentActivity() {
               }
             }
               phoneApproval?.let { approval -> AgentSettingsGroup {
-                Text("Mimi cần bạn xác nhận",modifier=Modifier.padding(14.dp),style=MaterialTheme.typography.titleMedium)
+                Text(if(approval.action is PhoneAction.ComputerUse)"Mimi · Phạm vi thao tác" else "Mimi cần bạn xác nhận",modifier=Modifier.padding(14.dp),style=MaterialTheme.typography.titleMedium)
                 Text(approval.question.take(180),modifier=Modifier.padding(horizontal=14.dp),style=MaterialTheme.typography.bodySmall)
                 Text(describeAction(approval.action),modifier=Modifier.padding(horizontal=14.dp,vertical=4.dp))
                 Row(Modifier.fillMaxWidth().padding(8.dp),horizontalArrangement=Arrangement.End){
@@ -1909,7 +1960,7 @@ class AssistantActivity : ComponentActivity() {
                     if(backgroundProposalId==approval.id)cancelPlan()
                     else AgentBackground.resolvePhoneApproval(approval.id,AgentBackground.PhoneOutcome("cancelled","Bạn đã hủy thao tác; chưa thực thi.",true))
                   }){Text("Hủy")}
-                  Button(enabled=enabled&&proposal==null,onClick={prepareBackgroundAction(approval)}){Text("Duyệt thao tác")}
+                  Button(enabled=enabled&&proposal==null&&computerGoal==null,onClick={prepareBackgroundAction(approval)}){Text(if(approval.action is PhoneAction.ComputerUse)"Duyệt phạm vi" else "Duyệt thao tác")}
                 }
               }}
               if(replaceTextAllowed&&answer.isNotBlank())TextButton(onClick={setResult(RESULT_OK,Intent().putExtra(Intent.EXTRA_PROCESS_TEXT,answer));finish()}){Text("Thay thế văn bản đã chọn")}
@@ -2275,15 +2326,21 @@ class AssistantActivity : ComponentActivity() {
         }
       }){Text("Tạo")}},dismissButton={TextButton(onClick={creativePending=null}){Text("Hủy")}})}
     computerGoal?.let{goal->
-      ComputerSetupDialog(goal,apps.map{it.component.substringBefore('/')}.toSet(),skillEnabled(Mode.SCREEN),
-        onDismiss={computerGoal=null},onStart={packages,query,vision->
-          computerGoal=null
-          startAdvancedComputer(goal,packages,query,vision)
+      val id=computerApprovalId
+      val action=id?.let(AgentBackground::phoneApproval)?.action as? PhoneAction.ComputerUse
+      val catalog=remember(goal,id){ComputerPolicy.catalog(this@AssistantActivity)}
+      ComputerSetupDialog(goal,catalog,skillEnabled(Mode.SCREEN),suggested=action?.apps.orEmpty(),initialQuery=action?.query.orEmpty(),
+        onDismiss={
+          if(id!=null)AgentBackground.resolvePhoneApproval(id,AgentBackground.PhoneOutcome("cancelled","Bạn đã hủy phạm vi; chưa thao tác.",true))
+          computerApprovalId=null;computerGoal=null
+        },onStart={packages,query,vision->
+          if(id!=null)startApprovedComputer(id,packages,query,vision)
+          else{computerGoal=null;startAdvancedComputer(goal,packages,query,vision)}
         })
     }
     computerResume?.let{task->
       AlertDialog(onDismissRequest={computerResume=null},title={Text("Tiếp tục Computer Use?")},
-        text={Text("Mimi sẽ quan sát mới trong "+ComputerPolicy.apps.getValue(task.packages[task.index])+
+        text={Text("Mimi sẽ quan sát mới trong "+ComputerPolicy.appName(this@AssistantActivity,task.packages[task.index])+
           ". Hãy kiểm tra màn hình nếu bước trước chưa rõ kết quả. Không tự phát lại lệnh cũ. "+
           (if(task.vision)"Vision có thể gửi ảnh màn hình app đã chọn đến DashScope. " else "")+
           "Có thể phát sinh phí API.")},
@@ -2445,6 +2502,7 @@ class AssistantActivity : ComponentActivity() {
                   }
                 }
               }
+              is PhoneAction.ComputerUse -> Text(action.goal)
               is PhoneAction.OpenSettings -> Text("Mở trang cài đặt: ${action.page}. Không tự thay đổi thiết lập.")
               is PhoneAction.Remind -> Text("Nhắc sau khoảng ${action.minutes} phút: ${action.label}." +
                 (if (action.daily) " Lặp khoảng 24 giờ sau mỗi lần chạy." else "") +
