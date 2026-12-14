@@ -21,6 +21,13 @@ class MimiCallAgentTest{
     event.put("arguments",JSONObject().put("question",7).toString())
     assertNull(MimiCallAgent.question(event))
   }
+  @Test fun statusToolDoesNotStartNewWorkOrExposeDraft(){
+    val event=JSONObject().put("name",MimiCallAgent.STATUS).put("call_id","status_1").put("arguments","{}")
+    assertTrue(MimiCallAgent.statusCall(event));assertNull(MimiCallAgent.question(event))
+    val payload=MimiCallAgent.statusOutput(listOf(MimiCallWork("x","Tin AI","Đang tổng hợp","unverified draft",evidence="Sơ bộ từ nguồn công khai")),"")
+    assertFalse(payload.contains("unverified draft"));assertTrue(payload.contains("Sơ bộ từ nguồn công khai"))
+    event.put("arguments","{\"question\":\"x\"}");assertFalse(MimiCallAgent.statusCall(event))
+  }
   @Test fun completedResponseRecoversToolArgumentsOnce(){
     val item=JSONObject().put("type","function_call").put("status","completed").put("call_id","a").put("name",MimiCallAgent.NAME).put("arguments",JSONObject().put("question","Tin tức AI").toString())
     val response=JSONObject().put("status","completed").put("output",org.json.JSONArray().put(item).put(item))

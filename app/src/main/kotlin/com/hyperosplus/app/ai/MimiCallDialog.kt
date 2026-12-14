@@ -49,6 +49,7 @@ import androidx.compose.ui.window.DialogProperties
                 }
                 Text(item.status,style=MaterialTheme.typography.bodySmall)
                 if(item.preview.isNotBlank())Text((if(item.finished)"Phản hồi: " else "Bản nháp: ")+item.preview,style=MaterialTheme.typography.bodySmall)
+                if(item.evidence.isNotBlank()&&!item.finished)Text(item.evidence,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
               }
             }
           }

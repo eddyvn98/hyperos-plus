@@ -147,7 +147,7 @@ internal object MimiLiveCall{
     return text.joinToString("\n").take(AiPolicy.MAX_TEXT)
   }
   suspend fun run(context:Context,config:AiConfig,workspace:String,instructions:String,control:MimiCallControl,
-    onStatus:(String)->Unit,onUser:(String)->Unit,onFinalUser:(String)->Unit,onAssistant:(String)->Unit,onPlaybackSpeed:(Float)->Unit={},onWorkStatus:(String)->Unit={},onWorkItems:(List<MimiCallWork>)->Unit={},onAgentTask:suspend (String,(MimiCallProgress)->Unit)->String={_,_->"Agent chưa được kết nối."},onTurn:suspend (MimiCallTurn)->Unit)=MimiVoiceEngine.exclusive{
+    onStatus:(String)->Unit,onUser:(String)->Unit,onFinalUser:(String)->Unit,onAssistant:(String)->Unit,onPlaybackSpeed:(Float)->Unit={},onWorkStatus:(String)->Unit={},onWorkItems:(List<MimiCallWork>)->Unit={},onWorkSnapshot:()->String={""},onAgentTask:suspend (String,(MimiCallProgress)->Unit)->String={_,_->"Agent chưa được kết nối."},onTurn:suspend (MimiCallTurn)->Unit)=MimiVoiceEngine.exclusive{
     coroutineScope{
       val model=MimiVoiceEngine.callModel(config.endpoint,workspace)
       val url=MimiVoiceEngine.endpoint(config,workspace,model)
@@ -268,7 +268,7 @@ internal object MimiLiveCall{
         val activeQuestions=linkedMapOf<String,String>()
         val toolJobs=mutableListOf<Job>()
         val work=linkedMapOf<String,MimiCallWork>()
-        var pendingSpeech:String?=null
+        val pendingSpeech=ArrayDeque<Pair<String,String>>()
         var lastSpokenAt=0L
         fun publishItems(){
           while(work.size>12){val key=work.values.firstOrNull{it.finished}?.id?:break;work.remove(key)}
@@ -277,22 +277,29 @@ internal object MimiLiveCall{
         fun publishProgress(callId:String,update:MimiCallProgress){
           val old=work[callId]?:return
           if(old.finished)return
-          work[callId]=old.copy(status=update.status,preview=update.preview)
+          work[callId]=old.copy(status=update.status,preview=update.preview,evidence=update.evidence)
           publishItems()
           onWorkStatus(if(runningTools.size>1)runningTools.size.toString()+" công việc · "+update.status else update.status)
-          if(old.status!=update.status||android.os.SystemClock.elapsedRealtime()-lastSpokenAt>=15_000)pendingSpeech=update.status
+          if(old.status!=update.status||android.os.SystemClock.elapsedRealtime()-lastSpokenAt>=15_000){
+            // Coalesce repeated updates per job, retain meaningful progress across concurrent jobs.
+            if(pendingSpeech.none{it.first==callId&&it.second==update.status}){
+              if(pendingSpeech.size>=8)pendingSpeech.removeFirst()
+              pendingSpeech.addLast(callId to update.status)
+            }
+          }
         }
         fun speakIfIdle(){
-          val message=pendingSpeech?:return
+          while(pendingSpeech.isNotEmpty()&&pendingSpeech.first().first !in runningTools)pendingSpeech.removeFirst()
+          val message=pendingSpeech.firstOrNull()?.second?:return
           val now=android.os.SystemClock.elapsedRealtime()
           if(userSpeaking||waitingUserResponse||activeResponse.isNotBlank()||continuationPending||
             queuedSound.get()>0||now-lastPcmWrite.get()<400||now-lastSpokenAt<2500||progressSpeech.speaking())return
-          if(progressSpeech.say(message,control.playbackSpeed.get())){pendingSpeech=null;lastSpokenAt=now}
+          if(progressSpeech.say(message,control.playbackSpeed.get())){pendingSpeech.removeFirst();lastSpokenAt=now}
         }
         val tickJob=launch{while(isActive){delay(350);events.send(JSONObject().put("type","mimi.tick"))}}
         fun flushResults(){
-          if(userSpeaking||waitingUserResponse||activeResponse.isNotBlank()||continuationPending||continuationTimedOut||results.isEmpty())return
-          progressSpeech.stop();pendingSpeech=null
+          if(userSpeaking||waitingUserResponse||activeResponse.isNotBlank()||continuationPending||continuationTimedOut||results.isEmpty()||queuedSound.get()>0||android.os.SystemClock.elapsedRealtime()-lastPcmWrite.get()<350)return
+          progressSpeech.stop();pendingSpeech.clear()
           while(results.isNotEmpty()){
             val (callId,result)=results.removeFirst()
             if(!ws.send(MimiCallAgent.output(callId,result).toString()))throw AiFailure("Không chuyển được kết quả agent vào cuộc gọi.")
@@ -302,6 +309,9 @@ internal object MimiLiveCall{
         }
         fun launchTool(event:JSONObject){
           val callId=event.optString("call_id")
+          if(MimiCallAgent.statusCall(event)){
+            results.addLast(callId to MimiCallAgent.statusOutput(work.values.toList(),onWorkSnapshot()));return
+          }
           val question=MimiCallAgent.question(event)
           if(question==null||runningTools.size>=4){
             results.addLast(callId to if(question==null)"Yêu cầu công cụ không hợp lệ." else "Đang có nhiều công việc.")
@@ -394,7 +404,7 @@ internal object MimiLiveCall{
                 val callId=event.optString("call_id");runningTools.remove(callId);activeQuestions.remove(callId)
                 val result=event.optString("result")
                 results.addLast(callId to result)
-                work[callId]?.let{work[callId]=it.copy(status="Agent đã phản hồi.",preview=result.take(1600),finished=true)};publishItems()
+                work[callId]?.let{work[callId]=it.copy(status="Agent đã phản hồi.",preview=result.take(1600),finished=true,evidence="")};publishItems()
                 onWorkStatus(if(runningTools.isEmpty())"Agent đã phản hồi." else "Còn "+runningTools.size+" công việc đang xử lý.")
                 flushResults()
               }

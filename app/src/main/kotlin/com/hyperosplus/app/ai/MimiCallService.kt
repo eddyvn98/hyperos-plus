@@ -104,7 +104,7 @@ internal class MimiCallService:Service(){
         onStatus={value->update(request){it.copy(status=value)}},onUser={value->update(request){it.copy(user=value)}},onFinalUser={},
         onAssistant={value->update(request){it.copy(assistant=value)}},onPlaybackSpeed={value->update(request){it.copy(actualSpeed=value)}},
         onWorkStatus={value->update(request){it.copy(workStatus=value)}},onWorkItems={value->update(request){it.copy(workItems=value)}},
-        onAgentTask={question,progress->bridge.run(question,progress)},
+        onWorkSnapshot=bridge::statusSnapshot,onAgentTask={question,progress->bridge.run(question,progress)},
         onTurn={turn->
           // A completed spoken turn is saved exactly once, serialized with chat writes/deletion.
           try{withContext(NonCancellable){
@@ -128,7 +128,7 @@ internal class MimiCallService:Service(){
     runCatching{wake?.let{if(it.isHeld)it.release()}};wake=null
     if(active===request){active=null;state=state.copy(running=false,status=message,muted=false,speaker=false,workStatus="")}
     if(instance===this)instance=null
-    token=null
+    token=null;job=null
     stopForeground(STOP_FOREGROUND_REMOVE);stopSelf()
   }
   override fun onDestroy(){

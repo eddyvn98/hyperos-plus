@@ -5,6 +5,7 @@ import kotlinx.coroutines.*
 
 /** Shared chat/voice task routing. No Activity or view is retained. */
 internal class MimiCallTaskBridge(private val context:Context,private val config:AiConfig,private val store:AgentWebHistoryStore){
+  fun statusSnapshot():String=AgentBackground.runs.values.take(12).joinToString("\n"){run->run.user.take(200)+" · "+MimiCallAgent.progress(run.status.ifBlank{run.mascot.label})}
   suspend fun run(question:String,progress:(MimiCallProgress)->Unit):String{
     val cfg=config
     val prefs=context.getSharedPreferences("agent_web_prefs",Context.MODE_PRIVATE)
@@ -34,6 +35,9 @@ internal class MimiCallTaskBridge(private val context:Context,private val config
     if(parent!=null)progress(MimiCallProgress(if(steer)"Đã gửi yêu cầu bổ sung cho công việc liên quan." else "Đang chờ kết quả công việc liên quan."))
     var last=""
     var lastPreview=""
+    var evidence=""
+    var lastEvidence=""
+    var checkedResearchAt=0L
     val started=android.os.SystemClock.elapsedRealtime()
     var reportedAt=started
     val publicLookup=ContextualWeb.requested(question)||route in setOf(AgentRoute.RESEARCH,AgentRoute.BROWSER,AgentRoute.BROWSER_AGENT,AgentRoute.WEB)
@@ -53,9 +57,19 @@ internal class MimiCallTaskBridge(private val context:Context,private val config
       val now=android.os.SystemClock.elapsedRealtime()
       // A call stays subscribed until it ends; no artificial ten-minute observation limit.
       val label=MimiCallAgent.progress(run.status.ifBlank{run.mascot.label})
+      if(route==AgentRoute.RESEARCH&&now-checkedResearchAt>=2000){
+        checkedResearchAt=now
+        // Only a persisted completed research sub-step with provider-returned source URLs.
+        val checkpoint=withContext(Dispatchers.IO){store.research(request.id)}
+        if(checkpoint!=null){
+          val findings=checkpoint.findings.filter{it.searched&&it.sources.isNotEmpty()}
+          val latest=findings.lastOrNull()
+          if(latest!=null)evidence="Sơ bộ "+findings.size+"/"+checkpoint.queries.size+" bước, chưa đối chiếu cuối: "+RichResponse.plain(latest.text).take(650)+"\nNguồn: "+latest.sources.take(3).joinToString(" · ")
+        }
+      }
       val preview=if(!publicLookup)RichResponse.plain(run.answer.take(1800)).take(800)else ""
-      if((label!=last&&now-reportedAt>=1000)||(preview!=lastPreview&&now-reportedAt>=2000)||now-reportedAt>=15_000){
-        progress(MimiCallProgress(label,preview));last=label;lastPreview=preview;reportedAt=now
+      if((label!=last&&now-reportedAt>=1000)||(preview!=lastPreview&&now-reportedAt>=2000)||evidence!=lastEvidence||now-reportedAt>=15_000){
+        progress(MimiCallProgress(label,preview,evidence));last=label;lastPreview=preview;lastEvidence=evidence;reportedAt=now
       }
       delay(350)
     }
