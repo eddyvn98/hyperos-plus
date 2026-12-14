@@ -286,7 +286,7 @@ class AssistantActivity : ComponentActivity() {
   private val callSpeaker get()=MimiCallService.state.speaker
   private var callSpeed by mutableStateOf(MimiVoicePreferences.DEFAULT_SPEED)
   private var callVoice by mutableStateOf(MimiVoicePreferences.DEFAULT_VOICE)
-  private var callOmniProgress by mutableStateOf(false)
+  private var callOmniProgress by mutableStateOf(true)
   private val callActualSpeed get()=MimiCallService.state.actualSpeed
   private fun updateCallSpeed(value:Float){callSpeed=MimiVoicePreferences.speed(value);MimiCallService.setSpeed(callSpeed);agentWebPrefs.edit().putFloat("call_speed",callSpeed).apply()}
   private fun updateCallVoice(value:String){callVoice=MimiVoicePreferences.voice(value);agentWebPrefs.edit().putString("call_voice",callVoice).apply()}
@@ -452,7 +452,7 @@ class AssistantActivity : ComponentActivity() {
     voiceDisclosureAccepted=agentWebPrefs.getBoolean("voice_disclosure_accepted",false)
     callSpeed=MimiVoicePreferences.speed(agentWebPrefs.getFloat("call_speed",MimiVoicePreferences.DEFAULT_SPEED))
     callVoice=MimiVoicePreferences.voice(agentWebPrefs.getString("call_voice",null))
-    callOmniProgress=agentWebPrefs.getBoolean("call_omni_progress",false)
+    callOmniProgress=agentWebPrefs.getBoolean("call_omni_progress",true)
     vault.load()?.let {
       key = it.key; endpoint = it.endpoint; visionModel = it.visionModel
       textModel = agentWebPrefs.getString("model", null) ?: it.textModel

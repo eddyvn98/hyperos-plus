@@ -17,7 +17,7 @@ import androidx.compose.ui.window.DialogProperties
 
 @Composable internal fun MimiCallDialog(status:String,user:String,assistant:String,muted:Boolean,speaker:Boolean,running:Boolean,canDelegate:Boolean,
   onMute:()->Unit,onSpeaker:()->Unit,onHangup:()->Unit,onMinimize:()->Unit,onDelegate:()->Unit,
-  speed:Float=MimiVoicePreferences.DEFAULT_SPEED,voice:String=MimiVoicePreferences.DEFAULT_VOICE,activeVoice:String=voice,actualSpeed:Float?=null,onSpeed:(Float)->Unit={},onVoice:(String)->Unit={},displayName:String="Mimi",avatar:ByteArray?=null,onRetry:(()->Unit)?=null,workStatus:String="",workItems:List<MimiCallWork> = emptyList(),omniProgress:Boolean=false,onOmniProgress:(Boolean)->Unit={}){
+  speed:Float=MimiVoicePreferences.DEFAULT_SPEED,voice:String=MimiVoicePreferences.DEFAULT_VOICE,activeVoice:String=voice,actualSpeed:Float?=null,onSpeed:(Float)->Unit={},onVoice:(String)->Unit={},displayName:String="Mimi",avatar:ByteArray?=null,onRetry:(()->Unit)?=null,workStatus:String="",workItems:List<MimiCallWork> = emptyList(),omniProgress:Boolean=true,onOmniProgress:(Boolean)->Unit={}){
   var settingsOpen by rememberSaveable{mutableStateOf(false)}
   val dismiss:()->Unit={if(settingsOpen)settingsOpen=false else onMinimize()}
   Dialog(onDismissRequest=dismiss,properties=DialogProperties(usePlatformDefaultWidth=false)){
@@ -103,7 +103,7 @@ import androidx.compose.ui.window.DialogProperties
   }
 }
 
-@Composable internal fun MimiCallSettingsDialog(speed:Float,voice:String,activeVoice:String,actualSpeed:Float?,onSpeed:(Float)->Unit,onVoice:(String)->Unit,onClose:()->Unit,omniProgress:Boolean=false,onOmniProgress:(Boolean)->Unit={}){
+@Composable internal fun MimiCallSettingsDialog(speed:Float,voice:String,activeVoice:String,actualSpeed:Float?,onSpeed:(Float)->Unit,onVoice:(String)->Unit,onClose:()->Unit,omniProgress:Boolean=true,onOmniProgress:(Boolean)->Unit={}){
   AlertDialog(onDismissRequest=onClose,title={Text("Cài đặt cuộc gọi")},text={
     Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
       Text("Tốc độ nói",style=MaterialTheme.typography.titleSmall)
@@ -121,7 +121,7 @@ import androidx.compose.ui.window.DialogProperties
       if(actualSpeed!=null&&actualSpeed!=speed)Text("Thiết bị đang phát "+MimiVoicePreferences.speedLabel(actualSpeed)+", chưa áp dụng tốc độ đã chọn.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)
       HorizontalDivider()
       Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
-        Column(Modifier.weight(1f)){Text("Giọng Omni cho tiến độ",style=MaterialTheme.typography.titleSmall);Text("Dùng cùng voice ID, thêm lượt API; tự chuyển về giọng ngoại tuyến nếu không hỗ trợ.",style=MaterialTheme.typography.bodySmall)}
+        Column(Modifier.weight(1f)){Text("Giọng Omni cho tiến độ",style=MaterialTheme.typography.titleSmall);Text("Đọc tiến độ và thông tin sơ bộ có nguồn bằng cùng voice ID. Có thêm lượt API; nếu lỗi, dùng giọng ngoại tuyến cho thông báo trạng thái.",style=MaterialTheme.typography.bodySmall)}
         Switch(checked=omniProgress,onCheckedChange=onOmniProgress)
       }
       HorizontalDivider()
