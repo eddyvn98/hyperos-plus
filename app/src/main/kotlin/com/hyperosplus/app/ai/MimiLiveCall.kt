@@ -79,7 +79,7 @@ internal object MimiLiveCall{
     val session=JSONObject().put("modalities",JSONArray().put("text").put("audio"))
       .put("voice",MimiVoicePreferences.voice(voice))
       .put("input_audio_transcription",JSONObject().put("model","qwen3-asr-flash-realtime"))
-      .put("instructions",(MimiCallAgent.INSTRUCTIONS+"\n"+instructions.take(10000)+"\nĐối thoại tự nhiên, phản hồi mỗi lượt nói bằng tiếng Việt, không đọc định dạng Markdown.").take(12500))
+      .put("instructions",(MimiCallAgent.INSTRUCTIONS+"\n"+instructions.take(10000)+"\nĐối thoại tự nhiên, phản hồi mỗi lượt nói bằng tiếng Việt, mặc định nói ngắn gọn như cuộc gọi, không đọc định dạng Markdown. Hiểu trực tiếp âm thanh; bản chép lời tự động có thể sai. Không suy diễn ngôn ngữ từ lỗi bản chép lời.").take(12500))
       .put("tools",MimiCallAgent.tools())
       .put("turn_detection",detection)
     if(modern){
@@ -161,10 +161,21 @@ internal object MimiLiveCall{
       val progressSpeech=MimiProgressSpeech(context)
       var player:MimiCallPlayback?=null
       var socket:WebSocket?=null
-      val events=Channel<JSONObject>(128)
+      val events=Channel<JSONObject>(1024)
       val pcm=Channel<ByteArray>(192)
-      val sound=Channel<Pair<Long,ByteArray>>(96)
+      // Bound by PCM bytes rather than chunk count: providers emit different chunk sizes.
+      val sound=Channel<Pair<Long,ByteArray>>(Channel.UNLIMITED)
       val queuedSound=java.util.concurrent.atomic.AtomicInteger(0)
+      val queuedBytes=java.util.concurrent.atomic.AtomicInteger(0)
+      fun releaseSound(bytes:ByteArray){queuedBytes.addAndGet(-bytes.size);queuedSound.decrementAndGet()}
+      fun queueSound(epoch:Long,bytes:ByteArray):Boolean{
+        if(bytes.isEmpty()||bytes.size%2!=0||bytes.size>8*1024*1024)return false
+        if(queuedBytes.addAndGet(bytes.size)>8*1024*1024){queuedBytes.addAndGet(-bytes.size);return false}
+        queuedSound.incrementAndGet()
+        if(sound.trySend(epoch to bytes).isSuccess)return true
+        releaseSound(bytes);return false
+      }
+      fun clearQueuedSound(){while(true){val item=sound.tryReceive().getOrNull()?:break;releaseSound(item.second)}}
       val lastPcmWrite=java.util.concurrent.atomic.AtomicLong(0)
       val ready=CompletableDeferred<Unit>()
       val configured=AtomicBoolean(false)
@@ -230,7 +241,7 @@ internal object MimiLiveCall{
               if(actual!=lastReported){lastReported=actual;withContext(Dispatchers.Main.immediate){onPlaybackSpeed(actual)}}
               if(n==0)delay(8)else{offset+=n;lastPcmWrite.set(android.os.SystemClock.elapsedRealtime());if(firstPlayback.complete(Unit))android.util.Log.i("MimiLiveCall","First PCM accepted by AudioTrack")}
             }
-            }finally{queuedSound.decrementAndGet()}
+            }finally{releaseSound(bytes)}
           }
         }
         val routeJob=launch{
@@ -254,6 +265,7 @@ internal object MimiLiveCall{
         val pending=linkedMapOf<String,String>()
         val committedUsers=ArrayDeque<String>()
         var activeResponse=""
+        var audioSkippedResponse=""
         var userSpeaking=false
         var waitingUserResponse=false
         var continuationPending=false
@@ -313,9 +325,7 @@ internal object MimiLiveCall{
           if(useCloud){
             val cached=cloudCache[message]
             if(cached!=null){
-              queuedSound.incrementAndGet()
-              if(sound.trySend(playback.generation() to cached).isSuccess){pendingSpeech.removeFirst();lastSpokenAt=now}
-              else queuedSound.decrementAndGet()
+              if(queueSound(playback.generation(),cached)){pendingSpeech.removeFirst();lastSpokenAt=now}
               return
             }
             if(cloudAttempts.size<16&&cloudAttempts.add(message)){
@@ -333,7 +343,7 @@ internal object MimiLiveCall{
           if(message.startsWith(MimiCallAgent.PRELIMINARY)){pendingSpeech.removeFirst();return}
           if(progressSpeech.say(message,control.playbackSpeed.get())){pendingSpeech.removeFirst();lastSpokenAt=now}
         }
-        val tickJob=launch{while(isActive){delay(350);events.send(JSONObject().put("type","mimi.tick"))}}
+        val tickJob=launch{while(isActive){delay(350);events.trySend(JSONObject().put("type","mimi.tick"))}}
         fun flushResults(){
           if(userSpeaking||waitingUserResponse||activeResponse.isNotBlank()||continuationPending||continuationTimedOut||results.isEmpty()||queuedSound.get()>0||android.os.SystemClock.elapsedRealtime()-lastPcmWrite.get()<350)return
           progressSpeech.stop();cancelCloud();pendingSpeech.removeAll{it.first !in runningTools}
@@ -396,7 +406,7 @@ internal object MimiLiveCall{
               "input_audio_buffer.speech_started"->{
                 userSpeaking=true;waitingUserResponse=false;progressSpeech.stop();cancelCloud()
                 if(activeResponse.isNotBlank())interrupted.add(activeResponse)
-                playback.interrupt()
+                playback.interrupt();clearQueuedSound()
                 onFinalUser("");onUser("")
                 onStatus("Đang nghe")
               }
@@ -413,6 +423,7 @@ internal object MimiLiveCall{
               "response.created"->{
                 progressSpeech.stop();cancelCloud();waitingUserResponse=false
                 activeResponse=event.optJSONObject("response")?.optString("id").orEmpty()
+                audioSkippedResponse=""
                 if(activeResponse.isNotBlank()){
                   if(continuationPending||continuationTimedOut&&committedUsers.isEmpty()){toolResponses.add(activeResponse);continuationPending=false;continuationTimedOut=false}
                   else{responseUsers[activeResponse]=committedUsers.removeFirstOrNull().orEmpty();responseOwners[activeResponse]=ContinuousTimeline.owner()}
@@ -462,8 +473,11 @@ internal object MimiLiveCall{
                 if(audio.isNotEmpty()){
                   if(firstAudio.complete(Unit))android.util.Log.i("MimiLiveCall","First response.audio.delta received")
                   onStatus("Mimi đang nói")
-                  queuedSound.incrementAndGet()
-                  if(!sound.trySend(playback.generation() to audio).isSuccess){queuedSound.decrementAndGet();throw AiFailure("Bộ đệm loa quá tải.")}
+                  if(id!=audioSkippedResponse&&!queueSound(playback.generation(),audio)){
+                    audioSkippedResponse=id
+                    playback.interrupt();clearQueuedSound()
+                    onStatus("Lượt âm thanh quá dài; vẫn giữ cuộc gọi và hiển thị nội dung.")
+                  }
                 }
               }
               "response.audio_transcript.delta"->if(id==activeResponse&&id !in interrupted){
@@ -484,7 +498,7 @@ internal object MimiLiveCall{
                   if(text.isNotBlank()){onAssistant(text);if(rid in responseUsers&&rid !in toolResponses){pending[rid]=text;saveIfReady(rid)}}
                 }
                 if(response.optString("status")=="failed")throw AiFailure(providerError(response.optJSONObject("status_details")?:JSONObject(),"tạo phản hồi"))
-                if(activeResponse==rid){activeResponse="";continuationTimedOut=false;phase.set("nhận giọng nói");onStatus("Đang nghe")}
+                if(activeResponse==rid){activeResponse="";continuationTimedOut=false;phase.set("nhận giọng nói");onStatus(if(audioSkippedResponse==rid)"Lượt âm thanh bị gián đoạn · bạn có thể nói tiếp" else if(queuedSound.get()>0)"Mimi đang nói" else "Đang nghe")}
                 if(response.optString("status")=="completed"&&rid !in interrupted)pendingCalls.remove(rid)?.forEach{launchTool(it)}else pendingCalls.remove(rid)
                 flushResults()
               }
@@ -493,7 +507,7 @@ internal object MimiLiveCall{
         }
         try{sendJob.join();onStatus("Đã kết thúc")}
         finally{
-          tickJob.cancel();cancelCloud();toolJobs.forEach{it.cancel()};control.stop();ws.cancel();events.cancel();sound.cancel();pcm.cancel()
+          tickJob.cancel();cancelCloud();toolJobs.forEach{it.cancel()};control.stop();ws.cancel();events.cancel();clearQueuedSound();sound.cancel();pcm.cancel()
           receive.cancel();playJob.cancel();routeJob.cancel();input.cancel();failJob.cancel();audioWatch.cancel()
         }
       }finally{
