@@ -124,4 +124,11 @@ class ContinuousTimelineTest{
     assertTrue(PhoneAction.DraftEmail("a@example.invalid","Draft","Synthetic").allowsDirectHandoff())
     assertFalse(PhoneAction.ComputerUse("Open Gmail",listOf("Gmail")).allowsDirectHandoff())
   }
+  @Test fun callOwnersAreDistinctFromWorkAndEvents(){
+    val call=ContinuousTimeline.callOwner(123456L)
+    assertTrue(ContinuousTimeline.isCall(call))
+    assertFalse(ContinuousTimeline.isWork(call))
+    assertFalse(ContinuousTimeline.isEvent(call))
+    assertTrue(ContinuousTimeline.time(call,0L)>=123456L)
+  }
 }

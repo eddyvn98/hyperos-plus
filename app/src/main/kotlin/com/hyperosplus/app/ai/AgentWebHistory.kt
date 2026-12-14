@@ -296,11 +296,24 @@ internal class AgentWebHistoryStore(context: Context) {
     val active=requested?.let{get(database,it)}?:get(database,ContinuousTimeline.MAIN)?:ContinuousTimeline.main()
     Startup(loaded,active)
   }
+  suspend fun callHistoryPage(before:TimelineRow?=null,limit:Int=ContinuousTimeline.PAGE):List<TimelineRow> = mutex.withLock{
+    val database=db()
+    val filters=mutableListOf("k.owner LIKE 'mimi_call_%'","k.complete=1");val args=mutableListOf<String>()
+    if(before!=null){
+      filters.add("(k.at<CAST(? AS INTEGER) OR (k.at=CAST(? AS INTEGER) AND (k.owner<? OR (k.owner=? AND k.pos<CAST(? AS INTEGER)))))")
+      args.add(before.at.toString());args.add(before.at.toString());args.add(before.owner);args.add(before.owner);args.add(before.position.toString())
+    }
+    args.add(limit.coerceIn(1,100).toString())
+    val sql="SELECT k.owner,k.pos,t.user_text,t.assistant_text,COALESCE(t.web_query,''),k.at,k.complete,k.answered FROM timeline_keys k JOIN turns t ON t.session_id=k.owner AND t.position=k.pos WHERE "+filters.joinToString(" AND ")+" ORDER BY k.at DESC,k.owner DESC,k.pos DESC LIMIT ?"
+    database.rawQuery(sql,args.toTypedArray()).use{c->
+      buildList{while(c.moveToNext())add(TimelineRow(c.getString(0),c.getInt(1),c.getString(2),c.getString(3),c.getString(4),c.getLong(5),c.getInt(6)!=0,c.getLong(7)))}
+    }
+  }
   /** Legacy turns lack timestamps; their old session update time is the ordering hint. */
   suspend fun timelinePage(before:TimelineRow?=null,query:String="",limit:Int=ContinuousTimeline.PAGE):List<TimelineRow> = mutex.withLock{
     val database=db()
     val union="SELECT k.owner AS owner,k.pos AS pos,CASE WHEN k.complete=1 THEN t.user_text ELSE s.active_user END AS user,CASE WHEN k.complete=1 THEN t.assistant_text ELSE s.active_answer END AS answer,COALESCE(t.web_query,'') AS web,k.at AS at,k.complete AS complete,k.answered AS answered FROM timeline_keys k JOIN sessions s ON s.id=k.owner LEFT JOIN turns t ON t.session_id=k.owner AND t.position=k.pos"
-    val filters=mutableListOf<String>();val args=mutableListOf<String>()
+    val filters=mutableListOf("owner NOT LIKE 'mimi_call_%'");val args=mutableListOf<String>()
     if(before!=null){
       filters.add("(at<CAST(? AS INTEGER) OR (at=CAST(? AS INTEGER) AND (owner<? OR (owner=? AND pos<CAST(? AS INTEGER)))))")
       args.add(before.at.toString());args.add(before.at.toString());args.add(before.owner);args.add(before.owner);args.add(before.position.toString())
@@ -325,7 +338,7 @@ internal class AgentWebHistoryStore(context: Context) {
     val database=db()
     val user="CASE WHEN k.complete=1 THEN t.user_text ELSE s.active_user END"
     val answer="CASE WHEN k.complete=1 THEN t.assistant_text ELSE s.active_answer END"
-    val filters=mutableListOf("COALESCE(f.hidden,0)=0");val args=mutableListOf<String>()
+    val filters=mutableListOf("COALESCE(f.hidden,0)=0","e.owner NOT LIKE 'mimi_call_%'");val args=mutableListOf<String>()
     if(pinnedOnly)filters.add("f.pinned=1")
     if(through!=null){
       filters.add("(e.event_at,e.owner,e.pos,e.role)<=(SELECT event_at,owner,pos,role FROM message_events WHERE owner=? AND pos=? AND role=?)")
@@ -494,7 +507,7 @@ internal class AgentWebHistoryStore(context: Context) {
     db().rawQuery(sql,args).use{c->buildList{while(c.moveToNext())add(MimiMediaInfo(c.getString(0),c.getInt(1),c.getString(2),c.getString(3),c.getString(4),c.getInt(5),c.getLong(6)))}}
   }
   suspend fun mediaBytes(info:MimiMediaInfo):ByteArray=mutex.withLock{
-    require(info.size in 1..(if(info.kind=="file")MimiMessagePolicy.ORIGINAL_MAX else 4_000_000))
+    require(info.size in 1..(if(info.kind=="file"||info.kind=="video")MimiMessagePolicy.ORIGINAL_MAX else 4_000_000))
     val out=java.io.ByteArrayOutputStream(info.size)
     db().rawQuery("SELECT data FROM message_media_chunks WHERE owner=? AND pos=? AND kind=? ORDER BY part",arrayOf(info.owner,info.position.toString(),info.kind)).use{c->
       while(c.moveToNext()){val bytes=c.getBlob(0);check(out.size()+bytes.size<=info.size);out.write(bytes)}

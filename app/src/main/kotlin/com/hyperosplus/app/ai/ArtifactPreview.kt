@@ -25,21 +25,46 @@ import java.io.File
 @Composable internal fun LocalVideoPreview(file:File){
   var play by remember(file){mutableStateOf(false)}
   var playbackError by remember(file){mutableStateOf(false)}
+  var speed by remember(file){mutableStateOf(1f)}
+  var loop by remember(file){mutableStateOf(false)}
+  var speedMenu by remember(file){mutableStateOf(false)}
+  var mediaPlayer by remember(file){mutableStateOf<android.media.MediaPlayer?>(null)}
   val owner=LocalLifecycleOwner.current
   DisposableEffect(owner,file){
-    val observer=LifecycleEventObserver{_,event->if(event==Lifecycle.Event.ON_PAUSE||event==Lifecycle.Event.ON_STOP)play=false}
+    val observer=LifecycleEventObserver{_,event->if(event==Lifecycle.Event.ON_PAUSE||event==Lifecycle.Event.ON_STOP){play=false;mediaPlayer=null}}
     owner.lifecycle.addObserver(observer)
-    onDispose{owner.lifecycle.removeObserver(observer)}
+    onDispose{owner.lifecycle.removeObserver(observer);mediaPlayer=null}
+  }
+  LaunchedEffect(mediaPlayer,speed,loop){
+    val mp=mediaPlayer?:return@LaunchedEffect
+    try{mp.isLooping=loop;mp.playbackParams=mp.playbackParams.setSpeed(speed)}catch(_:Exception){}
   }
   if(playbackError)Text("Không phát được video này.",color=MaterialTheme.colorScheme.error)
   if(!play)OutlinedButton(onClick={playbackError=false;play=true},modifier=Modifier.fillMaxWidth()){Text("Phát video")}
-  else AndroidView(factory={ctx->VideoView(ctx).apply{
-    setVideoPath(file.absolutePath)
-    setMediaController(MediaController(ctx).also{it.setAnchorView(this)})
-    setOnPreparedListener{start()}
-    setOnCompletionListener{play=false}
-    setOnErrorListener{_,_,_->playbackError=true;play=false;true}
-  }},modifier=Modifier.fillMaxWidth().height(220.dp),onRelease={it.stopPlayback()})
+  else Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(4.dp)){
+    AndroidView(factory={ctx->VideoView(ctx).apply{
+      setVideoPath(file.absolutePath)
+      setMediaController(MediaController(ctx).also{it.setAnchorView(this)})
+      setOnPreparedListener{mp->
+        mediaPlayer=mp
+        try{mp.isLooping=loop;mp.playbackParams=mp.playbackParams.setSpeed(speed)}catch(_:Exception){}
+        start()
+      }
+      setOnCompletionListener{if(!loop){play=false;mediaPlayer=null}}
+      setOnErrorListener{_,_,_->playbackError=true;play=false;mediaPlayer=null;true}
+    }},modifier=Modifier.fillMaxWidth().height(220.dp),onRelease={mediaPlayer=null;it.stopPlayback()})
+    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+      Box{
+        TextButton(onClick={speedMenu=true}){Text("Tốc độ: "+speed.toString().removeSuffix(".0")+"×")}
+        DropdownMenu(expanded=speedMenu,onDismissRequest={speedMenu=false}){
+          listOf(0.2f to "0.2× Rất chậm",0.5f to "0.5× Chậm",1f to "1× Thường",1.5f to "1.5× Nhanh",2f to "2× Rất nhanh").forEach{(v,label)->
+            DropdownMenuItem(text={Text(label)},onClick={speed=v;speedMenu=false})
+          }
+        }
+      }
+      TextButton(onClick={loop=!loop}){Text(if(loop)"Lặp lại: Bật" else "Lặp lại: Tắt")}
+    }
+  }
 }
 @Composable internal fun ArtifactPreview(artifact:LocalArtifact){
   val ctx=LocalContext.current

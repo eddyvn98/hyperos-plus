@@ -430,7 +430,7 @@ internal object MimiLiveCall{
                 audioSkippedResponse="";waitingPlaybackTail=false
                 if(activeResponse.isNotBlank()){
                   if(continuationPending||continuationTimedOut&&committedUsers.isEmpty()){toolResponses.add(activeResponse);continuationPending=false;continuationTimedOut=false}
-                  else{responseUsers[activeResponse]=committedUsers.removeFirstOrNull().orEmpty();responseOwners[activeResponse]=ContinuousTimeline.owner()}
+                  else{responseUsers[activeResponse]=committedUsers.removeFirstOrNull().orEmpty();responseOwners[activeResponse]=ContinuousTimeline.callOwner()}
                 }
                 phase.set("tạo phản hồi");spoken.clear();onAssistant("");onStatus("Mimi đang trả lời")
               }

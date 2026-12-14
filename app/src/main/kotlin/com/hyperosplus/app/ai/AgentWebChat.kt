@@ -509,6 +509,16 @@ private fun MarkdownInline(
               }
             } else append(token)
           }
+          token.startsWith("https://") -> {
+            val clean = token.trimEnd('.', ',', ';', ':', '!', '?', ')', ']')
+            val trail = token.removePrefix(clean)
+            if (RichResponse.linksafe(clean)) withLink(LinkAnnotation.Url(clean)) {
+              withStyle(SpanStyle(color = linkColor, textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline)) {
+                append(clean)
+              }
+            } else append(clean)
+            if (trail.isNotEmpty()) appendInline(trail, fontWeight, fontStyle)
+          }
           token.startsWith("*") -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(token.removeSurrounding("*")) }
           else -> append(token)
         }
@@ -524,8 +534,27 @@ private fun AnnotatedString.Builder.appendInline(text: String, weight: FontWeigh
   withStyle(SpanStyle(fontWeight = weight, fontStyle = style)) { append(text) }
 }
 
-private val AGENTWEB_INLINE = Regex("(\\*\\*[^*]+\\*\\*|\\*[^*\\n]+\\*|`[^`\\n]+`|\\[[^]\\n]+]\\(https://[^)\\s]+\\))")
+private val AGENTWEB_INLINE = Regex("(\\*\\*[^*]+\\*\\*|\\*[^*\\n]+\\*|`[^`\\n]+`|\\[[^]\\n]+]\\(https://[^)\\s]+\\)|https://[^\\s<>]+)")
 private val AGENTWEB_LINK = Regex("\\[([^]]+)]\\((https://[^)\\s]+)\\)")
+private val BARE_URL_REGEX = Regex("https://[^\\s<>]+")
+
+internal fun linkifiedText(text: String, linkColor: androidx.compose.ui.graphics.Color): AnnotatedString = buildAnnotatedString {
+  var cursor = 0
+  BARE_URL_REGEX.findAll(text).forEach { match ->
+    append(text.substring(cursor, match.range.first))
+    val token = match.value
+    val clean = token.trimEnd('.', ',', ';', ':', '!', '?', ')', ']')
+    val trail = token.removePrefix(clean)
+    if (RichResponse.linksafe(clean)) withLink(LinkAnnotation.Url(clean)) {
+      withStyle(SpanStyle(color = linkColor, textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline)) {
+        append(clean)
+      }
+    } else append(clean)
+    if (trail.isNotEmpty()) append(trail)
+    cursor = match.range.last + 1
+  }
+  append(text.substring(cursor))
+}
 
 internal fun parseAgentWebMarkdown(text: String,streaming:Boolean=false): List<MarkdownBlock> {
   val result = mutableListOf<MarkdownBlock>()

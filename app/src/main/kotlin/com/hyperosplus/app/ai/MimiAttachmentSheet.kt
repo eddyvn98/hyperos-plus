@@ -41,14 +41,43 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 
-internal data class MimiRecentItem(val uri:Uri,val name:String,val mime:String,val size:Long,val date:Long,val video:Boolean=false)
+internal data class MimiRecentItem(val uri:Uri,val name:String,val mime:String,val size:Long,val date:Long,val video:Boolean=false,val bucket:String="")
 internal object MimiRecents{
-  suspend fun page(context:Context,files:Boolean,offset:Int):List<MimiRecentItem> = withContext(Dispatchers.IO){
+  suspend fun albums(context:Context):List<String> = withContext(Dispatchers.IO){
+    val collection=MediaStore.Files.getContentUri("external")
+    val columns=arrayOf("bucket_display_name","media_type")
+    val args=Bundle().apply{
+      putString(ContentResolver.QUERY_ARG_SQL_SELECTION,"media_type IN (1,3)")
+      putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER,"date_modified DESC")
+      putInt(ContentResolver.QUERY_ARG_LIMIT,1500)
+    }
+    try{
+      context.contentResolver.query(collection,columns,args,null)?.use{cursor->
+        val buckets=linkedSetOf<String>()
+        var hasVideo=false
+        while(cursor.moveToNext()&&buckets.size<60){
+          val b=runCatching{cursor.getString(0)}.getOrNull().orEmpty()
+          if(b.isNotBlank())buckets.add(b)
+          if(cursor.getInt(1)==3)hasVideo=true
+        }
+        buildList{add("Tất cả");if(hasVideo)add("Tất cả video");addAll(buckets.sorted())}
+      }?:listOf("Tất cả")
+    }catch(e:CancellationException){throw e}catch(_:Exception){listOf("Tất cả")}
+  }
+
+  suspend fun page(context:Context,files:Boolean,offset:Int,album:String?=null):List<MimiRecentItem> = withContext(Dispatchers.IO){
     val collection=if(files)MediaStore.Downloads.EXTERNAL_CONTENT_URI else MediaStore.Files.getContentUri("external")
-    val selection=if(files)"mime_type LIKE 'text/%' OR mime_type LIKE 'image/%' OR mime_type IN ('application/pdf','video/mp4','application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')" else "media_type IN (1,3)"
-    val columns=arrayOf("_id","_display_name","mime_type","_size","date_modified")
+    val selection=when{
+      files->"mime_type LIKE 'text/%' OR mime_type LIKE 'image/%' OR mime_type IN ('application/pdf','video/mp4','application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')"
+      album=="Tất cả video"->"media_type = 3"
+      !album.isNullOrBlank()&&album!="Tất cả"->"media_type IN (1,3) AND bucket_display_name = ?"
+      else->"media_type IN (1,3)"
+    }
+    val selectionArgs=if(!files&&!album.isNullOrBlank()&&album!="Tất cả"&&album!="Tất cả video")arrayOf(album) else null
+    val columns=arrayOf("_id","_display_name","mime_type","_size","date_modified","bucket_display_name")
     val args=Bundle().apply{
       putString(ContentResolver.QUERY_ARG_SQL_SELECTION,selection)
+      if(selectionArgs!=null)putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS,selectionArgs)
       putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER,"date_modified DESC, _id DESC")
       putInt(ContentResolver.QUERY_ARG_LIMIT,90);putInt(ContentResolver.QUERY_ARG_OFFSET,offset)
     }
@@ -59,7 +88,8 @@ internal object MimiRecents{
           val id=cursor.getLong(0)
           val video=mime.startsWith("video/")
           val uri=if(files)ContentUris.withAppendedId(collection,id)else ContentUris.withAppendedId(if(video)MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI,id)
-          add(MimiRecentItem(uri,cursor.getString(1).orEmpty().ifBlank{"Tệp"},mime,cursor.getLong(3),cursor.getLong(4),video))
+          val bucket=runCatching{cursor.getString(5)}.getOrNull().orEmpty()
+          add(MimiRecentItem(uri,cursor.getString(1).orEmpty().ifBlank{"Tệp"},mime,cursor.getLong(3),cursor.getLong(4),video,bucket))
         }}
       }?:emptyList()
     }catch(e:CancellationException){throw e}catch(_:Exception){emptyList()}
@@ -67,14 +97,18 @@ internal object MimiRecents{
 }
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun MimiAttachmentSheet(canMedia:Boolean,canFiles:Boolean,canDocuments:Boolean,permissionRevision:Int,onPermission:()->Unit,onCamera:()->Unit,
-  onSystemGallery:()->Unit,onSystemFiles:()->Unit,onSelect:(List<MimiRecentItem>)->Unit,onDismiss:()->Unit,liveCamera:Boolean=true){
+  onSystemGallery:()->Unit,onSystemFiles:()->Unit,onSelect:(List<MimiRecentItem>)->Unit,onDismiss:()->Unit,liveCamera:Boolean=true,onCaption:((String)->Unit)?=null){
   val context=LocalContext.current
   var files by remember{mutableStateOf(!canMedia&&canFiles)}
   var selected by remember{mutableStateOf(emptyList<MimiRecentItem>())}
-  var data by remember(files,permissionRevision){mutableStateOf(emptyList<MimiRecentItem>())}
-  var offset by remember(files,permissionRevision){mutableStateOf(0)}
-  var more by remember(files,permissionRevision){mutableStateOf(true)}
-  var loading by remember(files,permissionRevision){mutableStateOf(false)}
+  var album by remember(files,permissionRevision){mutableStateOf("Tất cả")}
+  var albumMenu by remember{mutableStateOf(false)}
+  var caption by remember{mutableStateOf("")}
+  var allAlbums by remember(files,permissionRevision){mutableStateOf(listOf("Tất cả"))}
+  var data by remember(files,permissionRevision,album){mutableStateOf(emptyList<MimiRecentItem>())}
+  var offset by remember(files,permissionRevision,album){mutableStateOf(0)}
+  var more by remember(files,permissionRevision,album){mutableStateOf(true)}
+  var loading by remember(files,permissionRevision,album){mutableStateOf(false)}
   // All vertical gestures resize the same panel. A full panel scrolls its list first on downward drag.
   var heightFraction by remember{mutableFloatStateOf(.53f)}
   val expanded=heightFraction>=.9f
@@ -113,10 +147,13 @@ internal object MimiRecents{
       return Velocity.Zero
     }
   }}
-  LaunchedEffect(files,permissionRevision,offset){
+  LaunchedEffect(files,permissionRevision){
+    if(!files)allAlbums=MimiRecents.albums(context)
+  }
+  LaunchedEffect(files,permissionRevision,album,offset){
     if(!more)return@LaunchedEffect
     loading=true
-    try{val page=MimiRecents.page(context,files,offset);data=(data+page).distinctBy{it.uri};more=page.size==90}
+    try{val page=MimiRecents.page(context,files,offset,if(files)null else album);data=(data+page).distinctBy{it.uri};more=page.size==90}
     finally{loading=false}
   }
   val grid=rememberLazyGridState()
@@ -140,8 +177,27 @@ internal object MimiRecents{
       Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(heightFraction).testTag("attachment-sheet").nestedScroll(nested).draggable(drag,Orientation.Vertical,onDragStopped={velocity->settle(velocity)}),shape=androidx.compose.foundation.shape.RoundedCornerShape(topStart=24.dp,topEnd=24.dp)){
         Column(Modifier.fillMaxSize().padding(bottom=8.dp)){
           Box(Modifier.fillMaxWidth().height(28.dp),contentAlignment=Alignment.Center){Box(Modifier.width(36.dp).height(4.dp).background(MaterialTheme.colorScheme.outlineVariant,androidx.compose.foundation.shape.CircleShape))}
+      val albums=remember(allAlbums,data){
+        if(allAlbums.size>1)allAlbums
+        else{
+          val buckets=data.mapNotNull{it.bucket.takeIf{b->b.isNotBlank()}}.distinct().sorted()
+          buildList{add("Tất cả");if(data.any{it.video})add("Tất cả video");addAll(buckets)}
+        }
+      }
+      val visibleGallery=data
       Row(Modifier.fillMaxWidth().padding(horizontal=12.dp).testTag("attachment-header"),verticalAlignment=Alignment.CenterVertically){
-        Text(if(files)"Chọn file" else "Bộ sưu tập",Modifier.weight(1f),style=MaterialTheme.typography.titleLarge)
+        if(files)Text("Chọn file",Modifier.weight(1f),style=MaterialTheme.typography.titleLarge)
+        else Box(Modifier.weight(1f)){
+          TextButton(onClick={albumMenu=true},contentPadding=PaddingValues(horizontal=4.dp)){
+            Text(if(album=="Tất cả")"Bộ sưu tập" else album,style=MaterialTheme.typography.titleLarge,maxLines=1,overflow=TextOverflow.Ellipsis)
+            Icon(Icons.Default.ArrowDropDown,contentDescription="Chọn album")
+          }
+          DropdownMenu(expanded=albumMenu,onDismissRequest={albumMenu=false}){
+            albums.forEach{name->
+              DropdownMenuItem(text={Text(name)},onClick={album=name;albumMenu=false})
+            }
+          }
+        }
         if(!files)IconButton(enabled=canMedia,onClick=onSystemGallery){Icon(Icons.Default.PhotoLibrary,"Mở bộ sưu tập hệ thống")}
         IconButton(onClick={heightFraction=if(expanded).53f else .96f}){Icon(if(expanded)Icons.Default.ExpandMore else Icons.Default.ExpandLess,if(expanded)"Thu gọn" else "Mở toàn màn hình")}
       }
@@ -158,12 +214,19 @@ internal object MimiRecents{
       }else{
         LazyVerticalGrid(columns=GridCells.Fixed(3),state=grid,modifier=Modifier.weight(1f).testTag("attachment-gallery-grid"),horizontalArrangement=Arrangement.spacedBy(2.dp),verticalArrangement=Arrangement.spacedBy(2.dp)){
           item{MimiCameraTile(canMedia,liveCamera,onCamera)}
-          items(data,key={it.uri.toString()}){item->MimiRecentPhoto(item,selected.indexOfFirst{it.uri==item.uri}+1){toggle(item)}}
+          items(visibleGallery,key={it.uri.toString()}){item->MimiRecentPhoto(item,selected.indexOfFirst{it.uri==item.uri}+1){toggle(item)}}
           if(data.isEmpty()&&!loading)item(span={GridItemSpan(maxLineSpan)}){Column(Modifier.padding(12.dp)){Text("Cho phép xem ảnh gần đây hoặc chọn trực tiếp từ bộ sưu tập.");TextButton(onClick=onPermission,enabled=canMedia){Text("Cho phép xem ảnh")}}}
           if(loading)item(span={GridItemSpan(maxLineSpan)}){LinearProgressIndicator(Modifier.fillMaxWidth())}
         }
       }
-      if(selected.isNotEmpty())Button(onClick={onSelect(selected)},enabled=canMedia||canDocuments,modifier=Modifier.fillMaxWidth().padding(horizontal=12.dp)){Text("Thêm "+selected.size+" mục")}
+      if(selected.isNotEmpty()){
+        if(onCaption!=null)OutlinedTextField(
+          value=caption,onValueChange={caption=it.take(500)},singleLine=true,
+          placeholder={Text("Thêm chú thích…")},
+          modifier=Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=4.dp)
+        )
+        Button(onClick={if(caption.isNotBlank())onCaption?.invoke(caption.trim());onSelect(selected)},enabled=canMedia||canDocuments,modifier=Modifier.fillMaxWidth().padding(horizontal=12.dp)){Text("Thêm "+selected.size+" mục")}
+      }
       Row(Modifier.fillMaxWidth().padding(horizontal=12.dp).testTag("attachment-tabs"),horizontalArrangement=Arrangement.SpaceEvenly,verticalAlignment=Alignment.CenterVertically){
         FilterChip(selected=!files,onClick={files=false},enabled=canMedia,label={Text("Bộ sưu tập")},leadingIcon={Icon(Icons.Default.Image,null,Modifier.size(18.dp))})
         FilterChip(selected=files,onClick={files=true},enabled=canFiles,label={Text("Files")},leadingIcon={Icon(Icons.Default.Folder,null,Modifier.size(18.dp))})

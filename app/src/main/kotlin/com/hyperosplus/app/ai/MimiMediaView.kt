@@ -16,7 +16,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material3.*
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
@@ -31,28 +38,67 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 
 @Composable internal fun MimiMediaTile(info:MimiMediaInfo,store:AgentWebHistoryStore,onOpen:()->Unit){
+  val base=MimiMessagePolicy.imageKindBase(info.kind)
   val thumb by produceState<android.graphics.Bitmap?>(null,info){
-    if(MimiMessagePolicy.isImageKind(info.kind))value=try{withContext(Dispatchers.IO){val bytes=store.mediaBytes(info);BitmapFactory.decodeByteArray(bytes,0,bytes.size,BitmapFactory.Options().apply{inSampleSize=4})}}catch(e:CancellationException){throw e}catch(_:Exception){null}
+    if(base=="image")value=try{withContext(Dispatchers.IO){val bytes=store.mediaBytes(info);BitmapFactory.decodeByteArray(bytes,0,bytes.size,BitmapFactory.Options().apply{inSampleSize=4})}}catch(e:CancellationException){throw e}catch(_:Exception){null}
   }
-  Surface(shape=MaterialTheme.shapes.medium,color=MaterialTheme.colorScheme.surfaceVariant,modifier=Modifier.fillMaxWidth()){
-    Column(Modifier.padding(8.dp)){
-      thumb?.let{Image(it.asImageBitmap(),info.name,Modifier.fillMaxWidth().heightIn(max=160.dp),contentScale=ContentScale.Fit)}
-      TextButton(onClick=onOpen,modifier=Modifier.fillMaxWidth()){Text(info.name+" · "+(info.size/1024).coerceAtLeast(1)+" KB")}
+  val sizeLabel=(info.size/1024).coerceAtLeast(1).toString()+" KB"
+  Surface(shape=MaterialTheme.shapes.medium,color=MaterialTheme.colorScheme.surfaceVariant,modifier=Modifier.fillMaxWidth().clickable(onClick=onOpen)){
+    Column(Modifier.padding(8.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+      thumb?.let{
+        Image(it.asImageBitmap(),info.name,Modifier.fillMaxWidth().heightIn(min=84.dp,max=200.dp).clip(RoundedCornerShape(10.dp)),contentScale=ContentScale.Crop)
+      }
+      Row(Modifier.fillMaxWidth().padding(horizontal=2.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+        if(base=="voice"||base=="video")Icon(Icons.Default.PlayCircle,contentDescription="Phát clip",tint=MaterialTheme.colorScheme.primary,modifier=Modifier.size(22.dp))
+        else if(base!="image")Icon(Icons.Default.Description,contentDescription="Tệp",tint=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.size(20.dp))
+        Column(Modifier.weight(1f)){
+          Text(info.name,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.labelLarge)
+          val sub=when(base){"voice"->"Clip âm thanh · "+sizeLabel;"video"->"Clip video · "+sizeLabel;else->sizeLabel}
+          Text(sub,style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+      }
     }
   }
 }
 
-@Composable internal fun MimiMediaDialog(info:MimiMediaInfo,store:AgentWebHistoryStore,onClose:()->Unit,onSave:()->Unit,onReuse:()->Unit,playbackAllowed:Boolean=true){
+@Composable internal fun MimiMediaDialog(info:MimiMediaInfo,store:AgentWebHistoryStore,onClose:()->Unit,onSave:()->Unit,onReuse:()->Unit,playbackAllowed:Boolean=true,onAnnotated:((ByteArray)->Unit)?=null){
+  val context=LocalContext.current
   val bytes by produceState<ByteArray?>(null,info){value=try{withContext(Dispatchers.IO){store.mediaBytes(info)}}catch(e:CancellationException){throw e}catch(_:Exception){null}}
   var fullScreen by remember(info){mutableStateOf(false)}
-  if(fullScreen&&bytes!=null&&MimiMessagePolicy.isImageKind(info.kind))MimiFullImage(bytes!!,info.name,{fullScreen=false})
+  var annotating by remember(info){mutableStateOf(false)}
+  if(annotating&&bytes!=null&&MimiMessagePolicy.isImageKind(info.kind)){
+    MimiImageAnnotatorDialog(bytes!!,onDismiss={annotating=false},onConfirm={edited->
+      annotating=false
+      onAnnotated?.invoke(edited)
+      onClose()
+    })
+  }else if(fullScreen&&bytes!=null&&MimiMessagePolicy.isImageKind(info.kind))MimiFullImage(bytes!!,info.name,{fullScreen=false},onAnnotate=if(onAnnotated!=null){{fullScreen=false;annotating=true}}else null)
   else AlertDialog(onDismissRequest=onClose,title={Text(info.name)},text={
     Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState())){
       val data=bytes
       if(data==null)Text("Đang tải hoặc tệp không còn khả dụng.")
       else when(MimiMessagePolicy.imageKindBase(info.kind)){
-        "image"->{val image=remember(data){BitmapFactory.decodeByteArray(data,0,data.size)?.asImageBitmap()};image?.let{Image(it,info.name,Modifier.fillMaxWidth(),contentScale=ContentScale.Fit)};TextButton(onClick={fullScreen=true}){Text("Toàn màn hình")}}
+        "image"->{
+          val image=remember(data){BitmapFactory.decodeByteArray(data,0,data.size)?.asImageBitmap()}
+          image?.let{Image(it,info.name,Modifier.fillMaxWidth(),contentScale=ContentScale.Fit)}
+          Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            TextButton(onClick={fullScreen=true}){Text("Toàn màn hình")}
+            if(onAnnotated!=null)TextButton(onClick={annotating=true}){Text("Vẽ chú thích")}
+          }
+        }
         "voice"->if(playbackAllowed)MimiVoicePlayer(data)else Text("Kết thúc cuộc gọi hoặc ghi âm trước khi phát bản ghi.")
+        "video"->if(playbackAllowed){
+          val videoFile by produceState<java.io.File?>(null,data){
+            value=withContext(Dispatchers.IO){
+              try{java.io.File.createTempFile("mimi_clip_",".mp4",context.cacheDir).apply{writeBytes(data)}}
+              catch(_:Exception){null}
+            }
+          }
+          DisposableEffect(videoFile){onDispose{try{videoFile?.delete()}catch(_:Exception){}}}
+          val ready=videoFile
+          if(ready!=null)LocalVideoPreview(ready)
+          else Box(Modifier.fillMaxWidth().height(120.dp),contentAlignment=Alignment.Center){CircularProgressIndicator()}
+        }else Text("Kết thúc cuộc gọi hoặc ghi âm trước khi phát video.")
         "file"->Text("Tệp gốc · "+info.mime+" · "+(info.size/1024)+" KB. Lưu tệp để mở bằng ứng dụng phù hợp.")
         else->Text(data.toString(Charsets.UTF_8))
       }
@@ -120,7 +166,7 @@ import kotlinx.coroutines.delay
   }},confirmButton={TextButton(onClick=onClose){Text("Đóng")}})
 }
 
-@Composable private fun MimiFullImage(bytes:ByteArray,name:String,onClose:()->Unit){
+@Composable private fun MimiFullImage(bytes:ByteArray,name:String,onClose:()->Unit,onAnnotate:(()->Unit)?=null){
   val bitmap=remember(bytes){BitmapFactory.decodeByteArray(bytes,0,bytes.size)?.asImageBitmap()}
   var scale by remember(bytes){mutableStateOf(1f)}
   var pan by remember(bytes){mutableStateOf(Offset.Zero)}
@@ -129,7 +175,10 @@ import kotlinx.coroutines.delay
     Surface(Modifier.fillMaxSize(),color=MaterialTheme.colorScheme.background){
       Box(Modifier.fillMaxSize()){
         bitmap?.let{Image(it,name,Modifier.fillMaxSize().graphicsLayer{scaleX=scale;scaleY=scale;translationX=pan.x;translationY=pan.y}.transformable(transform),contentScale=ContentScale.Fit)}
-        TextButton(onClick=onClose,modifier=Modifier.align(Alignment.TopEnd).padding(12.dp)){Text("Đóng")}
+        Row(Modifier.align(Alignment.TopEnd).padding(12.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+          if(onAnnotate!=null)TextButton(onClick=onAnnotate){Text("Vẽ chú thích")}
+          TextButton(onClick=onClose){Text("Đóng")}
+        }
         TextButton(onClick={scale=1f;pan=Offset.Zero},modifier=Modifier.align(Alignment.BottomEnd).padding(12.dp)){Text("Đặt lại")}
       }
     }

@@ -30,8 +30,8 @@ internal object MimiMessagePolicy{
 
 internal data class MimiMedia(val kind:String,val name:String,val mime:String,val bytes:ByteArray){
   init{
-    require((MimiMessagePolicy.isImageKind(kind)||kind in setOf("text","voice","file"))&&name.length in 1..160&&bytes.size in 1..(if(kind=="file")MimiMessagePolicy.ORIGINAL_MAX else 4_000_000))
-    require(if(kind=="file")mime in setOf("application/pdf","application/vnd.openxmlformats-officedocument.wordprocessingml.document","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","text/plain") else mime==when(MimiMessagePolicy.imageKindBase(kind)){"image"->"image/jpeg";"voice"->"audio/wav";else->"text/plain"})
+    require((MimiMessagePolicy.isImageKind(kind)||kind in setOf("text","voice","file","video"))&&name.length in 1..160&&bytes.size in 1..(if(kind=="file"||kind=="video")MimiMessagePolicy.ORIGINAL_MAX else 4_000_000))
+    require(if(kind=="file")mime in setOf("application/pdf","application/vnd.openxmlformats-officedocument.wordprocessingml.document","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","text/plain") else mime==when(MimiMessagePolicy.imageKindBase(kind)){"image"->"image/jpeg";"voice"->"audio/wav";"video"->"video/mp4";else->"text/plain"})
   }
 }
 internal data class MimiMediaInfo(val owner:String,val position:Int,val kind:String,val name:String,val mime:String,val size:Int,val at:Long=0L)

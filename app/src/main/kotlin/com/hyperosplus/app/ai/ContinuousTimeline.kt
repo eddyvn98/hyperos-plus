@@ -8,16 +8,22 @@ internal object ContinuousTimeline{
   const val PAGE=40
   private const val PREFIX="mimi_run_"
   private const val EVENT="mimi_evt_"
+  private const val CALL="mimi_call_"
   private val lastAccepted=java.util.concurrent.atomic.AtomicLong(0)
   fun owner(now:Long=System.currentTimeMillis()):String{
     val at=lastAccepted.updateAndGet{previous->maxOf(now,previous+1)}
     return PREFIX+at+"_"+UUID.randomUUID().toString()
   }
+  fun callOwner(now:Long=System.currentTimeMillis()):String{
+    val at=lastAccepted.updateAndGet{previous->maxOf(now,previous+1)}
+    return CALL+at+"_"+UUID.randomUUID().toString()
+  }
   fun isWork(owner:String)=owner.startsWith(PREFIX)
   fun isEvent(owner:String)=owner.startsWith(EVENT)
+  fun isCall(owner:String)=owner.startsWith(CALL)
   fun eventOwner(eventId:String,at:Long)=EVENT+at+"_"+ProactivePolicy.hash(eventId).take(32)
   fun time(owner:String,fallback:Long):Long{
-    val prefix=when{isWork(owner)->PREFIX;isEvent(owner)->EVENT;else->return fallback}
+    val prefix=when{isWork(owner)->PREFIX;isEvent(owner)->EVENT;isCall(owner)->CALL;else->return fallback}
     return owner.removePrefix(prefix).substringBefore('_').toLongOrNull()?:fallback
   }
   fun main()=AgentWebConversation(id=MAIN,title="Mimi",titleLocked=true)

@@ -89,9 +89,13 @@ internal object MimiProfile{
 private class ProfileTabCache{
   var media by mutableStateOf(emptyList<MimiMediaInfo>())
   var links by mutableStateOf(emptyList<Pair<String,MimiMessageRef>>())
+  var calls by mutableStateOf(emptyList<TimelineRow>())
+  var callCursor:TimelineRow?=null
+  var callMore by mutableStateOf(true)
   var cursor:TimelineMessage?=null
   var loading by mutableStateOf(false)
   var more by mutableStateOf(true)
+  var mediaMore by mutableStateOf(true)
   var requested by mutableStateOf(0)
   var failure by mutableStateOf(false)
   var loadedRequest=-1
@@ -113,6 +117,7 @@ private class ProfileTabCache{
   val list=states[tab]
   val media=cache.media
   val links=cache.links
+  val calls=cache.calls
   val loading=cache.loading
   val more=cache.more
   val failure=cache.failure
@@ -124,6 +129,7 @@ private class ProfileTabCache{
     }
   }}
   val scope=rememberCoroutineScope()
+  val callDateFormat=remember{java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,java.text.DateFormat.SHORT)}
   fun selectTab(index:Int){
     if(index==tab)return
     val wasCollapsed=collapsed
@@ -140,6 +146,17 @@ private class ProfileTabCache{
         cache.links=(cache.links+extracted).distinctBy{it.first}
         cache.cursor=page.lastOrNull()?:cache.cursor
         cache.more=page.size==20
+      }else if(tab==3){
+        val callPage=if(cache.callMore)withContext(Dispatchers.IO){store.callHistoryPage(cache.callCursor,40)}else emptyList()
+        cache.calls=(cache.calls+callPage).distinctBy{it.key}
+        cache.callCursor=callPage.lastOrNull()?:cache.callCursor
+        cache.callMore=callPage.size==40
+        if(cache.mediaMore){
+          val page=withContext(Dispatchers.IO){store.profileMediaPage(tab,cache.media.lastOrNull())}
+          cache.media=(cache.media+page).distinctBy{it.owner+":"+it.position+":"+it.kind}
+          cache.mediaMore=page.size==60
+        }
+        cache.more=cache.callMore||cache.mediaMore
       }else{
         val page=withContext(Dispatchers.IO){store.profileMediaPage(tab,cache.media.lastOrNull())}
         cache.media=(cache.media+page).distinctBy{it.owner+":"+it.position+":"+it.kind};cache.more=page.size==60
@@ -149,7 +166,7 @@ private class ProfileTabCache{
     finally{cache.loading=false}
   }
   val nearEnd by remember(list){derivedStateOf{val info=list.layoutInfo;val end=info.visibleItemsInfo.lastOrNull()?.index?:0;end>=info.totalItemsCount-3}}
-  LaunchedEffect(nearEnd,loading,more,failure,media.size,links.size){if(nearEnd&&!loading&&more&&!failure&&(media.isNotEmpty()||links.isNotEmpty()))cache.requested++}
+  LaunchedEffect(nearEnd,loading,more,failure,media.size,links.size,calls.size){if(nearEnd&&!loading&&more&&!failure&&(media.isNotEmpty()||links.isNotEmpty()||calls.isNotEmpty()))cache.requested++}
   val swipeThreshold=with(LocalDensity.current){72.dp.toPx()}
   Dialog(onDismissRequest={if(editing){if(!editBusy)onCancelEdit()}else onClose()},properties=DialogProperties(usePlatformDefaultWidth=false)){
     if(editing){
@@ -226,6 +243,20 @@ private class ProfileTabCache{
               HorizontalDivider()
             }
           }else{
+            if(tab==3){
+              if(calls.isNotEmpty())item(key="call-history-header"){Text("Lịch sử cuộc gọi",Modifier.padding(12.dp),style=MaterialTheme.typography.titleSmall)}
+              items(calls,key={"call:"+it.key}){row->
+                val stamp=callDateFormat.format(java.util.Date(maxOf(row.at,row.answeredAt)))
+                Surface(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=4.dp),shape=MaterialTheme.shapes.medium,color=MaterialTheme.colorScheme.surfaceVariant.copy(alpha=.55f)){
+                  Column(Modifier.padding(10.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                    Text(stamp,style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    if(row.user.isNotBlank())Text("Bạn: "+row.user,style=MaterialTheme.typography.bodyMedium)
+                    if(row.answer.isNotBlank())Text(name+": "+row.answer,style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.primary)
+                  }
+                }
+              }
+              if(calls.isNotEmpty()&&media.isNotEmpty())item(key="voice-clips-header"){Text("Bản ghi âm",Modifier.padding(12.dp),style=MaterialTheme.typography.titleSmall)}
+            }
             if(tab==1){
               val generated=artifacts.filter{it.kind.document}
               if(generated.isNotEmpty())item(key="created-files"){Text("Tệp do trợ lý tạo",Modifier.padding(12.dp),style=MaterialTheme.typography.titleSmall)}
@@ -241,7 +272,7 @@ private class ProfileTabCache{
           item(key="footer"){
             if(loading)LinearProgressIndicator(Modifier.fillMaxWidth())
             else if(failure)TextButton(onClick={cache.requested++}){Text("Thử tải lại")}
-            else if(!more&&media.isEmpty()&&links.isEmpty()&&!(tab==0&&artifacts.any{!it.kind.document})&&!(tab==1&&artifacts.any{it.kind.document}))Text("Chưa có nội dung",Modifier.padding(24.dp))
+            else if(!more&&media.isEmpty()&&links.isEmpty()&&calls.isEmpty()&&!(tab==0&&artifacts.any{!it.kind.document})&&!(tab==1&&artifacts.any{it.kind.document}))Text("Chưa có nội dung",Modifier.padding(24.dp))
             else if(more)TextButton(onClick={cache.requested++}){Text("Tải thêm")}
           }
         }

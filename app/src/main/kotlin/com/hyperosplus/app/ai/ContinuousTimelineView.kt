@@ -7,7 +7,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.launch
@@ -68,7 +72,7 @@ import java.time.format.DateTimeFormatter
   onOlder:()->Unit,onCopy:(String)->Unit,onExport:(String)->Unit,onFollowUp:(TimelineMessage,String)->Unit,
   onStop:(String)->Unit,onActivity:()->Unit,onRetrySave:()->Unit,onShare:(String)->Unit,onReuse:(String)->Unit,onDelete:(TimelineMessage)->Unit,
   durableKeys:Set<String>,durableRevision:Long,jumpTarget:MimiMessageRef?,jumpRequest:Int,
-  historicalWindow:Boolean,onLatest:()->Unit,onJumpHistory:(MimiMessageRef)->Unit,onHide:(List<MimiMessageRef>)->Unit,onMedia:(MimiMediaInfo)->Unit,onRedact:(List<MimiMessageRef>)->Unit
+  historicalWindow:Boolean,onLatest:()->Unit,onJumpHistory:(MimiMessageRef)->Unit,onHide:(List<MimiMessageRef>)->Unit,onMedia:(MimiMediaInfo)->Unit,onRedact:(List<MimiMessageRef>)->Unit,linkPreviewEnabled:Boolean=false
 ){
   val listState=rememberLazyListState()
   val scope=rememberCoroutineScope()
@@ -121,7 +125,29 @@ import java.time.format.DateTimeFormatter
     }
     return
   }
+  val pinnedMessages by produceState(emptyList<TimelineMessage>(),durableRevision){
+    value=try{kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){store.timelineMessagesPage(pinnedOnly=true,limit=20)}}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){emptyList()}
+  }
+  var showPinnedList by remember{mutableStateOf(false)}
   Column(modifier.fillMaxWidth()){
+  if(pinnedMessages.isNotEmpty()&&!selectionMode){
+    val topPinned=pinnedMessages.last()
+    val pinPreview=(if(topPinned.assistant)RichResponse.plain(topPinned.row.answer)else topPinned.row.user).replace("\n"," ").trim().take(80).ifBlank{"Tin nhắn đã ghim"}
+    Surface(
+      color=MaterialTheme.colorScheme.surfaceVariant.copy(alpha=.78f),
+      modifier=Modifier.fillMaxWidth().testTag("pinned-banner").clickable{scope.launch{jump(topPinned.ref)}}
+    ){
+      Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+        Icon(Icons.Default.PushPin,contentDescription="Tin nhắn đã ghim",tint=MaterialTheme.colorScheme.primary,modifier=Modifier.size(18.dp))
+        Column(Modifier.weight(1f)){
+          Text(if(pinnedMessages.size>1)"Tin nhắn đã ghim ("+pinnedMessages.size+")" else "Tin nhắn đã ghim",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.primary)
+          Text(pinPreview,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodySmall)
+        }
+        TextButton(onClick={showPinnedList=true},contentPadding=PaddingValues(horizontal=6.dp)){Text("Xem")}
+      }
+    }
+    HorizontalDivider()
+  }
   if(selectionMode)Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
     Text("Đã chọn "+selected.size,Modifier.weight(1f).padding(8.dp))
     TextButton(enabled=selected.isNotEmpty(),onClick={val text=messages.filter{it.ref in selected}.joinToString("\n\n"){if(it.assistant)RichResponse.plain(it.row.answer)else it.row.user};onCopy(text);selectionMode=false;selected=emptySet()}){Text("Chép")}
@@ -174,7 +200,11 @@ import java.time.format.DateTimeFormatter
             Text("↳ "+q.preview,maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.labelMedium)
           }}
           val caption=row.user.removePrefix("[Đính kèm]").trim()
-          if(caption.isNotBlank())Text(caption,style=MaterialTheme.typography.bodyLarge)
+          if(caption.isNotBlank()){
+            Text(linkifiedText(caption,MaterialTheme.colorScheme.primary),style=MaterialTheme.typography.bodyLarge)
+            val linkUrl=remember(caption){MimiLinkPreviewParser.firstSafeUrl(caption)}
+            if(linkUrl!=null)MimiLinkPreviewCard(linkUrl,fetchMetadata=linkPreviewEnabled)
+          }
           val media by produceState(emptyList<MimiMediaInfo>(),row.owner,row.position,durableRevision){value=try{kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){store.mediaInfo(row.owner,row.position)}}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){emptyList()}}
           media.forEach{info->MimiMediaTile(info,store,onOpen={onMedia(info)})}
           if(media.isEmpty()&&caption.isBlank()&&row.user.startsWith("[Đính kèm]"))Text("Tệp đính kèm")
@@ -186,6 +216,8 @@ import java.time.format.DateTimeFormatter
             AgentWebAssistantMessage(text,onCopy,regenerate=null,onFollowUp=if(working)null else {q:String->onFollowUp(message,q)},
               onExport=onExport,streaming=!row.complete,uiScope=if(row.complete&&!unsaved)UiTurnScope(store,row.owner,row.position)else null,compactActions=true,showActions=false)
           }
+          val asstLink=remember(text,row.complete){if(row.complete)MimiLinkPreviewParser.firstSafeUrl(text) else null}
+          if(asstLink!=null)MimiLinkPreviewCard(asstLink,fetchMetadata=linkPreviewEnabled)
         }
         if(unsaved)TextButton(onClick=onRetrySave){Text("Chưa lưu được kết quả · Thử lưu lại")}
         if(working||!row.complete||trace.isNotBlank()||run?.graphTrace!=null||expanded){
@@ -246,6 +278,19 @@ import java.time.format.DateTimeFormatter
           Box{
             Text(stamp+delivery,Modifier.combinedClickable(onClick={menu=true},onLongClick={menu=true}),style=MaterialTheme.typography.labelSmall)
             DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
+              if(row.complete&&!unsaved){
+                Row(Modifier.padding(horizontal=8.dp,vertical=4.dp),horizontalArrangement=Arrangement.spacedBy(4.dp),verticalAlignment=Alignment.CenterVertically){
+                  MimiMessagePolicy.reactions.forEach{emoji->
+                    val active=flags.reaction==emoji
+                    Box(
+                      Modifier.size(34.dp).background(if(active)MaterialTheme.colorScheme.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent,CircleShape)
+                        .clickable{menu=false;flag(reaction=if(active)"" else emoji)},
+                      contentAlignment=Alignment.Center
+                    ){Text(emoji,style=MaterialTheme.typography.titleMedium)}
+                  }
+                }
+                HorizontalDivider()
+              }
               DropdownMenuItem(text={Text("Trả lời")},onClick={menu=false;onFollowUp(message,"")})
               if(message.assistant&&row.complete&&ContinuousTimeline.isWork(row.owner))
                 DropdownMenuItem(text={Text("Chi tiết công việc")},onClick={menu=false;expanded=true})
@@ -263,12 +308,7 @@ import java.time.format.DateTimeFormatter
                   else
                     "Ghim"
                 DropdownMenuItem(text={Text(pinLabel)},onClick={menu=false;flag(pinned=!flags.pinned)})
-                MimiMessagePolicy.reactions.forEach{emoji->
-                  val react=if(flags.reaction==emoji)
-                    ""
-                  else
-                    emoji
-                  DropdownMenuItem(text={Text(emoji)},onClick={menu=false;flag(reaction=react)})}
+
                 DropdownMenuItem(text={Text("Chọn nhiều")},onClick={menu=false;selectionMode=true;selected=setOf(message.ref)})
                 DropdownMenuItem(text={Text("Ẩn tin này")},onClick={menu=false;onHide(listOf(message.ref))})
                 DropdownMenuItem(text={Text("Xóa tin này")},onClick={menu=false;onRedact(listOf(message.ref))})
@@ -294,4 +334,27 @@ import java.time.format.DateTimeFormatter
   if(quoteUnavailable)AlertDialog(onDismissRequest={quoteUnavailable=false},title={Text("Tin nhắn không còn khả dụng")},text={Text("Tin nhắn gốc có thể chưa được lưu hoặc đã bị xóa.")},confirmButton={TextButton(onClick={quoteUnavailable=false}){Text("Đóng")}})
   }
   missingQuote?.let{q->AlertDialog(onDismissRequest={missingQuote=null},title={Text("Tin nhắn được trích dẫn")},text={Column(Modifier.heightIn(max=320.dp).verticalScroll(rememberScrollState())){Text(q.text.take(4000))}},confirmButton={TextButton(onClick={missingQuote=null;onJumpHistory(q.ref)}){Text("Mở trong lịch sử")}},dismissButton={TextButton(onClick={missingQuote=null}){Text("Đóng")}})}
+  if(showPinnedList)AlertDialog(
+    onDismissRequest={showPinnedList=false},
+    title={Text(pinnedMessages.size.toString()+" tin nhắn đã ghim")},
+    text={
+      Column(Modifier.heightIn(max=360.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
+        pinnedMessages.asReversed().forEach{pm->
+          val txt=(if(pm.assistant)RichResponse.plain(pm.row.answer)else pm.row.user).trim().take(160)
+          Surface(shape=RoundedCornerShape(12.dp),color=MaterialTheme.colorScheme.surfaceVariant,modifier=Modifier.fillMaxWidth().clickable{showPinnedList=false;scope.launch{jump(pm.ref)}}){
+            Column(Modifier.padding(10.dp),verticalArrangement=Arrangement.spacedBy(2.dp)){
+              Text(if(pm.assistant)"Mimi" else "Bạn",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.primary)
+              Text(txt.ifBlank{"Tin nhắn đã ghim"},maxLines=3,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodySmall)
+            }
+          }
+        }
+      }
+    },
+    confirmButton={TextButton(onClick={showPinnedList=false}){Text("Đóng")}},
+    dismissButton={if(pinnedMessages.isNotEmpty())TextButton(onClick={
+      val refs=pinnedMessages.map{it.ref}
+      showPinnedList=false
+      scope.launch{try{kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){store.setMessageFlags(refs,pinned=false)}}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){}}
+    }){Text("Bỏ ghim tất cả")}}
+  )
 }
