@@ -34,6 +34,16 @@ class MimiVoiceProtocolTest{
     assertEquals(16000,session.getJSONObject("audio").getJSONObject("input").getJSONObject("format").getInt("sample_rate"))
     assertEquals(24000,session.getJSONObject("audio").getJSONObject("output").getJSONObject("format").getInt("sample_rate"))
   }
+  @Test fun sharedOmniUsesLegacyAudioFieldsAndCreatesGreeting(){
+    val session=MimiLiveCall.session("Mimi","qwen3.5-omni-flash-realtime")
+    assertEquals("pcm",session.getString("input_audio_format"))
+    assertEquals("pcm",session.getString("output_audio_format"))
+    assertFalse(session.has("audio"))
+    assertEquals(700,session.getJSONObject("turn_detection").getInt("silence_duration_ms"))
+    assertTrue(session.getString("instructions").contains("chủ động chào"))
+    assertEquals("response.create",MimiLiveCall.greetingEvent().getString("type"))
+    assertTrue(MimiCallControl().speaker.get())
+  }
   @Test fun responseExtractsTranscriptOnlyFromMessageItems(){
     val response=JSONObject("""{"output":[{"type":"function_call","arguments":"ignore"},{"type":"message","content":[{"type":"audio","transcript":"Xin chào"},{"type":"text","text":"Xin chào"}]}]}""")
     assertEquals("Xin chào",MimiLiveCall.responseText(response))

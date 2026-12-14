@@ -1134,7 +1134,7 @@ class AssistantActivity : ComponentActivity() {
     val control=MimiCallControl()
     val lease=try{MimiCallService.createLease{endLiveCall()}}catch(_:IllegalStateException){status="Cuộc gọi trước đang kết thúc.";return}
     callStartedAt=android.os.SystemClock.elapsedRealtime()
-    callControl=control;callOpen=true;callRunning=true;callUser="";callFinalUser="";callAssistant="";callMuted=false;callSpeaker=false;callStatus="Đang kết nối…"
+    callControl=control;callOpen=true;callRunning=true;callUser="";callFinalUser="";callAssistant="";callMuted=false;callSpeaker=true;callStatus="Đang kết nối…"
     callJob=lifecycleScope.launch{
       try{
         MimiCallService.start(this@AssistantActivity,lease)
@@ -1153,7 +1153,7 @@ class AssistantActivity : ComponentActivity() {
             }catch(e:CancellationException){throw e}catch(_:Exception){callStatus="Chưa lưu được một lượt cuộc gọi."}
           })
         callStatus="Cuộc gọi đã kết thúc."
-      }catch(e:kotlinx.coroutines.TimeoutCancellationException){callStatus="Kết nối quá thời gian. Thử lại."}
+      }catch(e:kotlinx.coroutines.TimeoutCancellationException){callStatus="Omni chưa xác nhận phiên âm thanh. Kiểm tra kết nối và quyền model, rồi gọi lại."}
       catch(e:CancellationException){throw e}
       catch(e:AiFailure){callStatus=e.message?:"Cuộc gọi thất bại."}
       catch(_:Exception){callStatus="Không mở được cuộc gọi Omni realtime."}

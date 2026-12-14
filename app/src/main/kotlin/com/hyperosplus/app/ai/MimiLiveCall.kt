@@ -20,7 +20,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal class MimiCallControl{
   val capture=VoiceCapture()
   val muted=AtomicBoolean(false)
-  val speaker=AtomicBoolean(false)
+  val speaker=AtomicBoolean(true)
   fun stop(){capture.cancel()}
 }
 
@@ -43,20 +43,43 @@ internal class MimiCallPlayback:AutoCloseable{
   @Synchronized fun write(epoch:Long,bytes:ByteArray,offset:Int):Int{
     if(closed||epoch!=generation)return -1
     if(track.playState!=AudioTrack.PLAYSTATE_PLAYING)track.play()
-    return track.write(bytes,offset,bytes.size-offset,AudioTrack.WRITE_NON_BLOCKING)
+    val written=track.write(bytes,offset,bytes.size-offset,AudioTrack.WRITE_NON_BLOCKING)
+    if(written<0)throw AiFailure("Không phát được âm thanh cuộc gọi ("+written+").")
+    return written
   }
   @Synchronized override fun close(){if(!closed){interrupt();closed=true;track.release()}}
 }
 internal data class MimiCallTurn(val owner:String,val user:String,val assistant:String)
 internal object MimiLiveCall{
   const val MODEL="qwen3.8-omni-flash-realtime"
-  fun session(instructions:String,model:String=MODEL)=JSONObject().put("modalities",JSONArray().put("text").put("audio"))
-    .put("voice","Tina")
-    .put("input_audio_transcription",JSONObject().put("model","qwen3-asr-flash-realtime"))
-    .put("audio",JSONObject().put("input",JSONObject().put("format",JSONObject().put("type","pcm").put("sample_rate",16000)))
-      .put("output",JSONObject().put("format",JSONObject().put("type","pcm").put("sample_rate",24000))))
-    .put("instructions",instructions.take(24000))
-    .put("turn_detection",JSONObject().put("type",if(model==MODEL) "semantic_vad_ec" else "server_vad").put("interrupt_response",true).put("create_response",true))
+  fun session(instructions:String,model:String=MODEL):JSONObject{
+    val modern=model==MODEL
+    val vad=if(modern) "semantic_vad_ec" else "server_vad"
+    val detection=JSONObject().put("type",vad)
+    if(!modern)detection.put("threshold",0.35).put("silence_duration_ms",700)
+    val session=JSONObject().put("modalities",JSONArray().put("text").put("audio"))
+      .put("voice","Tina")
+      .put("input_audio_transcription",JSONObject().put("model","qwen3-asr-flash-realtime"))
+      .put("instructions",(instructions.take(22000)+"\nKhi cuộc gọi vừa kết nối và chưa có lời người dùng, chủ động chào một câu ngắn bằng tiếng Việt, như: Mimi đây, bạn muốn nói chuyện gì? Sau đó đối thoại tự nhiên, phản hồi mỗi lượt nói, không đọc định dạng Markdown.").take(24000))
+      .put("turn_detection",detection)
+    if(modern){
+      session.put("audio",JSONObject().put("input",JSONObject().put("format",JSONObject().put("type","pcm").put("sample_rate",16000)))
+        .put("output",JSONObject().put("format",JSONObject().put("type","pcm").put("sample_rate",24000))))
+    }else{
+      // Omni 3.5's documented legacy PCM fields fix input to 16 kHz and output to 24 kHz.
+      session.put("input_audio_format","pcm").put("output_audio_format","pcm")
+    }
+    return session
+  }
+  fun greetingEvent()=MimiVoiceEngine.event("response.create")
+  fun providerError(event:JSONObject):String{
+    val error=event.optJSONObject("error")
+    val code=error?.optString("code").orEmpty().takeIf{it.matches(Regex("[A-Za-z0-9_.-]{1,80}"))}.orEmpty()
+    val param=error?.optString("param").orEmpty().takeIf{it.matches(Regex("[A-Za-z0-9_.-]{1,80}"))}.orEmpty()
+    val codeLabel=if(code.isNotEmpty()) " ("+code+")" else ""
+    val paramLabel=if(param.isNotEmpty()) " · "+param else ""
+    return "Omni từ chối yêu cầu"+codeLabel+paramLabel+". Kiểm tra model và quyền API key."
+  }
   fun responseText(response:JSONObject):String{
     val out=response.optJSONArray("output")?:return ""
     val text=mutableListOf<String>()
@@ -87,12 +110,14 @@ internal object MimiLiveCall{
       var player:MimiCallPlayback?=null
       var socket:WebSocket?=null
       val events=Channel<JSONObject>(128)
-      val pcm=Channel<ByteArray>(96)
+      val pcm=Channel<ByteArray>(192)
       val sound=Channel<Pair<Long,ByteArray>>(96)
       val ready=CompletableDeferred<Unit>()
       val failure=CompletableDeferred<Throwable>()
       try{
         manager.mode=AudioManager.MODE_IN_COMMUNICATION
+        if(control.speaker.get())manager.availableCommunicationDevices.firstOrNull{it.type==android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER}?.let{manager.setCommunicationDevice(it)}
+        onStatus("Đang kết nối máy chủ Omni…")
         val playback=MimiCallPlayback();player=playback
         val ws=MimiVoiceEngine.client.newWebSocket(Request.Builder().url(url).header("Authorization","Bearer "+config.key).build(),object:WebSocketListener(){
           override fun onOpen(ws:WebSocket,response:Response){
@@ -109,7 +134,9 @@ internal object MimiLiveCall{
           }
           override fun onFailure(ws:WebSocket,t:Throwable,response:Response?){
             response?.code?.let(MimiVoiceEngine::status)
-            failure.complete(AiFailure("Mất kết nối cuộc gọi."));control.stop()
+            val http=response?.code
+            val message=when(http){401,403->"API key chưa được cấp quyền Omni Realtime (HTTP "+http+").";429->"Omni đang giới hạn API (HTTP 429).";null->"Mất kết nối cuộc gọi.";else->"Kết nối Omni thất bại (HTTP "+http+")."}
+            failure.complete(AiFailure(message));control.stop()
           }
           override fun onClosed(ws:WebSocket,code:Int,reason:String){
             if(code==1007&&reason.contains("rate limit",true))MimiVoiceEngine.status(429)
@@ -124,7 +151,8 @@ internal object MimiLiveCall{
         }
         val sendJob=launch{
           withTimeout(12_000){ready.await()}
-          onStatus("Đang nghe")
+          onStatus("Đã kết nối · Mimi đang chào…")
+          if(!ws.send(greetingEvent().toString()))throw AiFailure("Không gửi được yêu cầu lời chào.")
           for(bytes in pcm){
             if(control.muted.get())continue
             if(ws.queueSize()>512_000||!ws.send(MimiVoiceEngine.event("input_audio_buffer.append").put("audio",Base64.encodeToString(bytes,Base64.NO_WRAP)).toString()))throw AiFailure("Không truyền được âm thanh.")
@@ -161,6 +189,7 @@ internal object MimiLiveCall{
         val pending=linkedMapOf<String,String>()
         val committedUsers=ArrayDeque<String>()
         var activeResponse=""
+        var greetingPending=true
         val interrupted=hashSetOf<String>()
         val saved=hashSetOf<String>()
         suspend fun saveIfReady(id:String){
@@ -179,7 +208,10 @@ internal object MimiLiveCall{
             val type=event.optString("type")
             val id=event.optString("response_id")
             when(type){
-              "error"->throw AiFailure("Omni realtime báo lỗi. Kiểm tra quyền model, workspace và quota.")
+              "session.created"->onStatus("Máy chủ đã kết nối · đang cấu hình âm thanh…")
+              "error"->throw AiFailure(providerError(event))
+              "input_audio_buffer.speech_stopped"->onStatus("Mimi đang hiểu câu nói…")
+              "conversation.item.input_audio_transcription.failed"->onStatus("Chưa nhận dạng được câu nói. Bạn thử nói lại.")
               "input_audio_buffer.committed"->{val item=event.optString("item_id");if(item.isNotBlank()&&item !in committedUsers){committedUsers.addLast(item);if(committedUsers.size>100)committedUsers.removeFirst()}}
               "input_audio_buffer.speech_started"->{
                 if(activeResponse.isNotBlank())interrupted.add(activeResponse)
@@ -199,22 +231,31 @@ internal object MimiLiveCall{
               }
               "response.created"->{
                 activeResponse=event.optJSONObject("response")?.optString("id").orEmpty()
-                if(activeResponse.isNotBlank()){responseUsers[activeResponse]=committedUsers.removeFirstOrNull().orEmpty();responseOwners[activeResponse]=ContinuousTimeline.owner()}
+                if(activeResponse.isNotBlank()){
+                  if(greetingPending){greetingPending=false}else{responseUsers[activeResponse]=committedUsers.removeFirstOrNull().orEmpty();responseOwners[activeResponse]=ContinuousTimeline.owner()}
+                }
                 spoken.clear();onAssistant("");onStatus("Mimi đang trả lời")
               }
               "response.audio.delta"->if(id==activeResponse&&id !in interrupted){
                 val audio=Base64.decode(event.optString("delta"),Base64.DEFAULT)
-                if(audio.isNotEmpty()&&!sound.trySend(playback.generation() to audio).isSuccess)throw AiFailure("Bộ đệm loa quá tải.")
+                if(audio.isNotEmpty()){
+                  onStatus("Mimi đang nói")
+                  if(!sound.trySend(playback.generation() to audio).isSuccess)throw AiFailure("Bộ đệm loa quá tải.")
+                }
               }
               "response.audio_transcript.delta"->if(id==activeResponse&&id !in interrupted){
                 spoken.append(event.optString("delta"));if(spoken.length>AiPolicy.MAX_TEXT)spoken.setLength(AiPolicy.MAX_TEXT);onAssistant(spoken.toString())
+              }
+              "response.audio_transcript.done"->if(id==activeResponse&&id !in interrupted){
+                val transcript=event.optString("transcript").take(AiPolicy.MAX_TEXT)
+                if(transcript.isNotBlank())onAssistant(transcript)
               }
               "response.done"->{
                 val response=event.optJSONObject("response")?:continue
                 val rid=response.optString("id")
                 if(response.optString("status")=="completed"&&rid !in interrupted){
                   val text=responseText(response)
-                  if(text.isNotBlank()){pending[rid]=text;onAssistant(text);saveIfReady(rid)}
+                  if(text.isNotBlank()){onAssistant(text);if(rid in responseUsers){pending[rid]=text;saveIfReady(rid)}}
                 }
                 if(activeResponse==rid){activeResponse="";onStatus("Đang nghe")}
               }
