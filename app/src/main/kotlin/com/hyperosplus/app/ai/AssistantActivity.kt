@@ -1604,7 +1604,7 @@ class AssistantActivity : ComponentActivity() {
       it.label.equals(action.name,true)||it.component.substringBefore('/').equals(action.name,true)
     }.singleOrNull()?:return
     val ok=AppCatalog.launch(this,match.component)
-    val detail=if(ok)"Android đã mở ứng dụng "+match.label+". Chưa thao tác bên trong." else "Android không mở được "+match.label+"."
+    val detail=if(ok)"Android đã nhận lệnh mở "+match.label+". Chưa xác minh nội dung trong app." else "Android không mở được "+match.label+"."
     AgentBackground.resolvePhoneApproval(approval.id,AgentBackground.PhoneOutcome(if(ok)"ok" else "failed",detail))
     status=detail
   }
