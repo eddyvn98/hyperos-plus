@@ -73,7 +73,7 @@ internal object SessionRecall {
       .toList()
     val chosen=mutableListOf<String>();var bytes=0
     for(hit in ranked){
-      if(chosen.size>=8)break
+      if(chosen.size>=16)break
       // A result must contain a matching term in the actual turn, not just its title.
       if((terms(hit.turn.user)+terms(hit.turn.assistant)).intersect(keys).isEmpty())continue
       val label=hit.title.replace(Regex("[\\r\\n]")," ").take(80)
@@ -81,7 +81,7 @@ internal object SessionRecall {
       val block="Hội thoại: "+label+" | cập nhật "+date+" | lượt "+(hit.position+1)+
         "\nNgười dùng: "+relevantExcerpt(hit.turn.user,keys,1000)+"\nTrợ lý trước đó (chưa chắc đúng): "+relevantExcerpt(hit.turn.assistant,keys,1800)
       val cost=block.toByteArray(Charsets.UTF_8).size
-      if(bytes+cost>18_000)continue
+      if(bytes+cost>42_000)continue
       chosen.add(block);bytes+=cost+4
     }
     return chosen.joinToString("\n\n")

@@ -38,18 +38,18 @@ import androidx.compose.ui.unit.sp
 
 @Composable
 internal fun AgentWebTopBar(
-  title: String, enabled: Boolean, onMenu: () -> Unit,
+  title: String, enabled: Boolean, onMenu: () -> Unit,onSearch:(()->Unit)?=null,
 ) {
   Surface(color = MaterialTheme.colorScheme.background) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
       verticalAlignment = Alignment.CenterVertically) {
       Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surface) {
-        IconButton(enabled = enabled, onClick = onMenu) { Icon(Icons.Default.Menu, "Open chats") }
+        IconButton(enabled = enabled, onClick = onMenu) { Icon(Icons.Default.Menu, "Menu Mimi") }
       }
       if (title != "New chat") Text(title, Modifier.weight(1f), maxLines = 1,
         overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, style = MaterialTheme.typography.titleMedium)
       else Spacer(Modifier.weight(1f))
-      Spacer(Modifier.size(48.dp))
+      if(onSearch!=null)IconButton(onClick=onSearch){Icon(Icons.Default.Search,"Tìm tin nhắn")}else Spacer(Modifier.size(48.dp))
     }
   }
 }
@@ -97,7 +97,7 @@ internal fun AgentWebMessageList(
 }
 
 @Composable
-private fun AgentWebUserBubble(text: String) {
+internal fun AgentWebUserBubble(text: String) {
   BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 4.dp)) {
     Box(Modifier.align(Alignment.CenterEnd).widthIn(max = maxWidth * 0.9f)) {
       Surface(shape = RoundedCornerShape(24.dp, 24.dp, 6.dp, 24.dp),
@@ -113,9 +113,9 @@ private fun AgentWebUserBubble(text: String) {
 }
 
 @Composable
-private fun AgentWebAssistantMessage(
+internal fun AgentWebAssistantMessage(
   text: String, onCopy: (String) -> Unit, regenerate: (() -> Unit)?,
-  onFollowUp:((String)->Unit)?=null,onExport:((String)->Unit)?=null,streaming:Boolean=false,uiScope:UiTurnScope?=null,
+  onFollowUp:((String)->Unit)?=null,onExport:((String)->Unit)?=null,streaming:Boolean=false,uiScope:UiTurnScope?=null,compactActions:Boolean=false,onReply:(()->Unit)?=null,
 ) {
   // The live mascot belongs to the status row, not to every historical answer.
   // Keep the entire content width available to Markdown, tables and rich blocks.
@@ -124,7 +124,19 @@ private fun AgentWebAssistantMessage(
     Box(Modifier.fillMaxWidth().testTag("agent-assistant-content")) {
       AgentWebMarkdown(text,onFollowUp=onFollowUp,streaming=streaming,uiScope=uiScope)
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
+    if(compactActions){
+      if(!streaming){
+        var menu by remember{mutableStateOf(false)}
+        Box(Modifier.align(Alignment.End)){
+          IconButton(onClick={menu=true},modifier=Modifier.size(32.dp)){Icon(Icons.Default.MoreVert,"Tùy chọn",Modifier.size(16.dp))}
+          DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
+            onReply?.let{reply->DropdownMenuItem(text={Text("Trả lời")},onClick={menu=false;reply()})}
+            DropdownMenuItem(text={Text("Sao chép")},onClick={menu=false;onCopy(RichResponse.plain(text))})
+            onExport?.let{save->DropdownMenuItem(text={Text("Xuất PDF")},onClick={menu=false;save(RichResponse.plain(text))})}
+          }
+        }
+      }
+    }else Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
       IconButton(onClick = { onCopy(RichResponse.plain(text)) }) { Icon(Icons.Default.ContentCopy, "Copy response", Modifier.size(18.dp)) }
       onExport?.let{save->IconButton(onClick={save(RichResponse.plain(text))}){Icon(Icons.Default.Share,"Xuất phản hồi",Modifier.size(18.dp))}}
       regenerate?.let {
@@ -141,7 +153,7 @@ internal fun AgentWebComposer(
   onModel: (String) -> Unit, onEffort: (String) -> Unit,
   onTools: () -> Unit, onMic: () -> Unit, onSend: () -> Unit, onStop: () -> Unit,
   recording:Boolean=false,attachment:String="",attachmentReady:Boolean=false,onAttachmentPreview:()->Unit={},onRemoveAttachment:()->Unit={},
-  queueAllowed:Boolean=false,toolsEnabled:Boolean=enabled,queued:Int=0,
+  queueAllowed:Boolean=false,toolsEnabled:Boolean=enabled,queued:Int=0,minimal:Boolean=false,
 ) {
   val focus = LocalFocusManager.current
   val keyboard = LocalSoftwareKeyboardController.current
@@ -166,7 +178,7 @@ internal fun AgentWebComposer(
             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("agent-input"),
             decorationBox = { inner ->
               Box(Modifier.padding(horizontal = 8.dp, vertical = 8.dp)) {
-                if (value.isEmpty()) Text("Hỏi bất kỳ điều gì", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (value.isEmpty()) Text(if(minimal)"Nhắn tin cho Mimi..."else "Hỏi bất kỳ điều gì", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 inner()
               }
             })
@@ -174,6 +186,7 @@ internal fun AgentWebComposer(
             IconButton(enabled = toolsEnabled, onClick = onTools, modifier = Modifier.size(48.dp)) {
               Icon(Icons.Default.Add, "Đính kèm")
             }
+            if(!minimal){
             TextButton(enabled = enabled, onClick = { focus.clearFocus(); keyboard?.hide(); modelMenu = true },
               modifier = Modifier.weight(1.45f).heightIn(min = 48.dp).testTag("agent-model"),
               contentPadding = PaddingValues(horizontal = 2.dp)) {
@@ -188,6 +201,7 @@ internal fun AgentWebComposer(
                 style = MaterialTheme.typography.labelLarge)
               Icon(Icons.Default.ArrowDropDown, "Choose effort", Modifier.size(16.dp))
             }
+            }else Spacer(Modifier.weight(1f))
             // Separate stable targets. Typing cannot turn a microphone tap into a send.
             IconButton(enabled = micEnabled && !busy && (enabled || recording), onClick = onMic,
               modifier = Modifier.size(48.dp).testTag("agent-mic")) {
@@ -251,8 +265,19 @@ internal fun AgentWebSidebar(
   searchHistory: suspend (String) -> Set<String> = { emptySet() },
   runningIds:Set<String> = emptySet(),
   onArtifacts:(()->Unit)?=null,
-  onExtensions:(()->Unit)?=null,
+  onExtensions:(()->Unit)?=null,continuous:Boolean=false,
 ) {
+  if(continuous){
+    Column(Modifier.fillMaxSize().padding(12.dp)){
+      Text("Mimi",Modifier.padding(12.dp),style=MaterialTheme.typography.titleLarge)
+      SidebarAction(Icons.Default.Schedule,"Hoạt động",onAutomation)
+      onArtifacts?.let{SidebarAction(Icons.Default.AttachFile,"Tệp",it)}
+      onExtensions?.let{SidebarAction(Icons.Default.Settings,"MCP và kỹ năng",it)}
+      Spacer(Modifier.weight(1f))
+      SidebarAction(Icons.Default.Settings,"Cài đặt",onSettings)
+    }
+    return
+  }
   var query by remember { mutableStateOf("") }
   var searching by remember { mutableStateOf(false) }
   var renameTarget by remember { mutableStateOf<AgentWebConversation?>(null) }

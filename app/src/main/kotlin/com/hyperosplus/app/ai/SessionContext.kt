@@ -9,7 +9,7 @@ internal data class SessionDigest(val through:Int=0,val text:String="")
  */
 internal object SessionContext {
   const val COMPACT_AT=400_000L
-  private const val KEEP_RECENT=80_000L
+  internal const val KEEP_RECENT=80_000L
   data class Selection(val recent:List<ChatTurn>,val archive:String)
   private fun weight(s:String)=s.toByteArray(Charsets.UTF_8).size+24
   private fun weight(t:ChatTurn)=weight(t.user)+weight(t.assistant)
@@ -53,10 +53,10 @@ internal object SessionContext {
     }
     return SessionDigest(boundary,excerpt(summary,48_000))
   }
-  fun prepare(history:List<ChatTurn>,prompt:String,system:String,hasImage:Boolean,digest:SessionDigest=SessionDigest()):Selection{
+  fun prepare(history:List<ChatTurn>,prompt:String,system:String,hasImage:Boolean,digest:SessionDigest=SessionDigest(),budgetBytes:Int=if(hasImage)48_000 else 100_000):Selection{
     if(history.isEmpty())return Selection(emptyList(),"")
     // Per-request budget, separate from the 400k persistent compaction threshold.
-    val budget=((if(hasImage)48_000 else 100_000)-weight(prompt)-weight(system)).coerceAtLeast(0)
+    val budget=(budgetBytes-weight(prompt)-weight(system)).coerceAtLeast(0)
     if(budget==0)return Selection(emptyList(),"")
     // Stop counting as soon as the request budget is exceeded; avoid encoding every old turn on each reply.
     var total=0L

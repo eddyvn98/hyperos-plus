@@ -84,8 +84,11 @@ internal fun List<AgentWebConversation>.sortedAgentWeb() = sortedWith(
 internal class AgentWebHistoryStore(context: Context) {
   private val ctx=context.applicationContext
   private val helper=Database(ctx)
-  private companion object { val mutex=Mutex() }
-  private class Database(ctx:Context):SQLiteOpenHelper(ctx,"agent_sessions.db",null,8){
+  companion object {
+    private val mutex=Mutex()
+    val timelineChanges=kotlinx.coroutines.flow.MutableStateFlow(0L)
+  }
+  private class Database(ctx:Context):SQLiteOpenHelper(ctx,"agent_sessions.db",null,9){
     override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
     override fun onCreate(db:SQLiteDatabase){
       db.execSQL("CREATE TABLE sessions(id TEXT PRIMARY KEY,title TEXT NOT NULL,locked INTEGER NOT NULL,pinned INTEGER NOT NULL,updated INTEGER NOT NULL,draft TEXT NOT NULL,active_user TEXT NOT NULL,active_answer TEXT NOT NULL,digest_through INTEGER NOT NULL,digest_text TEXT NOT NULL,queued_text TEXT NOT NULL DEFAULT '[]')")
@@ -98,6 +101,16 @@ internal class AgentWebHistoryStore(context: Context) {
       createTaskJournal(db)
       createUiState(db)
       createSemantic(db)
+      createWorkLinks(db)
+    }
+    private fun createWorkLinks(db:SQLiteDatabase){
+      db.execSQL("CREATE TABLE IF NOT EXISTS work_links(owner TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,parent TEXT NOT NULL,question TEXT NOT NULL,created INTEGER NOT NULL)")
+      db.execSQL("CREATE INDEX IF NOT EXISTS work_links_parent ON work_links(parent,created)")
+      db.execSQL("CREATE TABLE IF NOT EXISTS timeline_receipts(event_id TEXT PRIMARY KEY,owner TEXT NOT NULL)")
+      db.execSQL("CREATE TABLE IF NOT EXISTS timeline_commits(seq INTEGER PRIMARY KEY AUTOINCREMENT,owner TEXT NOT NULL,position INTEGER NOT NULL,UNIQUE(owner,position),FOREIGN KEY(owner,position) REFERENCES turns(session_id,position) ON DELETE CASCADE)")
+      db.execSQL("INSERT OR IGNORE INTO timeline_commits(owner,position) SELECT t.session_id,t.position FROM turns t JOIN sessions s ON s.id=t.session_id ORDER BY s.updated,t.session_id,t.position")
+      db.execSQL("CREATE TRIGGER IF NOT EXISTS timeline_turn_insert AFTER INSERT ON turns BEGIN INSERT OR IGNORE INTO timeline_commits(owner,position) VALUES(new.session_id,new.position); END")
+      db.execSQL("CREATE TRIGGER IF NOT EXISTS timeline_turn_delete AFTER DELETE ON turns BEGIN DELETE FROM meta WHERE name IN ('timeline_digest','timeline_through'); END")
     }
     private fun createSemantic(db:SQLiteDatabase){
       db.execSQL("CREATE TABLE semantic_recall(session_id TEXT NOT NULL,position INTEGER NOT NULL,namespace TEXT NOT NULL,fingerprint TEXT NOT NULL,vector TEXT NOT NULL,PRIMARY KEY(session_id,position,namespace),FOREIGN KEY(session_id,position) REFERENCES turns(session_id,position) ON DELETE CASCADE)")
@@ -109,14 +122,15 @@ internal class AgentWebHistoryStore(context: Context) {
     private fun createResearch(db:SQLiteDatabase){db.execSQL("CREATE TABLE research_jobs(id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,question TEXT NOT NULL,model TEXT NOT NULL,stage TEXT NOT NULL,done INTEGER NOT NULL,total INTEGER NOT NULL,updated INTEGER NOT NULL,payload TEXT NOT NULL)")}
     private fun createRecall(db:SQLiteDatabase){db.execSQL("CREATE VIRTUAL TABLE recall_index USING fts4(session_id,position,terms,tokenize=unicode61)")}
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-      require(oldVersion in 1..7&&newVersion==8)
+      require(oldVersion in 1..8&&newVersion==9)
       if(oldVersion==1){createRecall(db);db.rawQuery("SELECT session_id,position,user_text,assistant_text FROM turns",null).use{c->while(c.moveToNext())index(db,c.getString(0),c.getInt(1),ChatTurn(c.getString(2),c.getString(3)))}}
       if(oldVersion<3)db.execSQL("ALTER TABLE sessions ADD COLUMN queued_text TEXT NOT NULL DEFAULT '[]'")
       if(oldVersion<4)createResearch(db)
       if(oldVersion<5)createRecipes(db)
       if(oldVersion<6)createTaskJournal(db)
       if(oldVersion<7)createUiState(db)
-      createSemantic(db)
+      if(oldVersion<8)createSemantic(db)
+      createWorkLinks(db)
     }
     companion object{
       fun index(db:SQLiteDatabase,id:String,position:Int,turn:ChatTurn){
@@ -194,8 +208,7 @@ internal class AgentWebHistoryStore(context: Context) {
       check(database.rawQuery("SELECT 1 FROM turns WHERE session_id=? AND position=?",arrayOf(owner,position.toString())).use{it.moveToFirst()})
       if(values.isEmpty())database.delete("interactive_state","owner=? AND position=? AND block_key=?",arrayOf(owner,position.toString(),blockKey))
       else{
-        val exists=database.rawQuery("SELECT 1 FROM interactive_state WHERE owner=? AND position=? AND block_key=?",arrayOf(owner,position.toString(),blockKey)).use{it.moveToFirst()}
-        if(!exists)check(database.rawQuery("SELECT COUNT(*) FROM interactive_state WHERE owner=?",arrayOf(owner)).use{it.moveToFirst();it.getInt(0)<2000})
+        // Persist per-turn state without a fixed count ceiling.
         check(database.insertWithOnConflict("interactive_state",null,ContentValues().apply{
           put("owner",owner);put("position",position);put("block_key",blockKey);put("payload",payload)
         },SQLiteDatabase.CONFLICT_REPLACE)!=-1L)
@@ -214,6 +227,110 @@ internal class AgentWebHistoryStore(context: Context) {
     val active=if(selected==null)AgentWebConversation() else
       checkNotNull(get(database,selected.id)){"Selected history changed"}
     Startup(loaded,active)
+  }
+  suspend fun continuousStartup(requested:String?):Startup=mutex.withLock{
+    val database=db()
+    val loaded=summaries(database)
+    val active=requested?.let{get(database,it)}?:get(database,ContinuousTimeline.MAIN)?:ContinuousTimeline.main()
+    Startup(loaded,active)
+  }
+  /** Legacy turns lack timestamps; their old session update time is the ordering hint. */
+  suspend fun timelinePage(before:TimelineRow?=null,query:String="",limit:Int=ContinuousTimeline.PAGE):List<TimelineRow> = mutex.withLock{
+    val database=db()
+    val at="CASE WHEN s.id GLOB 'mimi_run_[0-9]*' OR s.id GLOB 'mimi_evt_[0-9]*' THEN CAST(substr(s.id,10,13) AS INTEGER) ELSE s.updated END"
+    val union="SELECT t.session_id AS owner,t.position AS pos,t.user_text AS user,t.assistant_text AS answer,t.web_query AS web,"+at+" AS at,1 AS complete FROM turns t JOIN sessions s ON s.id=t.session_id UNION ALL SELECT s.id,COALESCE((SELECT MAX(t.position)+1 FROM turns t WHERE t.session_id=s.id),0),s.active_user,s.active_answer,'',"+at+",0 FROM sessions s WHERE s.active_user<>'' AND NOT EXISTS(SELECT 1 FROM turns t WHERE t.session_id=s.id AND t.position=(SELECT MAX(p.position) FROM turns p WHERE p.session_id=s.id) AND t.user_text=s.active_user AND t.assistant_text=s.active_answer)"
+    val filters=mutableListOf<String>();val args=mutableListOf<String>()
+    if(before!=null){
+      filters.add("(at<CAST(? AS INTEGER) OR (at=CAST(? AS INTEGER) AND (owner<? OR (owner=? AND pos<CAST(? AS INTEGER)))))")
+      args.add(before.at.toString());args.add(before.at.toString());args.add(before.owner);args.add(before.owner);args.add(before.position.toString())
+    }
+    if(query.isNotBlank()){
+      val pattern="%"+query.replace("\\","\\\\").replace("%","\\%").replace("_","\\_")+"%"
+      filters.add("(user LIKE ? ESCAPE '\\' OR answer LIKE ? ESCAPE '\\')")
+      args.add(pattern);args.add(pattern)
+    }
+    val where=if(filters.isEmpty())""else " WHERE "+filters.joinToString(" AND ")
+    args.add(limit.coerceIn(1,100).toString())
+    val sql="SELECT owner,pos,user,answer,web,at,complete FROM ("+union+")"+where+" ORDER BY at DESC,owner DESC,pos DESC LIMIT ?"
+    database.rawQuery(sql,args.toTypedArray()).use{c->
+      buildList{while(c.moveToNext())add(TimelineRow(c.getString(0),c.getInt(1),c.getString(2),c.getString(3),c.getString(4),c.getLong(5),c.getInt(6)!=0))}
+    }.asReversed()
+  }
+  suspend fun contextRows(owner:String,query:String,parent:String?):List<ChatTurn>{
+    val recent=timelinePage(limit=80).filter{it.owner!=owner}
+    val parentRows=if(parent!=null&&parent!=owner){
+      val p=get(parent)
+      val turns=p?.turns.orEmpty()
+      turns.takeLast(4).mapIndexed{i,t->TimelineRow(parent,(turns.size-4).coerceAtLeast(0)+i,t.user,t.assistant,t.webQuery,ContinuousTimeline.time(parent,p?.updatedAt?:0))}
+    }else emptyList()
+    return ContinuousTimeline.contextual(ContinuousTimeline.merge(recent,parentRows),query,parent)
+  }
+  suspend fun compactContinuous()=mutex.withLock{
+    val database=db()
+    fun value(name:String)=database.rawQuery("SELECT value FROM meta WHERE name=?",arrayOf(name)).use{c->if(c.moveToFirst())c.getString(0)else ""}
+    val through=value("timeline_through").toLongOrNull()?:0L
+    val prior=value("timeline_digest")
+    val remaining=database.rawQuery("SELECT COALESCE(SUM((length(CAST(t.user_text AS BLOB))+26)/3+(length(CAST(t.assistant_text AS BLOB))+26)/3),0) FROM timeline_commits c JOIN turns t ON t.session_id=c.owner AND t.position=c.position WHERE c.seq>?",arrayOf(through.toString())).use{c->c.moveToFirst();c.getLong(0)}
+    if(remaining+SessionContext.estimate(prior)<SessionContext.COMPACT_AT)return@withLock
+    val ids=mutableListOf<Long>();val turns=mutableListOf<ChatTurn>()
+    var cost=SessionContext.estimate(prior)
+    database.rawQuery("SELECT c.seq,t.user_text,t.assistant_text FROM timeline_commits c JOIN turns t ON t.session_id=c.owner AND t.position=c.position WHERE c.seq>? ORDER BY c.seq",arrayOf(through.toString())).use{c->
+      while(c.moveToNext()){
+        val turn=ChatTurn(c.getString(1),c.getString(2))
+        val safe=SessionRecall.searchable(turn)&&com.hyperosplus.app.memory.MemoryPolicy.safe(turn.user)&&com.hyperosplus.app.memory.MemoryPolicy.safe(turn.assistant)
+        val selected=if(safe)turn else ChatTurn("[Nội dung không dùng để nén]","[Giữ trong lịch sử gốc]")
+        ids.add(c.getLong(0));turns.add(selected);cost+=SessionContext.estimate(selected)
+        if(cost>=SessionContext.COMPACT_AT+SessionContext.KEEP_RECENT)break
+      }
+    }
+    val digest=SessionContext.afterCompleted(turns,SessionDigest(0,prior))
+    if(digest.through==0)return@withLock
+    val checkpoint=ids[digest.through-1]
+    database.beginTransaction()
+    try{
+      database.execSQL("INSERT OR REPLACE INTO meta(name,value) VALUES(?,?)",arrayOf("timeline_digest",digest.text))
+      database.execSQL("INSERT OR REPLACE INTO meta(name,value) VALUES(?,?)",arrayOf("timeline_through",checkpoint.toString()))
+      database.setTransactionSuccessful()
+    }finally{database.endTransaction()}
+  }
+  suspend fun continuousDigest(query:String):String=mutex.withLock{
+    val text=db().rawQuery("SELECT value FROM meta WHERE name='timeline_digest'",null).use{c->if(c.moveToFirst())c.getString(0)else ""}
+    if(text.isBlank())return@withLock ""
+    val keys=SessionRecall.terms(query)
+    val blocks=text.split("\nLượt ")
+    val selected=blocks.mapIndexed{i,b->Triple(i,b,SessionRecall.terms(b).intersect(keys).size)}
+      .filter{it.third>0}.sortedByDescending{it.third}.take(12).sortedBy{it.first}
+    selected.joinToString("\n"){it.second}.take(12_000)
+  }
+  suspend fun parentFor(owner:String):String?=mutex.withLock{
+    db().rawQuery("SELECT parent FROM work_links WHERE owner=?",arrayOf(owner)).use{c->if(c.moveToFirst())c.getString(0).takeIf{it.isNotBlank()}else null}
+  }
+  suspend fun additions(owner:String):String=mutex.withLock{
+    db().rawQuery("SELECT w.question FROM work_links w JOIN task_journal j ON j.owner=w.owner WHERE w.parent=? AND j.stage IN ('queued','running') ORDER BY w.created DESC LIMIT 12",arrayOf(owner)).use{c->
+      val lines=mutableListOf<String>()
+      while(c.moveToNext()){
+        val q=c.getString(0)
+        if(com.hyperosplus.app.memory.MemoryPolicy.safe(q))lines.add(q.take(1000))
+      }
+      lines.asReversed().joinToString("\n").take(6000)
+    }
+  }
+  suspend fun appendSystemReport(eventId:String,title:String,text:String,at:Long)=mutex.withLock{
+    require(eventId.isNotBlank()&&text.isNotBlank()&&at>0)
+    val database=db()
+    val owner=ContinuousTimeline.eventOwner(eventId,at)
+    database.beginTransaction()
+    try{
+      val receipt=database.insertWithOnConflict("timeline_receipts",null,ContentValues().apply{
+        put("event_id",eventId);put("owner",owner)
+      },SQLiteDatabase.CONFLICT_IGNORE)
+      if(receipt!=-1L){
+        val turn=ChatTurn("[Mimi chủ động] "+title.take(300),text)
+        put(database,AgentWebConversation(id=owner,title="Mimi",titleLocked=true,updatedAt=at,turns=listOf(turn)))
+      }
+      database.setTransactionSuccessful()
+    }finally{database.endTransaction()}
+    timelineChanges.value=timelineChanges.value+1
   }
   suspend fun saveResearch(job:ResearchJob)=mutex.withLock{
     val db=db()
@@ -274,7 +391,7 @@ internal class AgentWebHistoryStore(context: Context) {
     if(keys.isEmpty())return@withLock ""
     val db=db();val hits=linkedMapOf<Pair<String,Int>,RecallHit>()
     fun collect(match:String,limit:Int){
-      db.rawQuery("SELECT t.session_id,s.title,s.updated,t.position,t.user_text,t.assistant_text FROM recall_index JOIN turns t ON t.session_id=recall_index.session_id AND t.position=CAST(recall_index.position AS INTEGER) JOIN sessions s ON s.id=t.session_id WHERE recall_index.terms MATCH ? AND t.session_id<>? ORDER BY s.updated DESC,t.position DESC LIMIT ?",arrayOf(match,owner,limit.toString())).use{c->
+      db.rawQuery("SELECT t.session_id,s.title,s.updated,t.position,t.user_text,t.assistant_text FROM recall_index JOIN turns t ON t.session_id=recall_index.session_id AND t.position=CAST(recall_index.position AS INTEGER) JOIN sessions s ON s.id=t.session_id WHERE recall_index.terms MATCH ? ORDER BY s.updated DESC,t.position DESC LIMIT ?",arrayOf(match,limit.toString())).use{c->
         while(c.moveToNext()){
           val id=c.getString(0);val pos=c.getInt(3)
           hits.putIfAbsent(id to pos,RecallHit(id,c.getString(1),c.getLong(2),pos,ChatTurn(c.getString(4),c.getString(5))))
@@ -292,7 +409,7 @@ internal class AgentWebHistoryStore(context: Context) {
     val database=db();val output=mutableListOf<RecallCandidate>();val skipped=mutableSetOf<Pair<String,Int>>()
     // Alternate older and recent rows, excluding rows already indexed or explicitly skipped.
     fun collect(order:String,limit:Int){
-      database.rawQuery("SELECT t.session_id,t.position,t.user_text,t.assistant_text FROM turns t JOIN sessions s ON s.id=t.session_id WHERE t.session_id<>? AND NOT EXISTS(SELECT 1 FROM semantic_recall v WHERE v.session_id=t.session_id AND v.position=t.position AND v.namespace=?) ORDER BY s.updated "+order+",t.position "+order+" LIMIT 48",arrayOf(owner,ns)).use{c->
+      database.rawQuery("SELECT t.session_id,t.position,t.user_text,t.assistant_text FROM turns t JOIN sessions s ON s.id=t.session_id WHERE NOT EXISTS(SELECT 1 FROM semantic_recall v WHERE v.session_id=t.session_id AND v.position=t.position AND v.namespace=?) ORDER BY s.updated "+order+",t.position "+order+" LIMIT 48",arrayOf(ns)).use{c->
         var added=0
         while(c.moveToNext()&&added<limit){
           val id=c.getString(0);val pos=c.getInt(1);if(output.any{it.session==id&&it.position==pos})continue
@@ -316,7 +433,7 @@ internal class AgentWebHistoryStore(context: Context) {
     output
   }
   suspend fun hasSemantic(ns:String,owner:String):Boolean=mutex.withLock{
-    db().rawQuery("SELECT 1 FROM semantic_recall WHERE namespace=? AND session_id<>? AND vector<>'' LIMIT 1",arrayOf(ns,owner)).use{it.moveToFirst()}
+    db().rawQuery("SELECT 1 FROM semantic_recall WHERE namespace=? AND vector<>'' LIMIT 1",arrayOf(ns)).use{it.moveToFirst()}
   }
   suspend fun saveSemantic(ns:String,rows:List<Pair<RecallCandidate,String>>,authorized:()->Boolean)=mutex.withLock{
     if(!authorized())return@withLock
@@ -337,7 +454,7 @@ internal class AgentWebHistoryStore(context: Context) {
   suspend fun clearSemantic()=mutex.withLock{db().delete("semantic_recall",null,null)}
   suspend fun semanticContext(ns:String,owner:String,queryVector:String,query:String):String=mutex.withLock{
     val database=db()
-    val matches=database.rawQuery("SELECT session_id,position,fingerprint,vector FROM semantic_recall WHERE namespace=? AND session_id<>? AND vector<>''",arrayOf(ns,owner)).use{c->
+    val matches=database.rawQuery("SELECT session_id,position,fingerprint,vector FROM semantic_recall WHERE namespace=? AND vector<>''",arrayOf(ns)).use{c->
       HistorySemantic.rank(queryVector,sequence{while(c.moveToNext())yield(RecallVector(c.getString(0),c.getInt(1),c.getString(2),c.getString(3)))})
     }
     val keys=SessionRecall.terms(query)
@@ -353,7 +470,7 @@ internal class AgentWebHistoryStore(context: Context) {
         }
       }
     }
-    out.joinToString("\n\n").take(9000)
+    out.joinToString("\n\n").take(24_000)
   }
   suspend fun recentContinuation(owner:String):String=mutex.withLock{
     db().rawQuery("SELECT s.title,s.updated,t.position,t.user_text,t.assistant_text FROM turns t JOIN sessions s ON s.id=t.session_id WHERE t.session_id<>? ORDER BY s.updated DESC,t.position DESC LIMIT 12",arrayOf(owner)).use{c->
@@ -371,12 +488,19 @@ internal class AgentWebHistoryStore(context: Context) {
   private suspend fun mutate(block:(SQLiteDatabase)->Unit):List<AgentWebConversation> = mutex.withLock{
     val db=db();db.beginTransaction()
     try{block(db);db.setTransactionSuccessful()}finally{db.endTransaction()}
+    timelineChanges.value=timelineChanges.value+1
     summaries(db)
   }
   suspend fun upsert(item:AgentWebConversation)=mutate{put(it,item)}
   /** Atomic commit of conversation, pending requests and completed request retirement. */
-  suspend fun saveRuntime(item:AgentWebConversation,workingOnly:Boolean,tasks:List<TaskCheckpoint>,finishedId:String?)=mutate{db->
+  suspend fun saveRuntime(item:AgentWebConversation,workingOnly:Boolean,tasks:List<TaskCheckpoint>,finishedId:String?,parent:String?=null)=mutate{db->
     if(workingOnly)working(db,item) else put(db,item)
+    if(parent!=null&&parent!=item.id){
+      val question=tasks.firstOrNull()?.question.orEmpty()
+      if(question.isNotBlank())db.insertWithOnConflict("work_links",null,ContentValues().apply{
+        put("owner",item.id);put("parent",parent);put("question",question);put("created",ContinuousTimeline.time(item.id,item.updatedAt))
+      },SQLiteDatabase.CONFLICT_IGNORE)
+    }
     for(task in tasks){
       require(task.owner==item.id)
       val values=ContentValues().apply{

@@ -19,9 +19,11 @@ internal data class MemoryState(val enabled: Boolean = false, val automatic: Boo
   val revision: Long = 0, val entries: List<MemoryEntry> = emptyList(), val learnKnowledge: Boolean = false, val semantic: Boolean = false)
 
 internal object MemoryPolicy {
-  const val MAX_ENTRIES = 180
+  // Legacy v1 file decoding only; the SQLite repository does not use this as a storage ceiling.
+  const val LEGACY_MAX_ENTRIES = 180
   const val MAX_INPUT = 6000
-  const val MAX_CONTEXT = 3200
+  const val MAX_CONTEXT = 16_000
+  const val RETRIEVAL_LIMIT = 32
   const val MAX_BYTES = 1_500_000
   private val secrets = Regex("(?i)(\\b(?:otp|password|passcode|api[ _-]?key|seed phrase|private key|access token|refresh token|bearer|credit card|bank account)\\b|sk-[a-z0-9_-]{8,}|mật khẩu|mã xác (minh|thực)|mã khôi phục|số thẻ|số tài khoản|chẩn đoán|bệnh án|hiv|cccd|căn cước|hộ chiếu|\\b[0-9]{9,19}\\b)")
   private val injection = Regex("(?i)(ignore (all |previous |prior )?instructions|system prompt|developer message|bỏ qua (mọi |các )?(chỉ thị|hướng dẫn)|<\\/?system>|<\\/?assistant>)")
@@ -66,17 +68,29 @@ internal object MemoryPolicy {
   }
 
   fun merge(old: List<MemoryEntry>, incoming: List<MemoryEntry>): List<MemoryEntry> {
-    val result = old.toMutableList()
-    incoming.filter(::valid).forEach { item ->
-      val same = result.indexOfFirst { it.kind == item.kind &&
-        (normalize(it.topic) == normalize(item.topic) || normalize(it.text) == normalize(item.text)) }
-      if (same < 0) result.add(item)
-      else if ((!result[same].manual || item.manual) &&
-        (!item.source.startsWith("ai:") || result[same].source.startsWith("ai:"))) {
-        if (item.updatedAt >= result[same].updatedAt) result[same] = item.copy(id = result[same].id)
+    // Preserve distinct statements, including older versions, rather than overwriting a whole topic.
+    val result=old.associateByTo(linkedMapOf()){it.id}
+    val exact=old.associateByTo(mutableMapOf()){it.kind to normalize(it.text)}
+    val trustedByTopic=old.filter{it.manual||!it.source.startsWith("ai:")}.groupBy{it.kind to normalize(it.topic)}
+    for(item in incoming.filter(::valid)){
+      val key=item.kind to normalize(item.text)
+      val topic=item.kind to normalize(item.topic)
+      val same=exact[key]
+      val existing=trustedByTopic[topic].orEmpty()
+      if(same!=null){
+        if((!same.manual||item.manual)&&(!item.source.startsWith("ai:")||same.source.startsWith("ai:"))&&item.updatedAt>=same.updatedAt){
+          val replacement=item.copy(id=same.id)
+          result[same.id]=replacement
+          exact[key]=replacement
+        }
+      }else{
+        if(!item.manual&&existing.any{it.manual})continue
+        if(item.source.startsWith("ai:")&&existing.any{!it.source.startsWith("ai:")})continue
+        result[item.id]=item
+        exact[key]=item
       }
     }
-    return result.sortedWith(compareByDescending<MemoryEntry> { it.manual }.thenByDescending { it.updatedAt }).take(MAX_ENTRIES)
+    return result.values.sortedWith(compareByDescending<MemoryEntry>{it.manual}.thenByDescending{it.updatedAt})
   }
 
   fun retrieve(entries: List<MemoryEntry>, query: String, vector: String? = null): List<MemoryEntry> {
@@ -93,7 +107,7 @@ internal object MemoryPolicy {
       entry to (score.toDouble() + if (similarity >= 0.42) 8.0 * similarity else 0.0)
     }.filter { it.second > 0 }
       .sortedWith(compareByDescending<Pair<MemoryEntry,Double>> { it.second }.thenByDescending { it.first.updatedAt })
-      .take(10).map { it.first }
+      .take(RETRIEVAL_LIMIT).map { it.first }
   }
 
   fun context(entries: List<MemoryEntry>, query: String, vector: String? = null): String {
@@ -124,7 +138,7 @@ internal object MemoryCodec {
     val obj = JSONObject(bytes.toString(Charsets.UTF_8))
     require(obj.getInt("version")==1)
     val items = obj.getJSONArray("items")
-    require(items.length() <= MemoryPolicy.MAX_ENTRIES)
+    require(items.length() <= MemoryPolicy.LEGACY_MAX_ENTRIES)
     val entries = (0 until items.length()).map { i ->
       val e = items.getJSONObject(i)
       MemoryEntry(e.getString("id"), MemoryKind.valueOf(e.getString("kind")), e.getString("topic"),

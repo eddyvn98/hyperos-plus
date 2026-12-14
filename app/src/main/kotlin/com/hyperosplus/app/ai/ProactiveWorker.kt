@@ -40,9 +40,11 @@ class ProactiveWorker(context:Context,parameters:WorkerParameters):CoroutineWork
       catch(_:Exception){Result.retry()} // Claim is durable; a retry cannot replay a RUNNING/UNCERTAIN occurrence.
     }
   }
-  private fun flushAlerts(store:ProactiveStore){
+  private suspend fun flushAlerts(store:ProactiveStore){
     store.list().filter{it.pendingAlert.isNotEmpty()}.forEach{r->
       val report=r.reports.firstOrNull{it.runId==r.pendingAlert}?:return@forEach
+      val timeline=AgentWebHistoryStore(applicationContext)
+      try{timeline.appendSystemReport("proactive:"+r.id+":"+report.runId,r.title,report.text.ifBlank{"Tác vụ chưa có nội dung."},report.at)}finally{timeline.close()}
       val kind=if(report.ok)TaskNotifications.Kind.PROACTIVE else TaskNotifications.Kind.PROACTIVE_FAILED
       if(TaskNotifications.post(applicationContext,"proactive:"+r.id+":"+report.runId,kind,TaskNotifications.proactiveIntent(applicationContext)))
         store.clearAlert(r.id,report.runId)
@@ -78,7 +80,7 @@ class ProactiveWorker(context:Context,parameters:WorkerParameters):CoroutineWork
           is WebUpdate.Status->Unit
         }}
         if(!verified||out.isBlank())throw AiFailure("Không có sự kiện web đã hoàn thành; không báo như kết quả tra cứu.")
-        val report=out.toString()+"\n\nNguồn công cụ trả về:\n"+urls.joinToString("\n")
+        val report=out.toString()+SourcePresentation.fence(urls)
         ProactiveOutcome(report.take(ProactivePolicy.MAX_REPORT),true,tokens=tokens)
       }
       else->error("Unsupported schedule")

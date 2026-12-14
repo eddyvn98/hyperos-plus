@@ -32,7 +32,7 @@ internal object HistorySemantic{
     if(!MemoryPolicy.safe(input))return null
     return RecallCandidate(session,position,input,ProactivePolicy.hash(turn.user+"\u0000"+turn.assistant))
   }
-  fun rank(query:String,rows:Sequence<RecallVector>,limit:Int=5):List<SemanticMatch>{
+  fun rank(query:String,rows:Sequence<RecallVector>,limit:Int=10):List<SemanticMatch>{
     if(!MemoryVectors.valid(query))return emptyList()
     val best=mutableListOf<SemanticMatch>()
     rows.forEach{r->

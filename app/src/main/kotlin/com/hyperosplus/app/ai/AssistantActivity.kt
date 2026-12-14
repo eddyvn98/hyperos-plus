@@ -138,6 +138,14 @@ class AssistantActivity : ComponentActivity() {
   private var status by mutableStateOf("")
   private var tokens by mutableStateOf<Int?>(null)
   private var history by mutableStateOf<List<ChatTurn>>(emptyList())
+  private var timelineRows by mutableStateOf<List<TimelineRow>>(emptyList())
+  private var timelineEpoch by mutableStateOf(0)
+  private var timelineQuery by mutableStateOf("")
+  private var timelineSearching by mutableStateOf(false)
+  private var timelineLoading by mutableStateOf(false)
+  private var timelineHasMore by mutableStateOf(true)
+  private var timelineLoadedQuery=""
+  private var replyOwner by mutableStateOf<String?>(null)
   private val historyMutex = AgentBackground.historyMutex
   private var historyChanging by mutableStateOf(false)
   private var historyError by mutableStateOf("")
@@ -185,15 +193,15 @@ class AssistantActivity : ComponentActivity() {
   private val queueRevision get()=AgentBackground.revision
   private val backgroundObserver=object:AgentBackground.Observer{
     override fun changed(run:ConversationRun,items:List<AgentWebConversation>?,finished:Boolean){
-      if(items!=null)agentWebConversations=items
+      if(items!=null){agentWebConversations=items;timelineEpoch++}
       if(agentWebHistoryReady&&activeConversationId==run.owner){
-        if(finished)prompt=run.draft
+        if(finished&&prompt.isBlank())prompt=run.draft
         publishRun(run)
         if(items!=null)lastSavedSession=run.lastSaved
       }
       if(finished){refreshVideoJobs();refreshResearchJobs();refreshTaskJournal()}
     }
-    override fun viewing(owner:String)=lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)&&page==Page.MAIN&&activeConversationId==owner
+    override fun viewing(owner:String)=lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)&&page==Page.MAIN
   }
   private fun activeRun()=conversationRuns[activeConversationId]
   private fun parallelBusy()=activeRun()!=null
@@ -400,7 +408,7 @@ class AssistantActivity : ComponentActivity() {
     super.onNewIntent(intent)
     setIntent(intent)
     if(intent.action==TaskNotifications.OPEN_PROACTIVE){page=Page.AUTOMATION}
-    else if(intent.action==TaskNotifications.OPEN_CHAT)openResultChat(intent.getStringExtra(TaskNotifications.OWNER)) else handleShare(intent)
+    else if(intent.action==TaskNotifications.OPEN_CHAT){page=Page.MAIN;timelineEpoch++} else handleShare(intent)
   }
 
   override fun onPause() {
@@ -431,8 +439,8 @@ class AssistantActivity : ComponentActivity() {
       try {
         // Store reads have their own mutex. Never hold the background history mutex
         // during startup; never restore a summary as if its full history were loaded.
-        val requested=pendingResultChat ?: intent.takeIf{it.action==TaskNotifications.OPEN_CHAT}?.getStringExtra(TaskNotifications.OWNER)
-        val startup=withContext(Dispatchers.IO){agentWebStore.startup(requested,incomingShare,startRecent)}
+        val requested=pendingResultChat
+        val startup=withContext(Dispatchers.IO){agentWebStore.continuousStartup(requested)}
         agentWebConversations=startup.conversations
         restoreAgentWeb(startup.active)
         if(pendingResultChat==requested)pendingResultChat=null
@@ -499,6 +507,7 @@ class AssistantActivity : ComponentActivity() {
     if(previous!=null&&previous==snapshot.copy(updatedAt=previous.updatedAt))return
     agentWebConversations=withContext(Dispatchers.IO){agentWebStore.upsert(snapshot)}
     lastSavedSession=snapshot
+    timelineEpoch++
   }
   private suspend fun saveAgentWebNow() {
     try{historyMutex.withLock{if(!historyChanging)saveLocked()}}
@@ -582,7 +591,8 @@ class AssistantActivity : ComponentActivity() {
       val memoryRemoved=try { MemoryEngine.clearLearned(this@AssistantActivity);true }
       catch (e: CancellationException) { throw e } catch (_: Exception) { false }
       agentWebConversations = emptyList()
-      restoreAgentWeb(AgentWebConversation())
+      restoreAgentWeb(ContinuousTimeline.main())
+      timelineRows=emptyList();timelineEpoch++;replyOwner=null;timelineHasMore=true
       if(!memoryRemoved)status="Đã xóa chat, không xóa được ký ức tự học. Kiểm tra Cài đặt > Bộ nhớ."
       if(!skillsRemoved)status="Đã xóa chat, chưa xóa được kinh nghiệm kỹ năng. Kiểm tra MCP và kỹ năng."
       clearHistoryConfirm = false
@@ -626,7 +636,7 @@ class AssistantActivity : ComponentActivity() {
     if (incoming == null || incoming.action !in setOf(Intent.ACTION_SEND, Intent.ACTION_PROCESS_TEXT)) return
     if(!agentWebHistoryReady||historyChanging){pendingShare=incoming;return}
     if(busy||recording||captureRunning||capturePending){status="Dừng tác vụ hiện tại rồi chia sẻ lại.";return}
-    changeHistory { saveLocked();restoreAgentWeb(AgentWebConversation());importShare(incoming) }
+    changeHistory { saveLocked();importShare(incoming) }
   }
 
   private fun importShare(incoming:Intent){
@@ -645,7 +655,7 @@ class AssistantActivity : ComponentActivity() {
     answer = ""
     clearAttachment()
     prompt = ""
-    history = emptyList()
+    // Shared content belongs to the same chat; never clear its history.
     replaceTextAllowed = incoming.action == Intent.ACTION_PROCESS_TEXT &&
       !incoming.getBooleanExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, true)
     if (incoming.action == Intent.ACTION_PROCESS_TEXT) {
@@ -762,20 +772,24 @@ class AssistantActivity : ComponentActivity() {
   }
 
   private fun send(instruction: String = prompt) {
-    if (busy || recording || captureRunning || capturePending || AgentSession.running.value || historyChanging || !agentWebHistoryReady) return
+    if (recording || captureRunning || capturePending || historyChanging || !agentWebHistoryReady) return
     val user = instruction.trim()
-    if(pendingPlan.isNotEmpty()){status="Hoàn thành hoặc hủy kế hoạch đang chờ xác nhận trước.";return}
     if(user.length>AiPolicy.MAX_TEXT){status="Yêu cầu vượt dung lượng nhập hiện tại. Tách thành các lượt; nội dung vẫn trong ô nhập.";return}
     if(attachmentLabel.isNotBlank()&&image==null&&source.isBlank()&&documents.isEmpty()){status="Tệp chưa đọc được. Bỏ đính kèm hoặc chọn lại.";return}
     val hasAttachment=image!=null||source.isNotBlank()||documents.isNotEmpty()
     val goalSuggested=!hasAttachment&&GoalPolicy.requested(user)
     val scheduleSuggested=!hasAttachment&&UnifiedRouting.scheduleSuggestion(user)
     val deviceOrMedia=goalSuggested||scheduleSuggested||ComputerPolicy.requested(user)||ChatIntent.capture(user)||ChatIntent.localSearch(user)||ChatIntent.videoQuery(user)!=null||ChatIntent.nativeAction(user)||MediaPolicy.fromPrompt(user)!=null||CreativeArtifacts.route(user,image!=null)!=null||AppReadPolicy.targets(user).isNotEmpty()
-    if(parallelBusy()){
-      if(user.isBlank()||activeRun()?.stopped==true||activeRun()?.finishing==true)return
-      if(deviceOrMedia||hasAttachment){status="Yêu cầu dùng công cụ này cần gửi sau khi chat hiện tại kết thúc.";return}
+    // Ordinary chat does not contend for the device or UI action lane.
+    if(!hasAttachment&&!deviceOrMedia&&user.isNotBlank()){
       val cfg=config()?:return
       enqueueChat(user,cfg);return
+    }
+    if(busy||AgentSession.running.value||pendingPlan.isNotEmpty()){
+      status="Thiết bị đang có thao tác cần hoàn tất; vẫn có thể nhắn câu hỏi thông thường.";return
+    }
+    if(parallelBusy()&&(deviceOrMedia||hasAttachment)){
+      status="Công việc thiết bị đang được giữ riêng; thử lại sau.";return
     }
     if(goalSuggested){
       val objective=GoalPolicy.objective(user)
@@ -937,13 +951,20 @@ class AssistantActivity : ComponentActivity() {
     submitBackground(QueuedChat(java.util.UUID.randomUUID().toString(),user,selected,webEnabled))
   }
   private fun submitBackground(request:QueuedChat,consumeDraft:Boolean=true):Boolean{
-    if(!agentWebHistoryReady||historyChanging||busy||recording||captureRunning||capturePending||AgentSession.running.value)return false
-    if(AgentBackground.unsaved.containsKey(activeConversationId)){status="Cần lưu lại phản hồi trước khi gửi tiếp.";AgentBackground.retryUnsaved();return false}
+    if(!agentWebHistoryReady||historyChanging||recording||captureRunning||capturePending)return false
+    if(!request.plain&&(busy||AgentSession.running.value))return false
+    val recovering=request.recovery!=null||request.researchRecovery!=null||taskJournal.any{it.id==request.id}
+    val owner=if(recovering)activeConversationId else ContinuousTimeline.owner()
+    if(AgentBackground.unsaved.containsKey(owner)){AgentBackground.retryUnsaved();status="Cần lưu kết quả của công việc này trước.";return false}
     val original=prompt
+    val active=conversationRuns.values.map{it.owner to it.user.ifBlank{it.pending.firstOrNull()?.user.orEmpty()}}
+    val parent=if(recovering||!request.plain)null else ContinuousTimeline.parent(request.user,active,replyOwner)
     if(consumeDraft)prompt=""
-    val accepted=AgentBackground.submit(this,agentWebSnapshot(),request)
-    if(!accepted){prompt=original;status="Android chưa cho phép khởi động Agent hoặc hội thoại đang dừng. Thử lại.";return false}
-    if((activeRun()?.pending?.size?:0)>1)status="Đã xếp hàng yêu cầu."
+    val initial=if(recovering)agentWebSnapshot()else AgentWebConversation(id=owner,title="Mimi",titleLocked=true,activeUser=request.user)
+    val accepted=AgentBackground.submit(this,initial,request.copy(parentOwner=parent))
+    if(!accepted){prompt=original;status="Không khởi chạy được công việc. Tin nhắn vẫn ở ô nhập.";return false}
+    replyOwner=null;status=""
+    if(consumeDraft)persistAgentWeb()
     return true
   }
   private fun stopChat(){
@@ -1282,7 +1303,7 @@ class AssistantActivity : ComponentActivity() {
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){
           if(task.phase=="running")TextButton(onClick={AgentSession.service?.pauseComputer()}){Text("Tiếp quản")}
           else if(task.owner!=activeConversationId&&agentWebConversations.any{it.id==task.owner}){
-            TextButton(enabled=enabled,onClick={openResultChat(task.owner)}){Text("Mở chat")}
+            TextButton(enabled=enabled,onClick={openResultChat(task.owner)}){Text("Mở công việc")}
           }else if(task.phase=="paused"){
             TextButton(enabled=enabled&&skillEnabled(Mode.COMPUTER)&&task.steps<ComputerPolicy.MAX_STEPS&&task.owner==activeConversationId,
               onClick={computerResume=task}){Text("Tiếp tục")}
@@ -1316,6 +1337,24 @@ class AssistantActivity : ComponentActivity() {
     }
     val enabled = !busy && !recording && !captureRunning && !capturePending && !agentRunning && !historyChanging && agentWebHistoryReady
     val localTools=enabled&&!chatRunning
+    val chatInputEnabled=agentWebHistoryReady&&!recording&&!captureRunning&&!capturePending&&!historyChanging
+    val durableTimelineChanges by AgentWebHistoryStore.timelineChanges.collectAsState()
+    LaunchedEffect(timelineEpoch,durableTimelineChanges,timelineQuery,agentWebHistoryReady){
+      if(!agentWebHistoryReady)return@LaunchedEffect
+      val q=timelineQuery.trim()
+      if(timelineLoadedQuery!=q){timelineRows=emptyList();timelineHasMore=true;timelineLoadedQuery=q}
+      timelineLoading=true
+      try{
+        if(q.isNotBlank())delay(180)
+        val latest=withContext(Dispatchers.IO){agentWebStore.timelinePage(query=q)}
+        if(q==timelineLoadedQuery){
+          val previous=timelineRows
+          timelineRows=ContinuousTimeline.merge(previous,latest)
+          if(previous.isEmpty())timelineHasMore=latest.size==ContinuousTimeline.PAGE
+        }
+      }catch(e:CancellationException){throw e}catch(_:Exception){historyError="Chưa tải được timeline. Lịch sử gốc vẫn được giữ."}
+      finally{timelineLoading=false}
+    }
     LaunchedEffect(enabled,pendingResultChat,pendingPlan.size){if(enabled&&pendingPlan.isEmpty()){pendingResultChat?.let{owner->pendingResultChat=null;openResultChat(owner)}}}
     val scroll = rememberScrollState()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -1351,7 +1390,7 @@ class AssistantActivity : ComponentActivity() {
       gesturesEnabled = page == Page.MAIN && enabled && agentWebHistoryReady,
       drawerContent = {
         ModalDrawerSheet(modifier = Modifier.fillMaxWidth(), windowInsets = WindowInsets(0, 0, 0, 0)) {
-          AgentWebSidebar(agentWebConversations, activeConversationId,
+          AgentWebSidebar(emptyList(), activeConversationId,
             onSelect = { selectAgentWeb(it); drawerScope.launch { drawerState.close() } },
             onNew = { newAgentWebChat(); drawerScope.launch { drawerState.close() } },
             onPin = ::pinAgentWeb, onRename = ::renameAgentWeb, onDelete = ::deleteAgentWeb,enabled=enabled,
@@ -1361,7 +1400,7 @@ class AssistantActivity : ComponentActivity() {
             onAutomation = { page = Page.AUTOMATION; drawerScope.launch { drawerState.close() } },
             onArtifacts = { closeKeyboard();page=Page.ARTIFACTS;drawerScope.launch{drawerState.close()} },
             onExtensions = { closeKeyboard();page=Page.EXTENSIONS;drawerScope.launch{drawerState.close()} },
-            onSettings = { closeKeyboard(); settingsSection = AgentSettingsSection.ROOT; page = Page.SETTINGS; drawerScope.launch { drawerState.close() } })
+            onSettings = { closeKeyboard(); settingsSection = AgentSettingsSection.ROOT; page = Page.SETTINGS; drawerScope.launch { drawerState.close() } },continuous=true)
         }
       },
     ) {
@@ -1370,21 +1409,22 @@ class AssistantActivity : ComponentActivity() {
       contentWindowInsets = WindowInsets(0, 0, 0, 0),
       topBar = {
         if (page == Page.MAIN) AgentWebTopBar(
-          title = agentWebConversations.find { it.id == activeConversationId }?.title ?: "New chat",
-          enabled = enabled && agentWebHistoryReady,
-          onMenu = { closeKeyboard(); drawerScope.launch { drawerState.open() } })
+          title = "Mimi",
+          enabled = agentWebHistoryReady,
+          onMenu = { closeKeyboard(); drawerScope.launch { drawerState.open() } },
+          onSearch={timelineSearching=!timelineSearching;if(!timelineSearching)timelineQuery=""})
         else if (page == Page.SETTINGS) AgentSettingsTopBar(settingsSection.title) { backFromPage() }
         else AgentSettingsTopBar(when(page){Page.ARTIFACTS->"Tệp Mimi";Page.EXTENSIONS->"MCP và kỹ năng";else->"Tác vụ"}) { backFromPage() }
       },
       bottomBar = {
         if (page == Page.MAIN) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
           Box(Modifier.widthIn(max = 768.dp).fillMaxWidth()) { AgentWebComposer(
-          value = prompt, model = textModel, effort = effort, enabled = enabled && agentWebHistoryReady,
-          micEnabled = (localTools || recording) && skillEnabled(Mode.VOICE), busy = busy||chatRunning,
-          queueAllowed=acceptsQueue&&enabled,toolsEnabled=localTools,queued=queueCount,
+          value = prompt, model = textModel, effort = effort, enabled = chatInputEnabled,
+          micEnabled = (localTools || recording) && skillEnabled(Mode.VOICE), busy = false,
+          queueAllowed=true,toolsEnabled=localTools,queued=0,minimal=true,
           recording=recording, attachment=attachmentLabel, attachmentReady=image!=null||source.isNotBlank()||includedDocs.isNotEmpty(),
           onAttachmentPreview={attachmentPreview=true},onRemoveAttachment=::clearAttachment,
-          status = status, tokens = tokens,
+          status = status, tokens = null,
           onValueChange = { prompt = it.take(AiPolicy.MAX_TEXT);AgentBackground.updateDraft(activeConversationId,prompt) },
           onModel = ::selectAgentModel, onEffort = ::selectAgentEffort,
           onTools = { closeKeyboard(); attachmentMenu = true }, onMic = { closeKeyboard();if(recording)capture?.finish() else beginVoice() }, onSend = { send() },
@@ -1401,22 +1441,48 @@ class AssistantActivity : ComponentActivity() {
             TextButton(onClick={settingsSection=AgentSettingsSection.ROOT;page=Page.SETTINGS}){Text("Cài đặt")}
           }
           if(historyLoading)LinearProgressIndicator(Modifier.fillMaxWidth())
-          val ownVideos=videoJobs.filter{it.owner==activeConversationId}
-          val ownResearch=researchJobs.filter{it.owner==activeConversationId}
-          val ownTasks=taskJournal.filter{it.owner==activeConversationId}
-          val emptyChat = advancedComputer?.owner!=activeConversationId&&ownTasks.isEmpty()&&ownResearch.isEmpty()&&ownVideos.isEmpty() && !busy && !chatRunning && !agentRunning && attachmentLabel.isBlank() && pendingPlan.isEmpty() &&
-            (mediaTask==null || (mediaTask?.owner!=activeConversationId && mediaTask?.phase!="running")) &&
-            (readTask==null || readTask?.owner!=activeConversationId) && lastUser.isBlank() && answer.isBlank() && history.isEmpty()
-          if (emptyChat && visibleMascot==MascotState.IDLE) Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-            AgentWebEmptyState()
-          } else Column(
-            Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(horizontal = 12.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-          ) {
-            queueRevision.let{activeRun()?.graphTrace}?.let{GraphTracePanel(it)}
-            if(!busy&&!chatRunning)ownTasks.forEach{task->TaskJournalRow(task,enabled)}
-            if(!busy&&!chatRunning)ownResearch.forEach{job->ResearchRecoveryRow(job,enabled)}
-            if(!busy&&!chatRunning)ownVideos.forEach{job->VideoRecoveryRow(job,enabled,{recoverVideo(job)},{forgetVideo=job})}
+          if(replyOwner!=null)Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
+            Text("Đang trả lời công việc đã chọn",Modifier.weight(1f),style=MaterialTheme.typography.labelSmall)
+            TextButton(onClick={replyOwner=null}){Text("Bỏ liên kết")}
+          }
+          if(timelineSearching)OutlinedTextField(timelineQuery,{timelineQuery=it.take(200)},singleLine=true,
+            label={Text("Tìm tin nhắn")},modifier=Modifier.fillMaxWidth().padding(horizontal=12.dp))
+          val liveRows=queueRevision.let{
+            val all=conversationRuns.values.toList()+AgentBackground.unsaved.values.toList()
+            all.flatMap{run->
+              val rows=run.history.takeLast(1).map{t->TimelineRow(run.owner,run.history.lastIndex,t.user,t.assistant,t.webQuery,ContinuousTimeline.time(run.owner,run.metadata.updatedAt))}
+              val q=run.user.ifBlank{run.pending.firstOrNull()?.user.orEmpty()}
+              val completed=ConversationQueue.completed(q,run.answer,run.history)
+              if(q.isNotBlank()&&!completed)rows+TimelineRow(run.owner,run.history.size,q,run.answer,"",ContinuousTimeline.time(run.owner,run.metadata.updatedAt),false)else rows
+            }
+          }
+          val nativeRows=if(activeRun()==null){
+            val old=history.takeLast(1).map{t->TimelineRow(activeConversationId,history.lastIndex,t.user,t.assistant,t.webQuery,ContinuousTimeline.time(activeConversationId,lastSavedSession?.updatedAt?:System.currentTimeMillis()))}
+            if(lastUser.isNotBlank()&&!ConversationQueue.completed(lastUser,answer,history))old+TimelineRow(activeConversationId,history.size,lastUser,answer,"",ContinuousTimeline.time(activeConversationId,lastSavedSession?.updatedAt?:System.currentTimeMillis()),false)else old
+          }else emptyList()
+          val rows=ContinuousTimeline.merge(timelineRows,nativeRows,liveRows).filter{ContinuousTimeline.matches(it,timelineQuery.trim())}
+          ContinuousTimelineView(Modifier.weight(1f),rows,conversationRuns,queueRevision,agentWebStore,timelineHasMore,timelineLoading,timelineQuery,AgentBackground.unsaved.keys.toSet(),
+            onOlder={
+              val before=timelineRows.firstOrNull()
+              if(before!=null&&!timelineLoading){
+                val q=timelineQuery.trim()
+                timelineLoading=true
+                lifecycleScope.launch{
+                  try{
+                    val older=withContext(Dispatchers.IO){agentWebStore.timelinePage(before,q)}
+                    if(q==timelineQuery.trim()){timelineRows=ContinuousTimeline.merge(older,timelineRows);timelineHasMore=older.size==ContinuousTimeline.PAGE}
+                  }catch(e:CancellationException){throw e}catch(_:Exception){historyError="Chưa tải được tin nhắn cũ."}
+                  finally{timelineLoading=false}
+                }
+              }
+            },onCopy=::copy,onExport=::exportResponse,onFollowUp={owner,q->
+              replyOwner=owner
+              if(q.isNotBlank())prompt=q
+              status=""
+            },onStop={AgentBackground.stop(it)},onActivity={page=Page.AUTOMATION},onRetrySave={AgentBackground.retryUnsaved()})
+          // Only required device approval and exclusive local operations remain outside the timeline.
+          if(advancedComputer?.phase=="running"||readTask?.phase in setOf("running","paused","review")||agentRunning||mediaTask?.phase=="running"||pendingPlan.isNotEmpty()||replaceTextAllowed&&answer.isNotBlank()){
+            Column(Modifier.fillMaxWidth().heightIn(max=220.dp).verticalScroll(rememberScrollState()).padding(horizontal=12.dp)){
             advancedComputer?.takeIf{it.owner==activeConversationId}?.let{ComputerTaskRow(it,localTools)}
             readTask?.let { task ->
               if(task.owner==activeConversationId || task.phase=="running" || task.phase=="paused") AgentSettingsGroup {
@@ -1446,16 +1512,6 @@ class AssistantActivity : ComponentActivity() {
                 }
               }
             }
-            run {
-              if(history.size>visibleTurns)TextButton(onClick={visibleTurns+=40}){Text("Xem thêm tin nhắn trước")}
-              AgentWebMessageList(history.takeLast(visibleTurns), lastUser, answer, busy||chatRunning,
-                onCopy = ::copy, onRegenerate = ::regenerateAgentWeb,mascotState=visibleMascot,
-                onFollowUp={q->
-                  val combined=if(prompt.isBlank())q else prompt.trimEnd()+"\n"+q
-                  if(combined.length<=AiPolicy.MAX_TEXT){prompt=combined;AgentBackground.updateDraft(activeConversationId,prompt);status="Nội dung đã đưa vào ô chat. Xem lại rồi gửi."}
-                  else status="Ô chat đã quá dài; rút ngắn trước khi thêm."
-                },onExport={text->exportResponse(text)},uiStore=agentWebStore,uiOwner=activeConversationId,historyOffset=(history.size-visibleTurns).coerceAtLeast(0),
-                canRegenerate=attachmentLabel.isBlank()&&!lastUser.startsWith("[Đính kèm]")&&!ChatIntent.nativeAction(lastUser)&&!ComputerPolicy.requested(lastUser)&&MediaPolicy.linkIn(lastUser)==null&&CreativeArtifacts.route(lastUser,false)==null&&AppReadPolicy.targets(lastUser).isEmpty())
               if(pendingPlan.isNotEmpty()) AgentSettingsGroup {
                 Text("Kế hoạch · "+pendingPlan.size+" bước",modifier=Modifier.padding(14.dp),style=MaterialTheme.typography.titleMedium)
                 pendingPlan.forEachIndexed{index,step->Text((index+1).toString()+". "+describeAction(step),modifier=Modifier.padding(horizontal=14.dp,vertical=4.dp))}
@@ -1475,14 +1531,12 @@ class AssistantActivity : ComponentActivity() {
                 when (settingsSection) {
                   AgentSettingsSection.ROOT -> AgentSettingsHome(
                     model = textModel, effort = effort, theme = themeMode,
-                    credentialSaved = credentialSaved, conversationCount = agentWebConversations.size,
+                    credentialSaved = credentialSaved, conversationCount = if(agentWebConversations.isEmpty())0 else 1,
                     onSelect = { closeKeyboard(); settingsSection = it },
                   )
                   AgentSettingsSection.GENERAL -> {
                     AgentSettingsGroup {
-                      AgentSettingValue("Màn hình khởi động", if (startRecent) "Gần đây" else "Hội thoại mới", enabled) {
-                        closeKeyboard(); settingsStartMenu = true
-                      }
+                      Text("Mimi · một lịch sử trò chuyện",Modifier.padding(16.dp),style=MaterialTheme.typography.bodyMedium)
                     }
                     Spacer(Modifier.height(12.dp))
                     AgentSettingsGroup {
@@ -1694,7 +1748,7 @@ class AssistantActivity : ComponentActivity() {
                         Text(run.status.ifBlank{run.mascot.label}+(if(run.pending.isNotEmpty())" · "+run.pending.size+" chờ" else ""),style=MaterialTheme.typography.bodySmall)
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End){
                           TextButton(onClick={AgentBackground.stop(run.owner)},enabled=!run.finishing){Text("Dừng")}
-                          TextButton(onClick={openResultChat(run.owner)}){Text("Mở chat")}
+                          TextButton(onClick={page=Page.MAIN}){Text("Về chat")}
                         }
                       }
                     }

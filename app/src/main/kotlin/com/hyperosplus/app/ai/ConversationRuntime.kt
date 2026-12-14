@@ -3,7 +3,7 @@ package com.hyperosplus.app.ai
 import kotlinx.coroutines.Job
 
 internal data class QueuedChat(val id:String,val user:String,val config:AiConfig,val web:Boolean,
-  val input:String=user,val image:ByteArray?=null,val creative:CreativeRequest?=null,val documentText:String="",val recovery:VideoJob?=null,val researchRecovery:String?=null,val appReadParts:List<String> = emptyList(),val restoredRoute:AgentRoute?=null){
+  val input:String=user,val image:ByteArray?=null,val creative:CreativeRequest?=null,val documentText:String="",val recovery:VideoJob?=null,val researchRecovery:String?=null,val appReadParts:List<String> = emptyList(),val restoredRoute:AgentRoute?=null,val parentOwner:String?=null){
   val plain get()=image==null&&input==user&&documentText.isBlank()&&creative==null&&recovery==null&&researchRecovery==null&&appReadParts.isEmpty()
 }
 internal class ConversationRun(val owner:String,initial:AgentWebConversation){
@@ -25,6 +25,9 @@ internal class ConversationRun(val owner:String,initial:AgentWebConversation){
   var finishedRequestId:String?=null
   var interrupted:List<TaskCheckpoint> = emptyList()
   var lastSaved:AgentWebConversation?=null
+  var parentOwner:String?=null
+  var contextHistory:List<ChatTurn> = emptyList()
+  val modelHistory get()=contextHistory+history
   val metadata=initial.copy(turns=emptyList(),activeUser="",activeAnswer="",draft="",digest=SessionDigest(),queued=emptyList())
   fun snapshot(base:AgentWebConversation):AgentWebConversation{
     val title=if(base.titleLocked)base.title else (history.firstOrNull()?.user?:user).replace(Regex("\\s+")," ").trim().take(64).ifBlank{"New chat"}

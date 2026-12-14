@@ -47,8 +47,11 @@ class GoalWorker(context:Context,parameters:WorkerParameters):CoroutineWorker(co
       }catch(e:CancellationException){throw e}catch(_:Exception){Result.retry()}
     }
   }
-  private fun alerts(store:GoalStore){
+  private suspend fun alerts(store:GoalStore){
     store.list().filter{it.alert}.forEach{g->
+      val summary=if(g.complete)g.steps.last().result else "Mục tiêu cần bạn kiểm tra hoặc bàn giao dữ liệu. Mở Hoạt động để xem bước đang chờ."
+      val timeline=AgentWebHistoryStore(applicationContext)
+      try{timeline.appendSystemReport("goal:"+g.id+":"+g.updated,g.objective,summary.ifBlank{"Kế hoạch đã kết thúc; cần xem kết quả."},g.updated)}finally{timeline.close()}
       val kind=if(g.complete)TaskNotifications.Kind.GOAL_DONE else TaskNotifications.Kind.GOAL_INPUT
       if(TaskNotifications.post(applicationContext,"goal:"+g.id+":"+g.updated,kind,TaskNotifications.proactiveIntent(applicationContext)))
         store.clearAlert(g.id,g.updated)

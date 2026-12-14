@@ -22,9 +22,10 @@ class AgentWebHistoryStoreTest {
     store.upsert(AgentWebConversation(id="a",title="Morphe setup",turns=listOf(ChatTurn("Morphe cổng 19374","Đã ghi nhận"))))
     store.upsert(AgentWebConversation(id="b",title="Current",turns=listOf(ChatTurn("Morphe cổng 99999","Current only"))))
     val hit=store.recall("b","Tìm lại Morphe cổng",emptyList())
-    assertTrue(hit.contains("19374"));assertTrue(!hit.contains("99999"))
+    assertTrue(hit.contains("19374"));assertTrue(hit.contains("99999"))
     store.remove("a")
-    assertTrue(store.recall("b","Tìm lại Morphe cổng",emptyList()).isBlank())
+    val after=store.recall("b","Tìm lại Morphe cổng",emptyList())
+    assertTrue(!after.contains("19374"));assertTrue(after.contains("99999"))
     store.close()
   }
 
@@ -149,5 +150,49 @@ class AgentWebHistoryStoreTest {
       reader.remove(owner)
       assertFalse(reader.hasSemantic(ns,"current"))
     }finally{reader.close()}
+  }
+  @Test fun continuousTimelinePagesPreservePhysicalOwnersAndReceipts()=runBlocking{
+    val store=AgentWebHistoryStore(context)
+    try{
+      val a=AgentWebConversation(id="legacy-a",updatedAt=10,turns=listOf(ChatTurn("old question","old answer")))
+      store.upsert(a)
+      val owner=ContinuousTimeline.owner()
+      val active=AgentWebConversation(id=owner,title="Mimi",activeUser="new question")
+      val task=TaskCheckpoint("request",owner,"new question","chat","queued","qwen4-max",AiPolicy.DEFAULT_ENDPOINT,false)
+      store.saveRuntime(active,false,listOf(task),null,a.id)
+      val first=store.timelinePage(limit=1).single()
+      assertEquals(owner,first.owner);assertTrue(!first.complete)
+      assertEquals(a.id,store.parentFor(owner))
+      assertEquals("new question",store.additions(a.id))
+      val older=store.timelinePage(first,limit=1).single()
+      assertEquals(a.id,older.owner)
+      assertTrue(store.timelinePage(older,limit=1).isEmpty())
+      val done=active.copy(turns=listOf(ChatTurn("new question","new answer")),activeAnswer="new answer")
+      store.saveRuntime(done,false,emptyList(),"request")
+      assertEquals(2,store.timelinePage().size)
+      assertTrue(store.timelinePage().last().complete)
+      assertEquals(1,store.timelinePage(query="old answer").size)
+      assertTrue(store.additions(a.id).isBlank())
+      val now=System.currentTimeMillis()
+      store.appendSystemReport("report-x","Daily report","Result",now)
+      store.appendSystemReport("report-x","Daily report","Result",now)
+      assertEquals(3,store.timelinePage().size)
+      assertEquals(a.turns,store.get(a.id)?.turns)
+      store.clear()
+      store.appendSystemReport("report-x","Daily report","Result",now)
+      assertTrue(store.timelinePage().isEmpty())
+    }finally{store.close()}
+  }
+  @Test fun continuousCompactionRetainsOriginalTurns()=runBlocking{
+    val store=AgentWebHistoryStore(context)
+    try{
+      val turns=List(205){i->ChatTurn("Morphe topic "+i+" "+"a".repeat(2980),"Answer "+"b".repeat(2990))}
+      store.upsert(AgentWebConversation(id="long-history",turns=turns))
+      store.compactContinuous()
+      assertEquals(205,store.get("long-history")?.turns?.size)
+      assertTrue(store.continuousDigest("Morphe").contains("Morphe"))
+      store.remove("long-history")
+      assertTrue(store.continuousDigest("Morphe").isBlank())
+    }finally{store.close()}
   }
 }

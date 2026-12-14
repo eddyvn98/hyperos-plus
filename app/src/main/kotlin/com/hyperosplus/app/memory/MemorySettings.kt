@@ -24,6 +24,7 @@ internal fun MemorySettings() {
   var busy by remember { mutableStateOf(false) }
   var query by remember { mutableStateOf("") }
   var filter by remember { mutableStateOf<MemoryKind?>(null) }
+  var visible by remember(query,filter){mutableStateOf(40)}
   var filterMenu by remember { mutableStateOf(false) }
   var kindMenu by remember { mutableStateOf(false) }
   var advanced by remember { mutableStateOf(false) }
@@ -61,7 +62,7 @@ internal fun MemorySettings() {
     Row(Modifier.fillMaxWidth().padding(16.dp),verticalAlignment=Alignment.CenterVertically) {
       Column(Modifier.weight(1f)) {
         Text("Tự ghi nhớ")
-        Text("Một lượt DashScope bổ sung sau câu trả lời; tối đa 20 lượt/giờ mỗi tiến trình.",style=MaterialTheme.typography.bodySmall)
+        Text("Ghi nhớ theo hàng đợi sau câu trả lời; có thể thêm lời gọi DashScope và phát sinh phí.",style=MaterialTheme.typography.bodySmall)
       }
       Switch(current.automatic,{ value -> perform { MemoryEngine.settings(ctx,current.enabled,value) } },enabled=current.enabled&&!busy)
     }
@@ -82,7 +83,7 @@ internal fun MemorySettings() {
   }
   Text("Ký ức được mã hóa trên máy. Khi bật, phần liên quan có thể gửi tới DashScope trong yêu cầu mới. Tắt không xóa ký ức. Không tự nhập hội thoại cũ, email hay màn hình.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
   Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-    Text("Ký ức · "+current.entries.size+"/"+MemoryPolicy.MAX_ENTRIES,Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
+    Text("Ký ức · "+current.entries.size,Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
     TextButton(enabled=current.enabled&&!busy,onClick={ editing=null; kind=MemoryKind.PERSONAL;topic="";body="";edit=true }) { Text("Thêm") }
   }
   OutlinedTextField(query,{query=it.take(120)},placeholder={Text("Tìm ký ức")},singleLine=true,modifier=Modifier.fillMaxWidth())
@@ -97,13 +98,14 @@ internal fun MemorySettings() {
     MemoryPolicy.normalize(it.topic+" "+it.text).contains(MemoryPolicy.normalize(query)) }
   if(matches.isEmpty()) Text("Chưa có ký ức phù hợp.",color=MaterialTheme.colorScheme.onSurfaceVariant)
   else AgentSettingsGroup {
-    matches.forEachIndexed { index,e ->
+    matches.take(visible).forEachIndexed { index,e ->
       if(index>0) SettingsDivider()
       AgentSettingsRow(e.topic,e.kind.label+(if(e.source.startsWith("ai:"))" · Chưa kiểm chứng" else "")+" · "+e.text,enabled=!busy,onClick={
         editing=e;kind=e.kind;topic=e.topic;body=e.text;edit=true
       })
     }
   }
+  if(matches.size>visible)TextButton(onClick={visible+=40}){Text("Xem thêm ký ức")}
   TextButton(enabled=!busy&&current.entries.isNotEmpty(),onClick={clear=true}) {
     Text("Xóa toàn bộ ký ức",color=MaterialTheme.colorScheme.error)
   }

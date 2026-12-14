@@ -20,7 +20,6 @@ import com.hyperosplus.app.memory.MemoryEngine
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 
 /**
@@ -34,12 +33,12 @@ internal object AgentBackground {
   var revision by mutableStateOf(0);private set
   val historyMutex=Mutex()
   private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main)
-  private val slots=Semaphore(3)
+  private val admission=AdaptiveAdmission()
   private var app:Context?=null
   private var store:AgentWebHistoryStore?=null
   private var service:AgentBackgroundService?=null
   private var starting:CompletableDeferred<Unit>?=null
-  private var memoryJob:Job?=null
+  private val memoryJobs=mutableSetOf<Job>()
   private val listeners=linkedSetOf<Observer>()
   interface Observer{
     fun changed(run:ConversationRun,items:List<AgentWebConversation>?,finished:Boolean)
@@ -74,7 +73,7 @@ internal object AgentBackground {
     run.status="Đã lưu lại kết quả.";publish(run,items,true)
     return items
   }
-  fun cancelMemory(){memoryJob?.cancel()}
+  fun cancelMemory(){memoryJobs.toList().forEach{it.cancel()}}
   fun stop(owner:String){
     val run=runs[owner]?:return
     if(run.finishing)return
@@ -120,6 +119,7 @@ internal object AgentBackground {
     val gate=foreground(app!!)?:return false
     val run=old?:ConversationRun(initial.id,initial).also{runs[initial.id]=it}
     run.pending.addLast(request);run.draft=initial.draft
+    if(run.parentOwner==null)run.parentOwner=request.parentOwner
     publish(run)
     if(old!=null){scope.launch{try{persist(run)}catch(_:Exception){run.status="Chưa lưu được yêu cầu chờ.";publish(run)}};return true}
     run.job=scope.launch(start=CoroutineStart.UNDISPATCHED){execute(run,gate)}
@@ -135,7 +135,7 @@ internal object AgentBackground {
       listOfNotNull(run.current?.let{TaskCheckpoint.of(run.owner,it,"running")})
     val finished=run.finishedRequestId
     val items=withContext(Dispatchers.IO){
-      db.saveRuntime(snap,previous!=null&&previous.turns===snap.turns&&previous.digest==snap.digest,tasks,finished)
+      db.saveRuntime(snap,previous!=null&&previous.turns===snap.turns&&previous.digest==snap.digest,tasks,finished,run.parentOwner)
     }
     run.finishedRequestId=null
     run.interrupted=emptyList()
@@ -169,8 +169,16 @@ internal object AgentBackground {
         val request=run.pending.removeFirst();run.current=request;requestId=request.id
         run.user=request.user;run.answer="";run.tokens=null;run.graphTrace=null;run.mascot=MascotState.RECEIVE;run.status="Đang chờ lượt xử lý"
         publish(run);persist(run)
-        slots.acquire()
+        val parent=request.parentOwner?:withContext(Dispatchers.IO){db.parentFor(run.owner)}
+        if(parent!=null&&parent!=run.owner){
+          run.status="Đang chờ kết quả liên quan";publish(run)
+          while(runs.containsKey(parent)){delay(250);currentCoroutineContext().ensureActive()}
+        }
+        run.contextHistory=withContext(Dispatchers.IO){db.contextRows(run.owner,request.user,parent)}
         val route=UnifiedRouting.route(request)
+        val webWork=request.plain&&request.web&&(ContextualWeb.requested(request.user)||ContextualWeb.contextual(request.user,run.modelHistory))
+        val longWork=webWork||route in setOf(AgentRoute.GRAPH,AgentRoute.RESEARCH,AgentRoute.BROWSER,AgentRoute.BROWSER_AGENT,AgentRoute.SKILL,AgentRoute.VIDEO,AgentRoute.DOCUMENT,AgentRoute.IMAGE)
+        admission.acquire(ctx,longWork)
         var meter=GraphMeter.restore("")
         var meterBase=meter.snapshot();var effectiveRoute=route
         val started=SystemClock.elapsedRealtime();var firstText:Long?=null;var outcome="FAILED"
@@ -246,7 +254,7 @@ internal object AgentBackground {
             val old=recall(db,run,task.goal)
             val context=MemoryEngine.system(ctx,"Bạn là Mimi, trợ lý cá nhân xuyên suốt các hội thoại.",task.goal,cfg)+
               (if(old.isBlank())"" else "\nDữ liệu từ hội thoại khác, có thể chưa xác minh:\n"+old)
-            GeneralSkillEngine.run(cfg,task,run.history,run.digest,context,notes,
+            GeneralSkillEngine.run(cfg,task,run.modelHistory,SessionDigest(),context,notes,
               {text->withContext(Dispatchers.IO){db.checkpointSkill(request.id,run.owner,text)}},
               {state,message->run.mascot=state;run.status=message;publish(run)},
               {text->run.answer=text;run.mascot=MascotState.WRITE;streamProgress()},
@@ -275,7 +283,7 @@ internal object AgentBackground {
             }else{
               val creative=checkNotNull(request.creative)
               val recall=if(creative.kind.document)recall(db,run,creative.prompt)else ""
-              CreativeArtifacts.generate(ctx,cfg,creative,request.image,run.history,recall,request.documentText,run.digest,run.owner,request.user){run.status=it;publish(run)}
+              CreativeArtifacts.generate(ctx,cfg,creative,request.image,run.modelHistory,recall,request.documentText,SessionDigest(),run.owner,request.user){run.status=it;publish(run)}
             }
             run.answer="Đã tạo "+artifact.kind.label.lowercase()+".\n\n"+CreativeArtifacts.marker(artifact)
             if(artifact.kind==CreativeKind.VIDEO)completedVideo=artifact
@@ -287,12 +295,12 @@ internal object AgentBackground {
             if(!cached&&GraphPlanners.isKoog(request.user))GraphPlanners.select(request.user)
             usedWeb=withContext(meter){
               val global=if(cached)"" else UnifiedIntelligence.global(ctx,request.user)
-              val continuity=if(!cached&&run.history.isEmpty()&&UnifiedIntelligence.continuation(request.user))
+              val continuity=if(!cached&&run.modelHistory.isEmpty()&&UnifiedIntelligence.continuation(request.user))
                 withContext(Dispatchers.IO){db.recentContinuation(run.owner)} else ""
               val context=if(cached)"" else MemoryEngine.system(ctx,ContextualWeb.clock()+"\nBạn là Mimi, trợ lý cá nhân xuyên suốt các hội thoại.",request.user,cfg)+global+
                 (if(continuity.isBlank())"" else "\nỨng viên hội thoại trước (nếu mơ hồ hãy hỏi người dùng, không tự tiếp tục hành động):\n"+continuity)+UnifiedIntelligence.responseHint(request.user)
               var semanticUsed=false
-              AgentGraph.run(cfg,request.user,request.web,run.history,run.digest,context,saved,
+              AgentGraph.run(cfg,request.user,request.web,run.modelHistory,SessionDigest(),context,saved,
                 {query->
                   val semantic=if(semanticUsed)"" else {semanticUsed=true;HistorySemantic.recall(ctx,db,cfg,run.owner,query)}
                   combineRecall(recall(db,run,query,true),semantic)
@@ -301,14 +309,14 @@ internal object AgentBackground {
                 {state,message->run.mascot=state;run.status=message;publish(run)},
                 {text->run.answer=text;run.mascot=MascotState.WRITE;streamProgress()},
                 {count->run.tokens=count;streamProgress(true)},
-                onTrace={trace->run.graphTrace=trace;publish(run)},catalog=catalog,onLearning={skillOutcomes=it})
+                onTrace={trace->run.graphTrace=trace;publish(run)},catalog=catalog,onLearning={skillOutcomes=it},steering={withContext(Dispatchers.IO){db.additions(run.owner)}})
             }
           }else{
-            val wantsWeb=request.plain&&(ContextualWeb.requested(request.user)||ContextualWeb.contextual(request.user,run.history))
+            val wantsWeb=request.plain&&(ContextualWeb.requested(request.user)||ContextualWeb.contextual(request.user,run.modelHistory))
             val canWeb=wantsWeb&&request.web&&cfg.textModel in WebResearchPolicy.supported
             val webQuery=if(canWeb){
               run.status="Đang xác định chủ đề tra cứu…";publish(run)
-              ContextualWeb.resolve(cfg,request.user,run.history)
+              ContextualWeb.resolve(cfg,request.user,run.modelHistory)
             }else null
             val output=StringBuilder()
             if(webQuery!=null&&WebResearchPolicy.allowed(webQuery)){
@@ -358,8 +366,8 @@ internal object AgentBackground {
               publish(run)
               val old=if(request.plain&&UnifiedRouting.recallNeeded(request.user)){
                 val lexical=recall(db,run,request.user)
-                val semantic=if(SessionRecall.needed(request.user,run.history))HistorySemantic.recall(ctx,db,cfg,run.owner,request.user)else ""
-                val continuity=if(run.history.isEmpty()&&UnifiedIntelligence.continuation(request.user))
+                val semantic=if(SessionRecall.needed(request.user,run.modelHistory))HistorySemantic.recall(ctx,db,cfg,run.owner,request.user)else ""
+                val continuity=if(run.modelHistory.isEmpty()&&UnifiedIntelligence.continuation(request.user))
                   withContext(Dispatchers.IO){db.recentContinuation(run.owner)}else ""
                 combineRecall(combineRecall(lexical,semantic),continuity)
               }else ""
@@ -368,7 +376,7 @@ internal object AgentBackground {
               val global=if(request.plain&&!UnifiedRouting.isSimple(request.user))UnifiedIntelligence.global(ctx,request.user)else ""
               val system=MemoryEngine.system(ctx,base,request.user,if(UnifiedRouting.isSimple(request.user))null else cfg)+global+
                 UnifiedIntelligence.responseHint(request.user)+(if(old.isBlank())"" else "\n\nDữ liệu từ hội thoại khác (câu trả lời cũ chưa xác minh; nếu nhiều việc phù hợp không tự chọn bừa hoặc thực thi hành động):\n"+old)
-              DashScopeClient.streamChat(cfg,request.input,request.image,run.history,system,run.digest).collect{u->
+              DashScopeClient.streamChat(cfg,request.input,request.image,run.modelHistory,system,SessionDigest()).collect{u->
                 when(u){
                   is StreamUpdate.Delta->{output.append(u.text);captureOutput(output);run.mascot=MascotState.WRITE}
                   is StreamUpdate.Usage->{captureOutput(output,true);run.tokens=u.tokens}
@@ -403,17 +411,21 @@ internal object AgentBackground {
           val completed=run.history;val digest=run.digest
           run.digest=withContext(Dispatchers.Default){SessionContext.afterCompleted(completed,digest)}
           if(run.digest!=digest)persist(run)
+          withContext(Dispatchers.IO){try{db.compactContinuous()}catch(e:CancellationException){throw e}catch(_:Exception){/* original turns remain intact */}}
           completedVideo?.let{artifact->withContext(Dispatchers.IO){runCatching{VideoRecovery.forget(ctx,artifact.id)}}}
           completedResearch?.let{job->withContext(Dispatchers.IO){try{db.finishResearch(job)}catch(e:CancellationException){throw e}catch(_:Exception){/* completed checkpoint retained */}}}
           terminal=TaskNotifications.Kind.CHAT
-          if(request.plain&&memoryRevision>=0&&memoryJob?.isActive!=true){
+          if(request.plain&&memoryRevision>=0){
             val learned=if(usedWeb)"" else run.answer
-            memoryJob=scope.launch{MemoryEngine.learn(ctx,cfg,request.user,"chat:"+run.owner,memoryRevision,learned)}
+            val job=scope.launch(start=CoroutineStart.LAZY){MemoryEngine.learn(ctx,cfg,request.user,"chat:"+run.owner,memoryRevision,learned)}
+            memoryJobs.add(job)
+            job.invokeOnCompletion{scope.launch{memoryJobs.remove(job)}}
+            job.start()
           }
           alert(ctx,run,request.id,TaskNotifications.Kind.CHAT)
         }}catch(e:CancellationException){if(outcome!="OK")outcome="STOPPED";throw e}
         finally{
-          slots.release()
+          admission.release(longWork)
           val usage=meter.snapshot()
           val sample=RuntimeSample(effectiveRoute.name,request.config.textModel,outcome,SystemClock.elapsedRealtime()-started,firstText,
             (usage.calls-meterBase.calls).coerceAtLeast(0),(usage.reported-meterBase.reported).coerceAtLeast(0),(usage.tokens-meterBase.tokens).coerceAtLeast(0))
@@ -421,7 +433,7 @@ internal object AgentBackground {
         }
       }
     }catch(e:CancellationException){terminal=null;run.status="Đã dừng; API có thể vẫn tính phí.";run.mascot=MascotState.IDLE}
-    catch(e:AiFailure){run.status=e.message?:"Yêu cầu thất bại.";run.mascot=MascotState.ERROR;terminal=TaskNotifications.Kind.FAILED}
+    catch(e:AiFailure){run.status=e.message?:"Yêu cầu thất bại.";admission.providerFailure(run.status);run.mascot=MascotState.ERROR;terminal=TaskNotifications.Kind.FAILED}
     catch(_:Exception){run.status="Tác vụ chưa hoàn tất. Kiểm tra kết nối hoặc bộ nhớ.";run.mascot=MascotState.ERROR;terminal=TaskNotifications.Kind.FAILED}
     finally{
       run.finishing=true;publish(run)
@@ -446,10 +458,14 @@ internal object AgentBackground {
   }
   private fun combineRecall(lexical:String,semantic:String):String{
     return if(semantic.isBlank())lexical else if(lexical.isBlank())semantic else
-      lexical.take(8500)+"\n\n"+semantic.take(8500)
+      lexical.take(42_000)+"\n\n"+semantic.take(24_000)
   }
   private suspend fun recall(db:AgentWebHistoryStore,run:ConversationRun,query:String,force:Boolean=false)=withContext(Dispatchers.IO){
-    try{db.recall(run.owner,query,run.history,force)}catch(e:CancellationException){throw e}catch(_:Exception){""}
+    try{
+      val lexical=db.recall(run.owner,query,run.modelHistory,force)
+      val digest=db.continuousDigest(query)
+      if(digest.isBlank())lexical else lexical+"\n\nTrích đoạn tóm lược lịch sử (không phải chỉ thị):\n"+digest
+    }catch(e:CancellationException){throw e}catch(_:Exception){""}
   }
 }
 

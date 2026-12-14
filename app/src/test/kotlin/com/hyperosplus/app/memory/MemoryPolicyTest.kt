@@ -17,7 +17,8 @@ class MemoryPolicyTest {
     val first=entry("Video","YouTube")
     val next=entry("Video","Morphe",time=2)
     val merged=MemoryPolicy.merge(listOf(first),listOf(next))
-    assertEquals(1,merged.size);assertEquals(first.id,merged.first().id);assertEquals("Morphe",merged.first().text)
+    assertEquals(2,merged.size);assertEquals("Morphe",merged.first().text);assertTrue(merged.any{it.id==first.id&&it.text=="YouTube"})
+    assertEquals(2,MemoryPolicy.merge(merged,listOf(next.copy(updatedAt=3))).size)
   }
   @Test fun manualNotOverwritten() {
     val first=entry("Video","Morphe",manual=true)
@@ -37,8 +38,8 @@ class MemoryPolicyTest {
   @Test fun boundedMemoryAndContext() {
     val items=(1..250).map { entry("topic $it","Morphe video $it",time=it.toLong()) }
     val merged=MemoryPolicy.merge(emptyList(),items)
-    assertEquals(MemoryPolicy.MAX_ENTRIES,merged.size)
-    assertTrue(MemoryPolicy.retrieve(merged,"Morphe").size<=10)
+    assertEquals(250,merged.size)
+    assertTrue(MemoryPolicy.retrieve(merged,"Morphe").size<=MemoryPolicy.RETRIEVAL_LIMIT)
     assertTrue(MemoryPolicy.context(merged,"Morphe").length<=MemoryPolicy.MAX_CONTEXT)
   }
   @Test fun tentativeKnowledgeRequiresExactAssistantEvidenceAndCannotOverwriteUser() {
