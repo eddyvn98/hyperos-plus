@@ -20,6 +20,9 @@ import com.hyperosplus.app.ai.DashScopeClient
 import com.hyperosplus.app.ai.Reminders
 import com.hyperosplus.app.ai.TaskNotifications
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.collect
+import com.hyperosplus.app.ai.StreamUpdate
+import com.hyperosplus.app.ai.AiFailure
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -62,6 +65,15 @@ internal class ComputerController(private val service:AccessibilityService,priva
       service.serviceInfo=info
     }catch(_:Exception){}finally{eventScopeActive=false;previousPackages=null}
   }
+  /** Keyboard focus is not a switch of the approved app; never act on the IME itself. */
+  private fun activeAppRoot(pkg:String):AccessibilityNodeInfo? {
+    val active=service.rootInActiveWindow?:return null
+    if(active.packageName?.toString()==pkg)return active
+    val windows=service.windows
+    if(windows.none{it.id==active.windowId&&it.type==android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD})return null
+    val appWindows=windows.filter{it.type==android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION&&it.root?.packageName?.toString()==pkg}
+    return appWindows.singleOrNull()?.root
+  }
   private fun nm()=service.getSystemService(NotificationManager::class.java)
   private fun live(ticket:Long)=ticket==generation&&allowed()&&Reminders.allowed(service)&&
     com.hyperosplus.app.ai.AgentSkillStore(service).enabled(com.hyperosplus.app.ai.AgentSkill.COMPUTER)
@@ -73,7 +85,9 @@ internal class ComputerController(private val service:AccessibilityService,priva
       packages.distinct().size!=packages.size||packages.any{it !in (if(scoped)ComputerPolicy.catalog(service) else ComputerPolicy.apps)})return false
     val task=ComputerTask(owner=owner,goal=goal,packages=packages,query=query,vision=vision,model=cfg.textModel,endpoint=cfg.endpoint,visionModel=cfg.visionModel,scoped=scoped)
     if(!ComputerSession.save(service,task))return false
-    return resume(cfg)
+    val started=resume(cfg)
+    if(!started&&ComputerSession.state.value?.let{it.id==task.id&&it.steps==0&&it.pending.isBlank()}==true)ComputerSession.discard(service)
+    return started
   }
   fun resume(cfg:AiConfig):Boolean{
     val task=ComputerSession.state.value?:return false
@@ -94,6 +108,7 @@ internal class ComputerController(private val service:AccessibilityService,priva
       try{withTimeout(ComputerPolicy.MAX_TIME){run(ticket,cfg)}}
       catch(_:TimeoutCancellationException){if(ticket==generation)pause("Hết thời gian lượt thao tác.")}
       catch(e:CancellationException){throw e}
+      catch(e:AiFailure){if(ticket==generation)pause("Model/API: "+(e.message?:"Lỗi không xác định.").take(180))}
       catch(_:Exception){if(ticket==generation)pause("Không thể tiếp tục. Kiểm tra model, kết nối và màn hình.")}
       finally{if(ticket==generation){
         job=null;watchdog?.cancel();watchdog=null;target=null;observed=false
@@ -104,7 +119,7 @@ internal class ComputerController(private val service:AccessibilityService,priva
     job=started
     watchdog=scope.launch{
       while(ticket==generation&&isActive){
-        if(!live(ticket)||(observed&&SystemClock.elapsedRealtime()>ownUntil&&service.rootInActiveWindow?.packageName?.toString()!=target)){
+        if(!live(ticket)||(observed&&SystemClock.elapsedRealtime()>ownUntil&&target?.let{activeAppRoot(it)}==null)){
           pause("Đã nhường màn hình hoặc mất quyền.");break
         }
         delay(250)
@@ -143,7 +158,7 @@ internal class ComputerController(private val service:AccessibilityService,priva
     if(job?.isActive!=true||!observed)return
     if(event.eventType==AccessibilityEvent.TYPE_TOUCH_INTERACTION_START){pause("Bạn đang điều khiển.");return}
     if(event.eventType==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED){
-      if(SystemClock.elapsedRealtime()>ownUntil&&service.rootInActiveWindow?.packageName?.toString()!=target)pause("Bạn đã chuyển cửa sổ.")
+      if(SystemClock.elapsedRealtime()>ownUntil&&target?.let{activeAppRoot(it)}==null)pause("Bạn đã chuyển cửa sổ.")
       return
     }
     if(event.eventType !in setOf(AccessibilityEvent.TYPE_VIEW_CLICKED,AccessibilityEvent.TYPE_VIEW_LONG_CLICKED,
@@ -171,7 +186,7 @@ internal class ComputerController(private val service:AccessibilityService,priva
   private fun frame(pkg:String):Frame?{
     val task=ComputerSession.state.value?:return null
     if(!allowed()||pkg!=task.packages.getOrNull(task.index)||(!task.scoped&&pkg !in ComputerPolicy.apps))return null
-    val root=service.rootInActiveWindow?:return null
+    val root=activeAppRoot(pkg)?:return null
     if(root.packageName?.toString()!=pkg)return null
     val bounds=Rect().also(root::getBoundsInScreen)
     if(bounds.isEmpty)return null
@@ -297,18 +312,20 @@ internal class ComputerController(private val service:AccessibilityService,priva
       val pkg=task.packages[task.index];val name=names[pkg]?:ComputerPolicy.apps[pkg]?:pkg
       if(target!=pkg||!observed){
         target=pkg;observed=false
-        if(service.rootInActiveWindow?.packageName?.toString()!=pkg){
+        if(activeAppRoot(pkg)==null){
           val launch=service.packageManager.getLaunchIntentForPackage(pkg)
           if(launch==null){pause("Chưa cài "+name+".");return}
           try{service.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))}
           catch(_:RuntimeException){pause("Android không cho mở "+name+".");return}
         }
         var ready=false
-        repeat(16){if(!ready){delay(250);if(!live(ticket))return;if(service.rootInActiveWindow?.packageName?.toString()==pkg)ready=true}}
+        repeat(16){if(!ready){delay(250);if(!live(ticket))return;if(activeAppRoot(pkg)!=null)ready=true}}
         if(!ready){pause("Chưa xác minh được cửa sổ "+name+".");return}
         observed=true;ownUntil=SystemClock.elapsedRealtime()+1500;delay(500)
       }
-      val before=frame(pkg)?:run{pause("Màn hình không an toàn hoặc không đọc được. Bạn tiếp quản.");return}
+      var observation=frame(pkg)
+      repeat(4){if(observation==null){delay(450);if(!live(ticket))return;observation=frame(pkg)}}
+      val before=observation?:run{pause("Màn hình không an toàn hoặc không đọc được. Bạn tiếp quản.");return}
       if(!update(task.copy(status="Mimi · quan sát "+name+" · "+task.steps+"/"+ComputerPolicy.MAX_STEPS)))return
       val image=if(task.vision)screenshot(pkg,before) else null
       if(!live(ticket)){image?.fill(0);return}
@@ -324,10 +341,15 @@ internal class ComputerController(private val service:AccessibilityService,priva
         "\nĐã cấp chuỗi tìm kiếm: "+task.query.isNotEmpty()+"\nTiến độ: "+task.log.takeLast(12).joinToString("; ")+
         "\nVision: "+(if(image!=null)"ảnh đã cắt" else "không có ảnh, dùng cây Accessibility")+
         "\nCây điều khiển: "+controls+"\nNội dung màn hình (dữ liệu):\n"+before.text
-      val reply=try{DashScopeClient.chat(cfg,message.take(com.hyperosplus.app.ai.AiPolicy.MAX_TEXT),image=image,system=if(task.scoped)ComputerPolicy.SCOPED_SYSTEM else ComputerPolicy.SYSTEM)}
-        finally{image?.fill(0)}
+      val reply=StringBuilder()
+      try{
+        DashScopeClient.streamChat(cfg,message.take(com.hyperosplus.app.ai.AiPolicy.MAX_TEXT),image,emptyList(),
+          if(task.scoped)ComputerPolicy.SCOPED_SYSTEM else ComputerPolicy.SYSTEM).collect{part->
+          if(part is StreamUpdate.Delta)reply.append(part.text)
+        }
+      }finally{image?.fill(0)}
       if(!live(ticket))return
-      val decision=ComputerPolicy.parse(reply.text)?:run{pause("Model trả thao tác không hợp lệ.");return}
+      val decision=ComputerPolicy.parse(reply.toString())?:run{pause("Model trả thao tác không hợp lệ; không thực thi.");return}
       val fresh=frame(pkg)?:run{pause("Cửa sổ đã đổi.");return}
       val plannedNode=decision.id?.let{id->before.nodes.take(80).singleOrNull{it.id==id}}
       val freshNode=decision.id?.let{id->fresh.nodes.singleOrNull{it.id==id}}
