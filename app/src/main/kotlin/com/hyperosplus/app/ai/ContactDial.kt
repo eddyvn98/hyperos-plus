@@ -43,7 +43,7 @@ internal object ContactDialPolicy {
 
   /** Do not browse contacts for a name inserted by the model or recovered from unrelated history. */
   fun explicitlyNamed(name:String,request:String)=validName(name) &&
-    (" "+normalized(request)+" ").contains(" "+normalized(name)+" ")
+    (" "+spelling(request)+" ").contains(" "+spelling(name)+" ")
 
   /** Only documented formatting is stripped. Pause/extension/USSD/URI syntax is rejected. */
   fun dialable(value:String):String? = value.takeIf{it.length in 1..64}

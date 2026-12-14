@@ -42,6 +42,8 @@ class ContactDialPolicyTest{
     assertFalse(ContactDialPolicy.explicitlyNamed("Bình","Gọi Đăng Thử"))
     assertFalse(ContactDialPolicy.explicitlyNamed("Lan","Gọi Lanh"))
     assertTrue(ContactDialPolicy.explicitlyNamed("Đăng Thử","Gọi bạn Đăng Thử nhé"))
+    assertFalse(ContactDialPolicy.explicitlyNamed("Dang Thu","Gọi Đăng Thử"))
+    assertFalse(ContactDialPolicy.explicitlyNamed("Đặng Thư","Gọi Đăng Thử"))
     assertFalse(ContactDialPolicy.validName("+12025550101"))
   }
 
