@@ -25,6 +25,7 @@ class ContactDialPolicyTest{
     val accented=only.copy(contactId=2,name="Đặng Thư",number="+12025550104",canonicalNumber="+12025550104")
     assertTrue(ContactDialPolicy.resolve("Thử",listOf(only)) is ContactDialResult.Choose)
     assertTrue(ContactDialPolicy.resolve("Dang Thu",listOf(only,accented)) is ContactDialResult.Choose)
+    assertTrue(ContactDialPolicy.resolve(only.name,listOf(accented)) is ContactDialResult.Choose)
     assertEquals(ContactDialResult.NoMatch,ContactDialPolicy.resolve("Đăng",listOf(only.copy(name="ĐăngKý"))))
   }
 

@@ -32,6 +32,9 @@ internal object ContactDialPolicy {
   fun normalized(name:String):String = Normalizer.normalize(name,Normalizer.Form.NFD)
     .replace(marks,"").lowercase(Locale.ROOT).replace('đ','d').replace(separators," ").trim()
 
+  private fun spelling(name:String)=Normalizer.normalize(name,Normalizer.Form.NFC)
+    .lowercase(Locale.ROOT).replace(separators," ").trim()
+
   fun validName(value:String):Boolean{
     if(value.length !in 1..MAX_NAME)return false
     val spelling=Normalizer.normalize(value,Normalizer.Form.NFC)
@@ -61,7 +64,8 @@ internal object ContactDialPolicy {
     if(candidates.size>MAX_CHOICES)return ContactDialResult.TooMany
     val first=candidates.firstOrNull()?:return ContactDialResult.NoMatch
     // A surname/first-name fragment or any additional plausible contact goes through selection.
-    return if(candidates.size==1&&normalized(first.name)==query)ContactDialResult.Ready(first)
+    val accentsAgree=spelling(first.name)==spelling(name)||spelling(name)==query
+    return if(candidates.size==1&&normalized(first.name)==query&&accentsAgree)ContactDialResult.Ready(first)
     else ContactDialResult.Choose(candidates)
   }
 }
