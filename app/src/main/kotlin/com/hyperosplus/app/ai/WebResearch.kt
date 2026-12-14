@@ -43,9 +43,10 @@ internal object WebResearchPolicy {
       .put("stream",true).put("store",false)
   }
 }
+internal data class WebEvidence(val text:String,val sources:List<String>)
 internal sealed interface WebUpdate {
   data class Text(val value:String):WebUpdate
-  data class Status(val value:String):WebUpdate
+  data class Status(val value:String,val evidence:WebEvidence?=null):WebUpdate
   data class Finished(val tokens:Int?,val searched:Boolean,val extracted:Boolean,val sources:List<String>):WebUpdate
 }
 
@@ -86,6 +87,24 @@ internal class WebResponseParser {
       }
     }
   }
+  /** Complete output text with its own structured citations and a completed web tool.
+   * Retrieval and citations are not proof of factual accuracy. */
+  private fun preliminary(item:JSONObject?):WebEvidence?{
+    if(item==null||item.optString("type")!="message"||item.optString("status")!="completed"||!(searched||extracted))return null
+    val content=item.optJSONArray("content")?:return null
+    for(i in 0 until minOf(content.length(),100)){
+      val part=content.optJSONObject(i)?:continue
+      if(part.optString("type")!="output_text")continue
+      val annotations=part.optJSONArray("annotations")?:continue
+      val links=(0 until minOf(annotations.length(),100)).mapNotNull{index->
+        val ann=annotations.optJSONObject(index)
+        if(ann?.optString("type")=="url_citation")WebResearchPolicy.sourceUrl(ann.optString("url"))else null
+      }.distinct().take(3)
+      val text=part.optString("text").trim()
+      if(links.isNotEmpty()&&text.isNotBlank())return WebEvidence(text.take(1200),links)
+    }
+    return null
+  }
   fun accept(data:String):List<WebUpdate> {
     if(finished || data=="[DONE]")return emptyList()
     val obj=JSONObject(data)
@@ -103,8 +122,10 @@ internal class WebResponseParser {
       }
       "response.output_item.done" -> {
         val wasSearch=searched;val wasRead=extracted
-        obj.optJSONObject("item")?.let(::item)
-        when{!wasRead&&extracted->listOf(WebUpdate.Status("Đã đọc trang web."));!wasSearch&&searched->listOf(WebUpdate.Status("Đã tìm kiếm trên web."));else->emptyList()}
+        val outputItem=obj.optJSONObject("item")
+        outputItem?.let(::item)
+        val evidence=preliminary(outputItem)
+        when{evidence!=null->listOf(WebUpdate.Status("Đã nhận một phần kết quả có nguồn.",evidence));!wasRead&&extracted->listOf(WebUpdate.Status("Đã đọc trang web."));!wasSearch&&searched->listOf(WebUpdate.Status("Đã tìm kiếm trên web."));else->emptyList()}
       }
       "response.output_text.annotation.added" -> {
         val ann=obj.optJSONObject("annotation")

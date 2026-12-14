@@ -30,6 +30,8 @@ internal object AgentBackground {
   val runs=mutableStateMapOf<String,ConversationRun>()
   // Unsaved results stay in RAM, not in the active network queue. Never resend them.
   val unsaved=mutableStateMapOf<String,ConversationRun>()
+  private val voiceWebEvidence=mutableMapOf<String,WebEvidence>()
+  fun voiceEvidence(owner:String):WebEvidence?=voiceWebEvidence[owner]
   var revision by mutableStateOf(0);private set
   val historyMutex=Mutex()
   private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main)
@@ -197,6 +199,7 @@ internal object AgentBackground {
       while(run.pending.isNotEmpty()&&!run.stopped){
         terminal=null
         val request=run.pending.removeFirst();run.current=request;requestId=request.id
+        voiceWebEvidence.remove(run.owner)
         run.user=request.user;run.answer="";run.tokens=null;run.graphTrace=null;run.mascot=MascotState.RECEIVE;run.status="Đang chờ lượt xử lý"
         run.replyAt=0L;run.activityPosition=run.history.size;run.events=emptyList();run.deliveredInputs=emptyList()
         publish(run);persist(run)
@@ -380,10 +383,10 @@ internal object AgentBackground {
               run.mascot=MascotState.TOOL;run.status="Đang nghiên cứu web…";publish(run)
               var result:WebUpdate.Finished?=null
               suspend fun research(force:Boolean){
-                output.clear();result=null
+                output.clear();result=null;voiceWebEvidence.remove(run.owner)
                 WebResearch.stream(cfg,webQuery,force).collect{u->
                   when(u){
-                    is WebUpdate.Status->{run.status=u.value;run.mascot=MascotState.webProgress(u.value);publish(run)}
+                    is WebUpdate.Status->{u.evidence?.let{voiceWebEvidence[run.owner]=it};run.status=u.value;run.mascot=MascotState.webProgress(u.value);publish(run)}
                     is WebUpdate.Text->output.append(u.value)
                     is WebUpdate.Finished->result=u
                   }
@@ -504,7 +507,7 @@ internal object AgentBackground {
             run.status="Chưa lưu được kết quả. Nội dung còn trong RAM; giải phóng bộ nhớ và mở lại Agent.";run.mascot=MascotState.ERROR;terminal=TaskNotifications.Kind.FAILED
             unsaved[run.owner]=run
           }
-          if(runs[run.owner]===run)runs.remove(run.owner)
+          if(runs[run.owner]===run){runs.remove(run.owner);voiceWebEvidence.remove(run.owner)}
           publish(run,items,true)
         }
         if(terminal==TaskNotifications.Kind.FAILED&&requestId.isNotBlank())alert(ctx,run,requestId,TaskNotifications.Kind.FAILED)

@@ -42,6 +42,20 @@ internal object MimiCallAgent{
   }
   fun output(callId:String,result:String)=MimiVoiceEngine.event("conversation.item.create").put("item",
     JSONObject().put("type","function_call_output").put("call_id",callId).put("output",result.take(18000)))
+  const val PRELIMINARY="Thông tin sơ bộ, chưa đối chiếu: "
+  fun evidenceSpeech(evidence:WebEvidence):String{
+    if(evidence.sources.none{WebResearchPolicy.sourceUrl(it)!=null})return ""
+    val plain=RichResponse.plain(evidence.text).trim()
+    val candidates=plain.split(Regex("(?<=[.!?])\\s+|\\n+"))
+    for(raw in candidates){
+      val sentence=raw.trim().trimStart('-', '*', '•', ' ').trim()
+      if(sentence.length !in 20..(160-PRELIMINARY.length)||sentence.last() !in ".!?"||
+        sentence.contains(Regex("https?://|[<>{}\\[\\]]|\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b"))||
+        !WebResearchPolicy.allowed(sentence))continue
+      return PRELIMINARY+sentence
+    }
+    return ""
+  }
   fun progress(status:String):String{
     val s=SessionRecall.normalize(status)
     return when{
@@ -50,6 +64,7 @@ internal object MimiCallAgent{
       "da tim kiem" in s->"Đã hoàn tất một lượt tìm kiếm."
       "da doc" in s->"Đã đọc xong một nguồn thông tin."
       "da nghien cuu web" in s->"Đã nhận kết quả tra cứu."
+      "da nhan mot phan ket qua" in s->"Đã nhận một phần kết quả có nguồn."
       "nghien cuu web" in s||"tim kiem" in s->"Đang tìm kiếm thông tin."
       "doc" in s||"tai trang" in s||"browser" in s->"Đang đọc nguồn thông tin."
       "phan tich" in s||"tong hop" in s->"Đang phân tích và tổng hợp."
@@ -59,7 +74,7 @@ internal object MimiCallAgent{
     }
   }
 }
-internal data class MimiCallProgress(val status:String,val preview:String="",val evidence:String="")
+internal data class MimiCallProgress(val status:String,val preview:String="",val evidence:String="",val evidenceSpeech:String="")
 internal data class MimiCallWork(val id:String,val question:String,val status:String,val preview:String="",val finished:Boolean=false,val evidence:String="")
 /** Only fixed progress phrases go to an installed offline Vietnamese TTS voice. */
 internal class MimiProgressSpeech(context:Context):AutoCloseable{

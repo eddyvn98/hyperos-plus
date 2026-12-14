@@ -39,6 +39,7 @@ internal class MimiCallTaskBridge(private val context:Context,private val config
     var lastPreview=""
     var evidence=""
     var lastEvidence=""
+    var evidenceSpeech=""
     var checkedResearchAt=0L
     val started=android.os.SystemClock.elapsedRealtime()
     var reportedAt=started
@@ -66,12 +67,20 @@ internal class MimiCallTaskBridge(private val context:Context,private val config
         if(checkpoint!=null){
           val findings=checkpoint.findings.filter{it.searched&&it.sources.isNotEmpty()}
           val latest=findings.lastOrNull()
-          if(latest!=null)evidence="Sơ bộ "+findings.size+"/"+checkpoint.queries.size+" bước, chưa đối chiếu cuối: "+RichResponse.plain(latest.text).take(650)+"\nNguồn: "+latest.sources.take(3).joinToString(" · ")
+          if(latest!=null){
+            evidence="Sơ bộ "+findings.size+"/"+checkpoint.queries.size+" bước, chưa đối chiếu cuối: "+RichResponse.plain(latest.text).take(650)+"\nNguồn: "+latest.sources.take(3).joinToString(" · ")
+            evidenceSpeech=MimiCallAgent.evidenceSpeech(WebEvidence(latest.text,latest.sources))
+          }
         }
+      }
+      if(publicLookup&&route!=AgentRoute.RESEARCH){
+        val item=AgentBackground.voiceEvidence(owner)
+        evidence=if(item==null)"" else "Sơ bộ, chưa đối chiếu cuối: "+RichResponse.plain(item.text).take(650)+"\nNguồn: "+item.sources.joinToString(" · ")
+        evidenceSpeech=item?.let(MimiCallAgent::evidenceSpeech).orEmpty()
       }
       val preview=if(!publicLookup)RichResponse.plain(run.answer.take(1800)).take(800)else ""
       if((label!=last&&now-reportedAt>=1000)||(preview!=lastPreview&&now-reportedAt>=2000)||evidence!=lastEvidence||now-reportedAt>=15_000){
-        progress(MimiCallProgress(label,preview,evidence));last=label;lastPreview=preview;lastEvidence=evidence;reportedAt=now
+        progress(MimiCallProgress(label,preview,evidence,if(evidence!=lastEvidence)evidenceSpeech else ""));last=label;lastPreview=preview;lastEvidence=evidence;reportedAt=now
       }
       delay(350)
     }
