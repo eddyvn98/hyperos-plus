@@ -79,7 +79,8 @@ internal object MimiLiveCall{
     val session=JSONObject().put("modalities",JSONArray().put("text").put("audio"))
       .put("voice",MimiVoicePreferences.voice(voice))
       .put("input_audio_transcription",JSONObject().put("model","qwen3-asr-flash-realtime"))
-      .put("instructions",(instructions.take(12000)+"\nĐối thoại tự nhiên, phản hồi mỗi lượt nói bằng tiếng Việt, không đọc định dạng Markdown.").take(12500))
+      .put("instructions",(MimiCallAgent.INSTRUCTIONS+"\n"+instructions.take(10000)+"\nĐối thoại tự nhiên, phản hồi mỗi lượt nói bằng tiếng Việt, không đọc định dạng Markdown.").take(12500))
+      .put("tools",MimiCallAgent.tools())
       .put("turn_detection",detection)
     if(modern){
       session.put("audio",JSONObject().put("input",JSONObject().put("format",JSONObject().put("type","pcm").put("sample_rate",16000)))
@@ -146,7 +147,7 @@ internal object MimiLiveCall{
     return text.joinToString("\n").take(AiPolicy.MAX_TEXT)
   }
   suspend fun run(context:Context,config:AiConfig,workspace:String,instructions:String,control:MimiCallControl,
-    onStatus:(String)->Unit,onUser:(String)->Unit,onFinalUser:(String)->Unit,onAssistant:(String)->Unit,onPlaybackSpeed:(Float)->Unit={},onTurn:suspend (MimiCallTurn)->Unit)=MimiVoiceEngine.exclusive{
+    onStatus:(String)->Unit,onUser:(String)->Unit,onFinalUser:(String)->Unit,onAssistant:(String)->Unit,onPlaybackSpeed:(Float)->Unit={},onWorkStatus:(String)->Unit={},onAgentTask:suspend (String,(String)->Unit)->String={_,_->"Agent chưa được kết nối."},onTurn:suspend (MimiCallTurn)->Unit)=MimiVoiceEngine.exclusive{
     coroutineScope{
       val model=MimiVoiceEngine.callModel(config.endpoint,workspace)
       val url=MimiVoiceEngine.endpoint(config,workspace,model)
@@ -157,6 +158,7 @@ internal object MimiLiveCall{
         .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
         .setOnAudioFocusChangeListener{change->if(change<0)control.stop()}.build()
       if(manager.requestAudioFocus(focus)!=AudioManager.AUDIOFOCUS_REQUEST_GRANTED)throw AiFailure("Không lấy được audio focus.")
+      val progressSpeech=MimiProgressSpeech(context)
       var player:MimiCallPlayback?=null
       var socket:WebSocket?=null
       val events=Channel<JSONObject>(128)
@@ -248,6 +250,46 @@ internal object MimiLiveCall{
         val pending=linkedMapOf<String,String>()
         val committedUsers=ArrayDeque<String>()
         var activeResponse=""
+        var userSpeaking=false
+        var waitingUserResponse=false
+        var continuationPending=false
+        val toolResponses=hashSetOf<String>()
+        val seenCalls=hashSetOf<String>()
+        val pendingCalls=linkedMapOf<String,MutableList<JSONObject>>()
+        val results=ArrayDeque<Pair<String,String>>()
+        val runningTools=linkedSetOf<String>()
+        val toolJobs=mutableListOf<Job>()
+        fun publishProgress(message:String){
+          onWorkStatus(message)
+          if(!userSpeaking&&!waitingUserResponse&&activeResponse.isBlank()&&!continuationPending)
+            progressSpeech.say(message,control.playbackSpeed.get())
+        }
+        fun flushResults(){
+          if(userSpeaking||waitingUserResponse||activeResponse.isNotBlank()||continuationPending||results.isEmpty())return
+          progressSpeech.stop()
+          while(results.isNotEmpty()){
+            val (callId,result)=results.removeFirst()
+            if(!ws.send(MimiCallAgent.output(callId,result).toString()))throw AiFailure("Không chuyển được kết quả agent vào cuộc gọi.")
+          }
+          continuationPending=true
+          if(!ws.send(MimiVoiceEngine.event("response.create").toString()))throw AiFailure("Không tạo được phản hồi từ kết quả agent.")
+        }
+        fun launchTool(event:JSONObject){
+          val callId=event.optString("call_id")
+          val question=MimiCallAgent.question(event)
+          if(question==null||runningTools.size>=4){
+            results.addLast(callId to if(question==null)"Yêu cầu công cụ không hợp lệ." else "Đang có nhiều công việc.")
+            return
+          }
+          runningTools.add(callId)
+          toolJobs.removeAll{it.isCompleted}
+          toolJobs.add(launch{
+            val result=try{onAgentTask(question){publishProgress(it)}}
+              catch(e:CancellationException){throw e}
+              catch(_:Exception){"Agent không hoàn tất được công việc."}
+            events.send(JSONObject().put("type","mimi.agent.result").put("call_id",callId).put("result",result.take(18000)))
+          })
+        }
         val audioWatch=launch{
           firstAudio.await()
           if(withTimeoutOrNull(5_000){firstPlayback.await();true}!=true)onStatus("Omni đã gửi âm thanh nhưng chưa phát được. Kiểm tra đầu ra âm thanh.")
@@ -272,10 +314,11 @@ internal object MimiLiveCall{
             when(type){
               "session.created"->onStatus("Máy chủ đã kết nối · đang cấu hình âm thanh…")
               "error"->{val detail=providerError(event,phase.get());android.util.Log.w("MimiLiveCall",detail);throw AiFailure(detail)}
-              "input_audio_buffer.speech_stopped"->{phase.set("xử lý lời nói");onStatus("Mimi đang hiểu câu nói…")}
+              "input_audio_buffer.speech_stopped"->{userSpeaking=false;waitingUserResponse=true;phase.set("xử lý lời nói");onStatus("Mimi đang hiểu câu nói…")}
               "conversation.item.input_audio_transcription.failed"->onStatus("Chưa nhận dạng được câu nói. Bạn thử nói lại.")
               "input_audio_buffer.committed"->{val item=event.optString("item_id");if(item.isNotBlank()&&item !in committedUsers){committedUsers.addLast(item);if(committedUsers.size>100)committedUsers.removeFirst()}}
               "input_audio_buffer.speech_started"->{
+                userSpeaking=true;waitingUserResponse=false;progressSpeech.stop()
                 if(activeResponse.isNotBlank())interrupted.add(activeResponse)
                 playback.interrupt()
                 onFinalUser("");onUser("")
@@ -292,11 +335,26 @@ internal object MimiLiveCall{
                 }
               }
               "response.created"->{
+                progressSpeech.stop();waitingUserResponse=false
                 activeResponse=event.optJSONObject("response")?.optString("id").orEmpty()
                 if(activeResponse.isNotBlank()){
-                  responseUsers[activeResponse]=committedUsers.removeFirstOrNull().orEmpty();responseOwners[activeResponse]=ContinuousTimeline.owner()
+                  if(continuationPending){toolResponses.add(activeResponse);continuationPending=false}
+                  else{responseUsers[activeResponse]=committedUsers.removeFirstOrNull().orEmpty();responseOwners[activeResponse]=ContinuousTimeline.owner()}
                 }
                 phase.set("tạo phản hồi");spoken.clear();onAssistant("");onStatus("Mimi đang trả lời")
+              }
+              "response.function_call_arguments.done"->{
+                val callId=event.optString("call_id")
+                if(callId.isNotBlank()&&seenCalls.add(callId)){
+                  toolResponses.add(id)
+                  pendingCalls.getOrPut(id){mutableListOf()}.add(event)
+                }
+              }
+              "mimi.agent.result"->{
+                val callId=event.optString("call_id");runningTools.remove(callId)
+                results.addLast(callId to event.optString("result"))
+                onWorkStatus(if(runningTools.isEmpty())"Đã có kết quả agent." else "Còn "+runningTools.size+" công việc đang xử lý.")
+                flushResults()
               }
               "response.audio.delta"->if(id==activeResponse&&id !in interrupted){
                 val audio=Base64.decode(event.optString("delta"),Base64.DEFAULT)
@@ -318,21 +376,23 @@ internal object MimiLiveCall{
                 val rid=response.optString("id")
                 if(response.optString("status")=="completed"&&rid !in interrupted){
                   val text=responseText(response)
-                  if(text.isNotBlank()){onAssistant(text);if(rid in responseUsers){pending[rid]=text;saveIfReady(rid)}}
+                  if(text.isNotBlank()){onAssistant(text);if(rid in responseUsers&&rid !in toolResponses){pending[rid]=text;saveIfReady(rid)}}
                 }
                 if(response.optString("status")=="failed")throw AiFailure(providerError(response.optJSONObject("status_details")?:JSONObject(),"tạo phản hồi"))
                 if(activeResponse==rid){activeResponse="";phase.set("nhận giọng nói");onStatus("Đang nghe")}
+                if(response.optString("status")=="completed"&&rid !in interrupted)pendingCalls.remove(rid)?.forEach{launchTool(it)}else pendingCalls.remove(rid)
+                flushResults()
               }
             }
           }
         }
         try{sendJob.join();onStatus("Đã kết thúc")}
         finally{
-          control.stop();ws.cancel();events.cancel();sound.cancel();pcm.cancel()
+          toolJobs.forEach{it.cancel()};control.stop();ws.cancel();events.cancel();sound.cancel();pcm.cancel()
           receive.cancel();playJob.cancel();routeJob.cancel();input.cancel();failJob.cancel();audioWatch.cancel()
         }
       }finally{
-        control.stop();socket?.cancel();player?.close()
+        progressSpeech.close();control.stop();socket?.cancel();player?.close()
         runCatching{if(previousDevice!=null)manager.setCommunicationDevice(previousDevice)else manager.clearCommunicationDevice()}
         runCatching{manager.mode=oldMode};manager.abandonAudioFocusRequest(focus)
       }

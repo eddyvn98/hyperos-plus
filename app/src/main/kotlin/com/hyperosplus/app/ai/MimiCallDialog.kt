@@ -17,7 +17,7 @@ import androidx.compose.ui.window.DialogProperties
 
 @Composable internal fun MimiCallDialog(status:String,user:String,assistant:String,muted:Boolean,speaker:Boolean,running:Boolean,canDelegate:Boolean,
   onMute:()->Unit,onSpeaker:()->Unit,onHangup:()->Unit,onMinimize:()->Unit,onDelegate:()->Unit,
-  speed:Float=MimiVoicePreferences.DEFAULT_SPEED,voice:String=MimiVoicePreferences.DEFAULT_VOICE,activeVoice:String=voice,actualSpeed:Float?=null,onSpeed:(Float)->Unit={},onVoice:(String)->Unit={},displayName:String="Mimi",avatar:ByteArray?=null,onRetry:(()->Unit)?=null){
+  speed:Float=MimiVoicePreferences.DEFAULT_SPEED,voice:String=MimiVoicePreferences.DEFAULT_VOICE,activeVoice:String=voice,actualSpeed:Float?=null,onSpeed:(Float)->Unit={},onVoice:(String)->Unit={},displayName:String="Mimi",avatar:ByteArray?=null,onRetry:(()->Unit)?=null,workStatus:String=""){
   var settingsOpen by rememberSaveable{mutableStateOf(false)}
   val dismiss:()->Unit={if(settingsOpen)settingsOpen=false else onMinimize()}
   Dialog(onDismissRequest=dismiss,properties=DialogProperties(usePlatformDefaultWidth=false)){
@@ -41,7 +41,11 @@ import androidx.compose.ui.window.DialogProperties
           if(user.isNotBlank())Text("Bạn: "+user)
           if(assistant.isNotBlank())Text(displayName+": "+assistant)
         }
-        if(canDelegate&&running)OutlinedButton(onClick=onDelegate){Text("Giao câu vừa nói cho agent")}
+        if(workStatus.isNotBlank()&&running)Surface(shape=MaterialTheme.shapes.large,color=MaterialTheme.colorScheme.surfaceVariant){
+          Row(Modifier.fillMaxWidth().padding(12.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
+            Icon(Icons.Default.Psychology,null);Text(workStatus,Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium)
+          }
+        }
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){
           Column(horizontalAlignment=Alignment.CenterHorizontally){
             val micIcon=if(muted)Icons.Default.MicOff else Icons.Default.Mic

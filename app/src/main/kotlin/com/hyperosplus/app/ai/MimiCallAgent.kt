@@ -1,0 +1,55 @@
+package com.hyperosplus.app.ai
+import android.content.Context
+import android.media.AudioAttributes
+import android.speech.tts.TextToSpeech
+import org.json.JSONArray
+import org.json.JSONObject
+internal object MimiCallAgent{
+  const val NAME="run_mimi_agent"
+  const val INSTRUCTIONS="Với tin tức mới nhất, giá, thời tiết, web, nghiên cứu, phân tích dài hoặc yêu cầu cần bộ nhớ/công cụ, phải gọi run_mimi_agent với câu hỏi đầy đủ. Chat đơn giản trả lời trực tiếp. Không nói đang làm nếu chưa gọi công cụ. Khi nhận kết quả công cụ, tóm tắt chính xác bằng tiếng Việt, nêu rõ nếu thất bại; không gọi lại cùng việc. Ứng dụng tự báo tiến độ."
+  fun tools()=JSONArray().put(JSONObject().put("type","function").put("name",NAME)
+    .put("description","Tra cứu công khai, nghiên cứu, bộ nhớ hoặc phân tích qua agent nền. Không thực thi giao dịch hay thao tác thiết bị.")
+    .put("parameters",JSONObject().put("type","object").put("properties",JSONObject()
+      .put("question",JSONObject().put("type","string").put("description","Câu hỏi đầy đủ đúng yêu cầu người dùng")))
+      .put("required",JSONArray().put("question"))))
+  fun question(event:JSONObject):String?{
+    if(event.optString("name")!=NAME||event.optString("call_id").isBlank())return null
+    return runCatching{JSONObject(event.optString("arguments").take(16000)).optString("question").trim().takeIf{it.length in 1..6000}}.getOrNull()
+  }
+  fun output(callId:String,result:String)=MimiVoiceEngine.event("conversation.item.create").put("item",
+    JSONObject().put("type","function_call_output").put("call_id",callId).put("output",result.take(18000)))
+  fun progress(status:String):String{
+    val s=SessionRecall.normalize(status)
+    return when{
+      "xac dinh chu de" in s->"Đang xác định chủ đề tra cứu."
+      "nghien cuu web" in s||"tim kiem" in s->"Đang tìm kiếm thông tin."
+      "doc" in s||"tai trang" in s||"browser" in s->"Đang đọc nguồn thông tin."
+      "phan tich" in s||"tong hop" in s->"Đang phân tích và tổng hợp."
+      "chua co ket qua" in s->"Chưa có kết quả đã xác minh."
+      "cho" in s||"xep hang" in s->"Đang chờ lượt xử lý."
+      else->"Agent vẫn đang xử lý."
+    }
+  }
+}
+/** Only fixed progress phrases go to an installed offline Vietnamese TTS voice. */
+internal class MimiProgressSpeech(context:Context):AutoCloseable{
+  private var engine:TextToSpeech?=null
+  private var ready=false
+  private var closed=false
+  init{
+    engine=TextToSpeech(context.applicationContext){status->
+      if(!closed&&status==TextToSpeech.SUCCESS){
+        engine?.let{tts->
+          val voice=runCatching{tts.voices?.filter{it.locale.language=="vi"&&!it.isNetworkConnectionRequired}?.maxByOrNull{it.quality}}.getOrNull()
+          if(voice!=null)ready=runCatching{
+            tts.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+            tts.setVoice(voice)==TextToSpeech.SUCCESS
+          }.getOrDefault(false)
+        }
+      }
+    }
+  }
+  fun say(text:String,speed:Float){if(ready&&!closed)runCatching{engine?.setSpeechRate(speed);engine?.speak(text,TextToSpeech.QUEUE_FLUSH,null,"mimi-progress")}}
+  fun stop(){runCatching{engine?.stop()}}
+  override fun close(){closed=true;ready=false;stop();runCatching{engine?.shutdown()};engine=null}
+}
