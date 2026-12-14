@@ -21,6 +21,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.json.JSONObject
 
 /**
  * Process-owned runtime, main-thread confined. No Activity, view or Activity Context is retained.
@@ -28,6 +29,44 @@ import kotlinx.coroutines.sync.withLock
  */
 internal object AgentBackground {
   val runs=mutableStateMapOf<String,ConversationRun>()
+
+  /** One pending approval per running request. No Activity reference or automatic device execution. */
+  data class PhoneOutcome(val status: String, val detail: String, val cancelRemaining: Boolean = false) {
+    fun json() = JSONObject().put("status", status).put("detail", detail).put("cancel_remaining", cancelRemaining)
+  }
+  data class PhoneApproval(val id: String, val owner: String, val requestId: String, val question: String,
+    val action: PhoneAction, val createdAt: Long, val result: CompletableDeferred<PhoneOutcome>)
+  private val phoneApprovals = mutableStateMapOf<String, PhoneApproval>()
+  fun nextPhoneApproval(): PhoneApproval? = phoneApprovals.values.minByOrNull { it.createdAt }
+  fun phoneApproval(id: String): PhoneApproval? = phoneApprovals[id]?.takeIf { approval ->
+    runs[approval.owner]?.let { !it.stopped && !it.finishing && it.current?.id == approval.requestId } == true
+  }
+  fun resolvePhoneApproval(id: String, outcome: PhoneOutcome): Boolean {
+    val approval = phoneApproval(id) ?: return false
+    phoneApprovals.remove(id)
+    return approval.result.complete(outcome)
+  }
+  fun cancelPhoneApprovals() {
+    phoneApprovals.keys.toList().forEach { id ->
+      resolvePhoneApproval(id, PhoneOutcome("cancelled", "Quyền thao tác điện thoại đã tắt.", true))
+    }
+  }
+  private suspend fun awaitPhoneAction(ctx: Context, run: ConversationRun, request: QueuedChat, action: PhoneAction): PhoneOutcome {
+    if (!AgentSkillStore(ctx).enabled(AgentSkill.PHONE)) return PhoneOutcome("cancelled", "Quyền thao tác điện thoại đã tắt.", true)
+    val approval = PhoneApproval(java.util.UUID.randomUUID().toString(), run.owner, request.id, request.user, action,
+      SystemClock.elapsedRealtime(), CompletableDeferred())
+    phoneApprovals[approval.id] = approval
+    try {
+      run.mascot = MascotState.WAIT
+      run.status = "Đang chờ bạn xác nhận thao tác điện thoại."
+      publish(run)
+      alert(ctx, run, request.id, TaskNotifications.Kind.PLAN)
+      return withTimeoutOrNull(15 * 60_000L) { approval.result.await() }
+        ?: PhoneOutcome("cancelled", "Hết thời gian chờ xác nhận; chưa thực thi.", true)
+    } finally {
+      phoneApprovals.remove(approval.id)
+    }
+  }
   // Unsaved results stay in RAM, not in the active network queue. Never resend them.
   val unsaved=mutableStateMapOf<String,ConversationRun>()
   private val voiceWebEvidence=mutableMapOf<String,WebEvidence>()
@@ -226,6 +265,7 @@ internal object AgentBackground {
         val webWork=request.plain&&request.web&&(ContextualWeb.requested(request.user)||ContextualWeb.contextual(request.user,run.modelHistory))
         val longWork=webWork||route in setOf(AgentRoute.GRAPH,AgentRoute.RESEARCH,AgentRoute.BROWSER,AgentRoute.BROWSER_AGENT,AgentRoute.SKILL,AgentRoute.VIDEO,AgentRoute.DOCUMENT,AgentRoute.IMAGE)
         admission.acquire(ctx,longWork)
+        var admitted = true
         var meter=GraphMeter.restore("")
         var meterBase=meter.snapshot();var effectiveRoute=route
         val started=SystemClock.elapsedRealtime();var firstText:Long?=null;var outcome="FAILED"
@@ -237,6 +277,7 @@ internal object AgentBackground {
           val cfg=request.config
           val memoryRevision=if(request.plain&&UnifiedRouting.learnNeeded(request.user))MemoryEngine.revision(ctx) else -1L
           var usedWeb=false
+          var usedPhone=false
           var completedWebQuery=""
           var skillOutcomes:List<Pair<String,Boolean>> = emptyList()
           var lastUi=0L;var lastCheckpoint=SystemClock.elapsedRealtime()
@@ -436,12 +477,74 @@ internal object AgentBackground {
               val global=if(request.plain&&!UnifiedRouting.isSimple(request.user))UnifiedIntelligence.global(ctx,request.user)else ""
               val system=MemoryEngine.system(ctx,base,request.user,if(UnifiedRouting.isSimple(request.user))null else cfg)+global+
                 UnifiedIntelligence.responseHint(request.user)+(if(old.isBlank())"" else "\n\nDữ liệu từ hội thoại khác (câu trả lời cũ chưa xác minh; nếu nhiều việc phù hợp không tự chọn bừa hoặc thực thi hành động):\n"+old)
-              DashScopeClient.streamChat(cfg,request.input,request.image,run.modelHistory,system,SessionDigest(),request.extraImages).collect{u->
-                when(u){
-                  is StreamUpdate.Delta->{output.append(u.text);captureOutput(output);run.mascot=MascotState.WRITE}
-                  is StreamUpdate.Usage->{captureOutput(output,true);run.tokens=u.tokens}
-                  StreamUpdate.Done->captureOutput(output,true)
-                };streamProgress(u !is StreamUpdate.Delta)
+              val phoneEnabled = request.plain && request.image == null && request.extraImages.isEmpty() &&
+                AgentSkillStore(ctx).enabled(AgentSkill.PHONE)
+              val toolHistory = mutableListOf<JSONObject>()
+              val receipts = mutableListOf<String>()
+              val executed = mutableSetOf<PhoneAction>()
+              var cancelled = false
+              var reportedTokens = 0
+              var hadUsage = false
+              var rounds = 0
+              while (true) {
+                val proposed = java.util.concurrent.atomic.AtomicReference<PhoneToolBatch?>(null)
+                output.clear()
+                var roundTokens: Int? = null
+                val callback: ((PhoneToolBatch) -> Unit)? = if (phoneEnabled) ({ batch -> proposed.set(batch) }) else null
+                try {
+                  DashScopeClient.streamChat(cfg,request.input,request.image,run.modelHistory,system,SessionDigest(),
+                    request.extraImages,onPhoneTools=callback,toolHistory=toolHistory).collect { u ->
+                    when(u){
+                      is StreamUpdate.Delta->{output.append(u.text);captureOutput(output);run.mascot=MascotState.WRITE}
+                      is StreamUpdate.Usage->{captureOutput(output,true);roundTokens=u.tokens;run.tokens=reportedTokens+u.tokens}
+                      StreamUpdate.Done->captureOutput(output,true)
+                    };streamProgress(u !is StreamUpdate.Delta)
+                  }
+                } catch(e:CancellationException) { throw e }
+                catch(e:Exception) {
+                  if (receipts.isEmpty()) throw e
+                  output.clear()
+                  output.append("Không nhận được phản hồi tổng hợp từ model. Kết quả thiết bị đã xác minh ở dưới.")
+                  break
+                }
+                roundTokens?.let { reportedTokens += it; hadUsage = true }
+                run.tokens = if(hadUsage)reportedTokens else null
+                val batch = proposed.get() ?: break
+                usedPhone = true
+                if (cancelled || rounds >= 8) {
+                  output.clear()
+                  output.append(if(cancelled)"Đã dừng theo yêu cầu; không thực hiện thêm thao tác." else "Đã dừng vòng gọi công cụ để tránh lặp; không thực hiện thêm thao tác.")
+                  break
+                }
+                rounds++
+                // Do not display provisional model text as a completed action.
+                batch.assistantMessage.put("content", output.toString().ifBlank { "" })
+                toolHistory.add(batch.assistantMessage)
+                output.clear()
+                run.answer = ""
+                // Approval must not consume the shared network/concurrency admission slot.
+                admission.release(longWork)
+                admitted = false
+                for ((index, action) in batch.actions.withIndex()) {
+                  currentCoroutineContext().ensureActive()
+                  val result = when {
+                    cancelled -> PhoneOutcome("cancelled", "Kế hoạch đã dừng, thao tác chưa thực thi.", true)
+                    !executed.add(action) -> PhoneOutcome("skipped", "Thao tác trùng với bước trước; không thực thi lại.")
+                    else -> awaitPhoneAction(ctx,run,request,action)
+                  }
+                  if (result.cancelRemaining) cancelled = true
+                  receipts.add(result.detail)
+                  toolHistory.add(batch.resultMessage(index,result.json()))
+                }
+                admission.acquire(ctx,longWork)
+                admitted = true
+                run.mascot = MascotState.THINK
+                run.status = "Đang tổng hợp kết quả thao tác."
+                publish(run)
+              }
+              if (receipts.isNotEmpty()) {
+                output.append("\n\n**Kết quả thiết bị thực tế:**\n")
+                receipts.forEach { output.append("- ").append(it).append('\n') }
               }
             }
             run.answer=output.toString()
@@ -478,13 +581,13 @@ internal object AgentBackground {
           completedVideo?.let{artifact->withContext(Dispatchers.IO){runCatching{VideoRecovery.forget(ctx,artifact.id)}}}
           completedResearch?.let{job->withContext(Dispatchers.IO){try{db.finishResearch(job)}catch(e:CancellationException){throw e}catch(_:Exception){/* completed checkpoint retained */}}}
           terminal=TaskNotifications.Kind.CHAT
-          if(request.plain&&memoryRevision>=0){
+          if(request.plain&&memoryRevision>=0&&!usedPhone){
             if(run.history.isNotEmpty())enqueueLearning(ctx,db,LearningWork(run.owner,run.history.lastIndex,cfg,memoryRevision,request.acceptedAt,!usedWeb))
           }
           alert(ctx,run,request.id,TaskNotifications.Kind.CHAT)
         }}catch(e:CancellationException){if(outcome!="OK")outcome="STOPPED";throw e}
         finally{
-          admission.release(longWork)
+          if(admitted)admission.release(longWork)
           val usage=meter.snapshot()
           val sample=RuntimeSample(effectiveRoute.name,request.config.textModel,outcome,SystemClock.elapsedRealtime()-started,firstText,
             (usage.calls-meterBase.calls).coerceAtLeast(0),(usage.reported-meterBase.reported).coerceAtLeast(0),(usage.tokens-meterBase.tokens).coerceAtLeast(0))
