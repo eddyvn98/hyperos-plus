@@ -89,7 +89,7 @@ internal class AgentWebHistoryStore(context: Context) {
     val timelineChanges=kotlinx.coroutines.flow.MutableStateFlow(0L)
     val timelineInvalidations=kotlinx.coroutines.flow.MutableStateFlow(0L)
   }
-  private class Database(ctx:Context):SQLiteOpenHelper(ctx,"agent_sessions.db",null,12){
+  private class Database(ctx:Context):SQLiteOpenHelper(ctx,"agent_sessions.db",null,13){
     override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
     override fun onCreate(db:SQLiteDatabase){
       db.execSQL("CREATE TABLE sessions(id TEXT PRIMARY KEY,title TEXT NOT NULL,locked INTEGER NOT NULL,pinned INTEGER NOT NULL,updated INTEGER NOT NULL,draft TEXT NOT NULL,active_user TEXT NOT NULL,active_answer TEXT NOT NULL,digest_through INTEGER NOT NULL,digest_text TEXT NOT NULL,queued_text TEXT NOT NULL DEFAULT '[]')")
@@ -106,6 +106,7 @@ internal class AgentWebHistoryStore(context: Context) {
       createTimelineIndex(db)
       createMessageEvents(db)
       createMessageReplies(db)
+      createMessageExtras(db)
     }
     private fun createWorkLinks(db:SQLiteDatabase){
       db.execSQL("CREATE TABLE IF NOT EXISTS work_links(owner TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,parent TEXT NOT NULL,question TEXT NOT NULL,created INTEGER NOT NULL,mode INTEGER NOT NULL DEFAULT 0,delivered INTEGER NOT NULL DEFAULT 0)")
@@ -147,6 +148,10 @@ internal class AgentWebHistoryStore(context: Context) {
       db.execSQL("CREATE TABLE IF NOT EXISTS message_replies(owner TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,target_owner TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,target_pos INTEGER NOT NULL,target_role INTEGER NOT NULL)")
       db.execSQL("CREATE INDEX IF NOT EXISTS message_replies_target ON message_replies(target_owner)")
     }
+    private fun createMessageExtras(db:SQLiteDatabase){
+      db.execSQL("CREATE TABLE IF NOT EXISTS message_flags(owner TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,pos INTEGER NOT NULL,role INTEGER NOT NULL,pinned INTEGER NOT NULL DEFAULT 0,reaction TEXT NOT NULL DEFAULT '',hidden INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(owner,pos,role))")
+      db.execSQL("CREATE INDEX IF NOT EXISTS message_flags_pinned ON message_flags(pinned,hidden)")
+    }
     private fun createSemantic(db:SQLiteDatabase){
       db.execSQL("CREATE TABLE semantic_recall(session_id TEXT NOT NULL,position INTEGER NOT NULL,namespace TEXT NOT NULL,fingerprint TEXT NOT NULL,vector TEXT NOT NULL,PRIMARY KEY(session_id,position,namespace),FOREIGN KEY(session_id,position) REFERENCES turns(session_id,position) ON DELETE CASCADE)")
       db.execSQL("CREATE INDEX semantic_namespace ON semantic_recall(namespace)")
@@ -157,7 +162,7 @@ internal class AgentWebHistoryStore(context: Context) {
     private fun createResearch(db:SQLiteDatabase){db.execSQL("CREATE TABLE research_jobs(id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,question TEXT NOT NULL,model TEXT NOT NULL,stage TEXT NOT NULL,done INTEGER NOT NULL,total INTEGER NOT NULL,updated INTEGER NOT NULL,payload TEXT NOT NULL)")}
     private fun createRecall(db:SQLiteDatabase){db.execSQL("CREATE VIRTUAL TABLE recall_index USING fts4(session_id,position,terms,tokenize=unicode61)")}
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-      require(oldVersion in 1..11&&newVersion==12)
+      require(oldVersion in 1..12&&newVersion==13)
       if(oldVersion==1){createRecall(db);db.rawQuery("SELECT session_id,position,user_text,assistant_text FROM turns",null).use{c->while(c.moveToNext())index(db,c.getString(0),c.getInt(1),ChatTurn(c.getString(2),c.getString(3)))}}
       if(oldVersion<3)db.execSQL("ALTER TABLE sessions ADD COLUMN queued_text TEXT NOT NULL DEFAULT '[]'")
       if(oldVersion<4)createResearch(db)
@@ -173,6 +178,7 @@ internal class AgentWebHistoryStore(context: Context) {
       if(oldVersion<10)createTimelineIndex(db)
       if(oldVersion<11)createMessageEvents(db)
       createMessageReplies(db)
+      createMessageExtras(db)
     }
     companion object{
       fun index(db:SQLiteDatabase,id:String,position:Int,turn:ChatTurn){
@@ -227,6 +233,8 @@ internal class AgentWebHistoryStore(context: Context) {
     if(previous==null)db.insertOrThrow("sessions",null,values) else db.update("sessions",values,"id=?",arrayOf(item.id))
     if(prefix<old.size){
       timelineInvalidations.value=timelineInvalidations.value+1
+      db.delete("message_flags","owner=? AND pos>=?",arrayOf(item.id,prefix.toString()))
+      db.delete("message_replies","target_owner=? AND target_pos>=?",arrayOf(item.id,prefix.toString()))
       db.delete("recall_index","session_id=? AND CAST(position AS INTEGER)>=?",arrayOf(item.id,prefix.toString()))
       db.delete("turns","session_id=? AND position>=?",arrayOf(item.id,prefix.toString()))
     }
@@ -305,23 +313,28 @@ internal class AgentWebHistoryStore(context: Context) {
     }.asReversed()
   }
   /** Keyset page of actual chat messages: a late reply is not tied to its old question page. */
-  suspend fun timelineMessagesPage(before:TimelineMessage?=null,query:String="",limit:Int=ContinuousTimeline.PAGE):List<TimelineMessage> = mutex.withLock{
+  suspend fun timelineMessagesPage(before:TimelineMessage?=null,query:String="",limit:Int=ContinuousTimeline.PAGE,through:MimiMessageRef?=null,pinnedOnly:Boolean=false):List<TimelineMessage> = mutex.withLock{
     val database=db()
     val user="CASE WHEN k.complete=1 THEN t.user_text ELSE s.active_user END"
     val answer="CASE WHEN k.complete=1 THEN t.assistant_text ELSE s.active_answer END"
-    val filters=mutableListOf<String>();val args=mutableListOf<String>()
+    val filters=mutableListOf("COALESCE(f.hidden,0)=0");val args=mutableListOf<String>()
+    if(pinnedOnly)filters.add("f.pinned=1")
+    if(through!=null){
+      filters.add("(e.event_at,e.owner,e.pos,e.role)<=(SELECT event_at,owner,pos,role FROM message_events WHERE owner=? AND pos=? AND role=?)")
+      args.addAll(listOf(through.owner,through.position.toString(),if(through.assistant)"1" else "0"))
+    }
     if(before!=null){
       filters.add("(e.event_at,e.owner,e.pos,e.role)<(CAST(? AS INTEGER),?,CAST(? AS INTEGER),CAST(? AS INTEGER))")
       args.addAll(listOf(before.at.toString(),before.row.owner,before.row.position.toString(),if(before.assistant)"1" else "0"))
     }
     if(query.isNotBlank()){
       val pattern="%"+query.replace("\\","\\\\").replace("%","\\%").replace("_","\\_")+"%"
-      filters.add("("+user+" LIKE ? ESCAPE '\\' OR "+answer+" LIKE ? ESCAPE '\\')")
-      args.add(pattern);args.add(pattern)
+      filters.add("(CASE WHEN e.role=0 THEN "+user+" ELSE "+answer+" END) LIKE ? ESCAPE '\\'")
+      args.add(pattern)
     }
     val where=if(filters.isEmpty())""else " WHERE "+filters.joinToString(" AND ")
     args.add(limit.coerceIn(1,100).toString())
-    val sql="SELECT e.owner,e.pos,"+user+","+answer+",COALESCE(t.web_query,''),k.at,k.complete,k.answered,e.role,e.event_at FROM message_events e INDEXED BY message_event_order JOIN timeline_keys k ON k.owner=e.owner AND k.pos=e.pos JOIN sessions s ON s.id=e.owner LEFT JOIN turns t ON t.session_id=e.owner AND t.position=e.pos"+where+" ORDER BY e.event_at DESC,e.owner DESC,e.pos DESC,e.role DESC LIMIT ?"
+    val sql="SELECT e.owner,e.pos,"+user+","+answer+",COALESCE(t.web_query,''),k.at,k.complete,k.answered,e.role,e.event_at FROM message_events e INDEXED BY message_event_order JOIN timeline_keys k ON k.owner=e.owner AND k.pos=e.pos JOIN sessions s ON s.id=e.owner LEFT JOIN turns t ON t.session_id=e.owner AND t.position=e.pos LEFT JOIN message_flags f ON f.owner=e.owner AND f.pos=e.pos AND f.role=e.role"+where+" ORDER BY e.event_at DESC,e.owner DESC,e.pos DESC,e.role DESC LIMIT ?"
     val rows=database.rawQuery(sql,args.toTypedArray()).use{c->
       buildList{while(c.moveToNext()){
         val row=TimelineRow(c.getString(0),c.getInt(1),c.getString(2),c.getString(3),c.getString(4),c.getLong(5),c.getInt(6)!=0,c.getLong(7))
@@ -338,6 +351,37 @@ internal class AgentWebHistoryStore(context: Context) {
     }
   }
   suspend fun messageQuote(ref:MimiMessageRef):MimiMessageQuote?=mutex.withLock{quote(db(),ref)}
+  suspend fun messageFlags(ref:MimiMessageRef):MimiMessageFlags=mutex.withLock{
+    db().rawQuery("SELECT pinned,reaction,hidden FROM message_flags WHERE owner=? AND pos=? AND role=?",arrayOf(ref.owner,ref.position.toString(),if(ref.assistant)"1" else "0")).use{c->
+      if(c.moveToFirst())MimiMessageFlags(c.getInt(0)!=0,c.getString(1),c.getInt(2)!=0)else MimiMessageFlags()
+    }
+  }
+  suspend fun setMessageFlags(refs:List<MimiMessageRef>,pinned:Boolean?=null,reaction:String?=null,hidden:Boolean?=null)=mutex.withLock{
+    require(reaction==null||reaction.isEmpty()||reaction in MimiMessagePolicy.reactions)
+    val database=db();database.beginTransaction()
+    try{
+      for(ref in refs.distinct()){
+        val keys=arrayOf(ref.owner,ref.position.toString(),if(ref.assistant)"1" else "0")
+        val exists=database.rawQuery("SELECT 1 FROM message_events e JOIN timeline_keys k ON k.owner=e.owner AND k.pos=e.pos WHERE e.owner=? AND e.pos=? AND e.role=? AND k.complete=1",keys).use{it.moveToFirst()}
+        if(!exists)continue
+        database.execSQL("INSERT OR IGNORE INTO message_flags(owner,pos,role) VALUES(?,?,?)",keys)
+        val values=ContentValues().apply{
+          pinned?.let{put("pinned",if(it)1 else 0)}
+          reaction?.let{put("reaction",it)}
+          hidden?.let{put("hidden",if(it)1 else 0);if(it)put("pinned",0)}
+        }
+        if(values.size()>0)database.update("message_flags",values,"owner=? AND pos=? AND role=?",keys)
+      }
+      database.setTransactionSuccessful()
+    }finally{database.endTransaction()}
+    if(hidden!=null||pinned!=null)timelineInvalidations.value=timelineInvalidations.value+1
+    timelineChanges.value=timelineChanges.value+1
+  }
+  suspend fun hiddenMessages():List<MimiMessageQuote> = mutex.withLock{
+    val database=db()
+    val refs=database.rawQuery("SELECT owner,pos,role FROM message_flags WHERE hidden=1 ORDER BY owner DESC,pos DESC LIMIT 100",null).use{c->buildList{while(c.moveToNext())add(MimiMessageRef(c.getString(0),c.getInt(1),c.getInt(2)!=0))}}
+    refs.mapNotNull{quote(database,it)}
+  }
   suspend fun replyQuote(owner:String):MimiMessageQuote?=mutex.withLock{
     val database=db()
     val ref=database.rawQuery("SELECT target_owner,target_pos,target_role FROM message_replies WHERE owner=?",arrayOf(owner)).use{c->

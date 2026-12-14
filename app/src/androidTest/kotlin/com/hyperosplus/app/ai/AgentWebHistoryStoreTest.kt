@@ -250,7 +250,25 @@ class AgentWebHistoryStoreTest {
       assertEquals(92,all.size)
       assertEquals(92,all.map{it.key}.distinct().size)
       assertTrue(all.any{it.row.owner==old&&!it.assistant})
-      assertEquals(2,store.timelineMessagesPage(query="late result").size)
+      assertEquals(1,store.timelineMessagesPage(query="late result").size)
+    }finally{store.close()}
+  }
+  @Test fun messageFlagsPersistAndCascade()=runBlocking{
+    val store=AgentWebHistoryStore(context)
+    val owner=ContinuousTimeline.owner()
+    val user=MimiMessageRef(owner,0,false)
+    try{
+      store.upsert(AgentWebConversation(id=owner,turns=listOf(ChatTurn("hello","world"))))
+      store.setMessageFlags(listOf(user),pinned=true,reaction="👍")
+      assertEquals(1,store.timelineMessagesPage(pinnedOnly=true).size)
+      assertEquals("👍",store.messageFlags(user).reaction)
+      store.setMessageFlags(listOf(user),hidden=true)
+      assertEquals(1,store.timelineMessagesPage().size)
+      assertEquals("hello",store.get(owner)?.turns?.single()?.user)
+      store.setMessageFlags(listOf(user),hidden=false)
+      assertEquals(2,store.timelineMessagesPage().size)
+      store.remove(owner)
+      assertEquals(MimiMessageFlags(),store.messageFlags(user))
     }finally{store.close()}
   }
   @Test fun exactReplySurvivesReloadAndTargetDeletion()=runBlocking{

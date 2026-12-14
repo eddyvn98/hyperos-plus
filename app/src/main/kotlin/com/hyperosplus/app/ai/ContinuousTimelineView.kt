@@ -31,7 +31,8 @@ import java.time.format.DateTimeFormatter
   store:AgentWebHistoryStore,hasMore:Boolean,loading:Boolean,query:String,unsavedOwners:Set<String>,
   onOlder:()->Unit,onCopy:(String)->Unit,onExport:(String)->Unit,onFollowUp:(TimelineMessage,String)->Unit,
   onStop:(String)->Unit,onActivity:()->Unit,onRetrySave:()->Unit,onShare:(String)->Unit,onReuse:(String)->Unit,onDelete:(TimelineMessage)->Unit,
-  durableKeys:Set<String>,durableRevision:Long,jumpTarget:MimiMessageRef?,jumpRequest:Int
+  durableKeys:Set<String>,durableRevision:Long,jumpTarget:MimiMessageRef?,jumpRequest:Int,
+  historicalWindow:Boolean,onLatest:()->Unit,onJumpHistory:(MimiMessageRef)->Unit,onHide:(List<MimiMessageRef>)->Unit
 ){
   val listState=rememberLazyListState()
   val scope=rememberCoroutineScope()
@@ -48,6 +49,8 @@ import java.time.format.DateTimeFormatter
   var previousNewest by remember(query){mutableStateOf<String?>(null)}
   var missingQuote by remember{mutableStateOf<MimiMessageQuote?>(null)}
   var quoteUnavailable by remember{mutableStateOf(false)}
+  var selected by remember(query){mutableStateOf<Set<MimiMessageRef>>(emptySet())}
+  var selectionMode by remember(query){mutableStateOf(false)}
   LaunchedEffect(listState.isScrollInProgress,atLatest){
     if(listState.isScrollInProgress)followLatest=atLatest
     else if(atLatest){followLatest=true;newWhileReading=false}
@@ -71,6 +74,7 @@ import java.time.format.DateTimeFormatter
     }
   }
   LaunchedEffect(jumpRequest){if(jumpRequest>0)jumpTarget?.let{jump(it)}}
+  LaunchedEffect(jumpRequest,reversed.firstOrNull()?.key){val target=jumpTarget;if(jumpRequest>0&&target!=null&&historicalWindow&&reversed.any{it.key==target.key})jump(target)}
   if(messages.isEmpty()){
     Box(modifier.fillMaxWidth(),contentAlignment=Alignment.Center){
       if(loading)CircularProgressIndicator(Modifier.size(24.dp))
@@ -79,7 +83,14 @@ import java.time.format.DateTimeFormatter
     }
     return
   }
-  Box(modifier.fillMaxWidth()){
+  Column(modifier.fillMaxWidth()){
+  if(selectionMode)Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+    Text("Đã chọn "+selected.size,Modifier.weight(1f).padding(8.dp))
+    TextButton(enabled=selected.isNotEmpty(),onClick={val text=messages.filter{it.ref in selected}.joinToString("\n\n"){if(it.assistant)RichResponse.plain(it.row.answer)else it.row.user};onCopy(text);selectionMode=false;selected=emptySet()}){Text("Chép")}
+    TextButton(enabled=selected.isNotEmpty(),onClick={onHide(selected.toList());selectionMode=false;selected=emptySet()}){Text("Ẩn")}
+    TextButton(onClick={selectionMode=false;selected=emptySet()}){Text("Hủy")}
+  }
+  Box(Modifier.weight(1f).fillMaxWidth()){
   LazyColumn(Modifier.fillMaxSize(),state=listState,reverseLayout=true,
     contentPadding=PaddingValues(horizontal=12.dp,vertical=14.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
     items(reversed,key={it.key}){message->
@@ -101,7 +112,11 @@ import java.time.format.DateTimeFormatter
       val trace=if(traceAt>=0)row.answer.substring(traceAt+traceMarker.length)else ""
       val date=Instant.ofEpochMilli(message.at.coerceAtLeast(0)).atZone(ZoneId.systemDefault())
       val stamp=if(ContinuousTimeline.isWork(row.owner)||ContinuousTimeline.isEvent(row.owner))date.format(DateTimeFormatter.ofPattern("dd/MM · HH:mm"))else date.format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
+      val flags by produceState(MimiMessageFlags(),message.key,durableRevision){value=try{kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){store.messageFlags(message.ref)}}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){MimiMessageFlags()}}
+      fun flag(pinned:Boolean?=null,reaction:String?=null){scope.launch{try{kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){store.setMessageFlags(listOf(message.ref),pinned,reaction)}}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){}}}
+      if(flags.hidden)return@items
       Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(5.dp)){
+        if(selectionMode&&row.complete)Checkbox(checked=message.ref in selected,onCheckedChange={checked->selected=if(checked)selected+message.ref else selected-message.ref})
         if(!message.assistant){
           val quote by produceState<MimiMessageQuote?>(null,row.owner,durableRevision,durableKeys.contains(message.key)){
             value=try{kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){store.replyQuote(row.owner)}}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){null}
@@ -168,6 +183,8 @@ import java.time.format.DateTimeFormatter
             working->" · Đã tiếp nhận"
             else->" · Chưa hoàn tất"
           }
+          if(flags.pinned)Text("📌 ",style=MaterialTheme.typography.labelSmall)
+          if(flags.reaction.isNotBlank())Text(flags.reaction)
           Text(stamp+delivery,Modifier.combinedClickable(onClick={menu=true},onLongClick={menu=true}).padding(vertical=8.dp),style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
           Box{
             IconButton(onClick={menu=true},modifier=Modifier.size(48.dp)){Icon(Icons.Default.MoreVert,"Thao tác tin nhắn",Modifier.size(18.dp))}
@@ -180,6 +197,13 @@ import java.time.format.DateTimeFormatter
               }
               if(!message.assistant&&!row.user.startsWith("[Đính kèm]")&&!working)
                 DropdownMenuItem(text={Text("Dùng lại nội dung")},onClick={menu=false;onReuse(row.user)})
+              if(query.isNotBlank()||historicalWindow)DropdownMenuItem(text={Text("Mở trong lịch sử")},onClick={menu=false;onJumpHistory(message.ref)})
+              if(row.complete&&!unsaved){
+                DropdownMenuItem(text={Text(if(flags.pinned)"Bỏ ghim"else "Ghim")},onClick={menu=false;flag(pinned=!flags.pinned)})
+                MimiMessagePolicy.reactions.forEach{emoji->DropdownMenuItem(text={Text(emoji)},onClick={menu=false;flag(reaction=if(flags.reaction==emoji)""else emoji)})}
+                DropdownMenuItem(text={Text("Chọn nhiều")},onClick={menu=false;selectionMode=true;selected=setOf(message.ref)})
+                DropdownMenuItem(text={Text("Ẩn tin này")},onClick={menu=false;onHide(listOf(message.ref))})
+              }
               if(row.complete&&!unsaved&&run==null&&ContinuousTimeline.isWork(row.owner)&&row.position==0)
                 DropdownMenuItem(text={Text("Xóa lượt chat")},onClick={menu=false;onDelete(message)})
             }
@@ -189,10 +213,11 @@ import java.time.format.DateTimeFormatter
     }
     if(hasMore)item(key="older"){TextButton(enabled=!loading,onClick=onOlder,modifier=Modifier.fillMaxWidth()){Text(if(loading)"Đang tải…"else "Xem tin nhắn trước")}}
   }
-  if(!atLatest&&query.isBlank())FilledTonalButton(onClick={scope.launch{followLatest=true;newWhileReading=false;listState.animateScrollToItem(0)}},modifier=Modifier.align(Alignment.BottomEnd).padding(12.dp)){
+  if(historicalWindow||!atLatest&&query.isBlank())FilledTonalButton(onClick={if(historicalWindow)onLatest()else scope.launch{followLatest=true;newWhileReading=false;listState.animateScrollToItem(0)}},modifier=Modifier.align(Alignment.BottomEnd).padding(12.dp)){
     Icon(Icons.Default.ArrowDownward,null);Spacer(Modifier.width(4.dp));Text(if(newWhileReading)"Tin mới" else "Mới nhất")
   }
   }
   if(quoteUnavailable)AlertDialog(onDismissRequest={quoteUnavailable=false},title={Text("Tin nhắn không còn khả dụng")},text={Text("Tin nhắn gốc có thể chưa được lưu hoặc đã bị xóa.")},confirmButton={TextButton(onClick={quoteUnavailable=false}){Text("Đóng")}})
-  missingQuote?.let{q->AlertDialog(onDismissRequest={missingQuote=null},title={Text("Tin nhắn được trích dẫn")},text={Column(Modifier.heightIn(max=320.dp).verticalScroll(rememberScrollState())){Text(q.text.take(4000))}},confirmButton={TextButton(onClick={missingQuote=null}){Text("Đóng")}})}
+  }
+  missingQuote?.let{q->AlertDialog(onDismissRequest={missingQuote=null},title={Text("Tin nhắn được trích dẫn")},text={Column(Modifier.heightIn(max=320.dp).verticalScroll(rememberScrollState())){Text(q.text.take(4000))}},confirmButton={TextButton(onClick={missingQuote=null;onJumpHistory(q.ref)}){Text("Mở trong lịch sử")}},dismissButton={TextButton(onClick={missingQuote=null}){Text("Đóng")}})}
 }
