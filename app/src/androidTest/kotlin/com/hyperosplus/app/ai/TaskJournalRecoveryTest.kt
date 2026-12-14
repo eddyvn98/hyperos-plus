@@ -40,4 +40,21 @@ class TaskJournalRecoveryTest{
       }finally{reader.close()}
     }finally{context.clean()}
   }
+
+  @Test fun deletingInterruptedTimelineRequestPreservesCompletedTurns()=runBlocking{
+    val context=IsolatedTestContext(InstrumentationRegistry.getInstrumentation().targetContext)
+    val owner="interrupted-delete"
+    val question="unfinished alarm"
+    val turns=listOf(ChatTurn("old","answer"))
+    val session=AgentWebConversation(id=owner,turns=turns,activeUser=question,activeAnswer="")
+    val task=TaskCheckpoint("alarm",owner,question,"chat","interrupted","qwen4-max",AiPolicy.endpoint(AiPolicy.DEFAULT_ENDPOINT).orEmpty(),false)
+    val store=AgentWebHistoryStore(context)
+    try{
+      store.saveRuntime(session,false,listOf(task),null)
+      assertEquals(setOf(owner),store.redactMessages(listOf(MimiMessageRef(owner,1,false))))
+      assertTrue(store.taskJournal().none{it.id==task.id})
+      assertEquals(turns,store.get(owner)?.turns)
+      assertEquals("",store.get(owner)?.activeUser)
+    }finally{store.close();context.clean()}
+  }
 }
