@@ -24,7 +24,7 @@ internal class MimiDictationText{
     val id=event.optString("item_id")
     if(id.isBlank())return null
     when(event.optString("type")){
-      "conversation.item.input_audio_transcription.text","conversation.item.input_audio_transcription.delta"->{
+      "conversation.item.input_audio_transcription.text"->{
         if(id in done)return null
         parts[id]=event.optString("text")+event.optString("stash")
       }
@@ -45,6 +45,7 @@ internal object MimiRealtimeDictation{
     val host=URI(allowed).host
     return "wss://"+host+"/api-ws/v1/realtime?model="+MODEL
   }
+  private fun event(type:String)=JSONObject().put("event_id","event_"+java.util.UUID.randomUUID()).put("type",type)
   suspend fun run(config:AiConfig,capture:VoiceCapture,onText:(String)->Unit,onReady:()->Unit):String{
     val ready=CompletableDeferred<Unit>()
     val finished=CompletableDeferred<Unit>()
@@ -54,9 +55,9 @@ internal object MimiRealtimeDictation{
       override fun onOpen(ws:WebSocket,response:Response){
         val session=JSONObject().put("modalities",JSONArray().put("text"))
           .put("input_audio_format","pcm").put("sample_rate",16000)
-          .put("input_audio_transcription",JSONObject().put("model","qwen3-asr-flash-realtime"))
+          .put("input_audio_transcription",JSONObject().put("model","qwen3-asr-flash-realtime").put("language","vi"))
           .put("translation",JSONObject().put("language","vi"))
-        if(!ws.send(JSONObject().put("type","session.update").put("session",session).toString())){
+        if(!ws.send(event("session.update").put("session",session).toString())){
           val error=AiFailure("Không cấu hình được nhận dạng realtime.");ready.completeExceptionally(error);finished.completeExceptionally(error);capture.finish()
         }
       }
@@ -88,10 +89,10 @@ internal object MimiRealtimeDictation{
         capture.record(onPcm={buffer,n->
           if(socket.queueSize()>512_000)throw AiFailure("Kết nối yếu, đã dừng ghi âm.")
           val audio=Base64.encodeToString(buffer,0,n,Base64.NO_WRAP)
-          if(!socket.send(JSONObject().put("type","input_audio_buffer.append").put("audio",audio).toString()))throw AiFailure("Không gửi được âm thanh.")
+          if(!socket.send(event("input_audio_buffer.append").put("audio",audio).toString()))throw AiFailure("Không gửi được âm thanh.")
         },maxSeconds=120)
       }
-      if(!socket.send(JSONObject().put("type","session.finish").toString()))throw AiFailure("Không kết thúc được phiên nhận dạng.")
+      if(!socket.send(event("session.finish").toString()))throw AiFailure("Không kết thúc được phiên nhận dạng.")
       withTimeout(6_000){finished.await()}
       socket.close(1000,"finished")
       return accumulator.snapshot()
