@@ -1,6 +1,7 @@
 package com.hyperosplus.app.ai
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -175,7 +176,7 @@ internal fun AgentWebComposer(
           style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
       Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant), shadowElevation = 2.dp) {
-        Column(Modifier.fillMaxWidth().padding(6.dp)) {
+        Column(Modifier.fillMaxWidth().animateContentSize().padding(6.dp)) {
           replyQuote?.let{quote->Row(Modifier.fillMaxWidth().padding(start=6.dp),verticalAlignment=Alignment.CenterVertically){
             TextButton(onClick=onJumpReply,modifier=Modifier.weight(1f),contentPadding=PaddingValues(horizontal=4.dp)){
               Column(Modifier.fillMaxWidth()){
@@ -190,6 +191,24 @@ internal fun AgentWebComposer(
             TextButton(enabled=enabled,onClick=onAttachmentPreview,modifier=Modifier.weight(1f)){Icon(Icons.Default.AttachFile,null);Text(attachment,maxLines=1,overflow=TextOverflow.Ellipsis)}
             IconButton(enabled=enabled,onClick=onRemoveAttachment){Icon(Icons.Default.Close,"Bỏ đính kèm")}
           }
+          if(minimal){
+            Row(Modifier.fillMaxWidth().testTag("agent-actions"),verticalAlignment=Alignment.Bottom){
+              IconButton(enabled=toolsEnabled,onClick=onTools,modifier=Modifier.size(48.dp)){Icon(Icons.Default.AttachFile,"Đính kèm")}
+              BasicTextField(value,onValueChange,enabled=enabled,minLines=1,maxLines=5,
+                textStyle=TextStyle(color=MaterialTheme.colorScheme.onSurface,fontSize=16.sp,lineHeight=23.sp),
+                cursorBrush=SolidColor(MaterialTheme.colorScheme.primary),modifier=Modifier.weight(1f).heightIn(min=48.dp).focusRequester(requester).testTag("agent-input"),
+                decorationBox={inner->Box(Modifier.padding(vertical=12.dp,horizontal=2.dp)){if(value.isEmpty())Text("Nhắn tin...",color=MaterialTheme.colorScheme.onSurfaceVariant);inner()}})
+              IconButton(enabled=micEnabled&&!busy&&(enabled||recording),onClick=onMic,modifier=Modifier.size(48.dp).testTag("agent-mic")){
+                Icon(if(recording)Icons.Default.Stop else Icons.Default.Mic,if(recording)"Dừng ghi âm"else "Ghi âm")
+              }
+              val canSend=enabled&&(value.isNotBlank()||attachmentReady)&&(!busy||queueAllowed)
+              IconButton(enabled=canSend,onClick=onSend,modifier=Modifier.size(48.dp).testTag("agent-send")){
+                Surface(Modifier.size(36.dp),shape=CircleShape,color=if(canSend)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant){
+                  Box(contentAlignment=Alignment.Center){Icon(Icons.Default.ArrowUpward,"Gửi tin nhắn",Modifier.size(22.dp),tint=if(canSend)MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)}
+                }
+              }
+            }
+          }else{
           BasicTextField(value, onValueChange, enabled = enabled, minLines = 1, maxLines = 4,
             textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp, lineHeight = 25.sp),
             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).focusRequester(requester).testTag("agent-input"),
@@ -237,6 +256,7 @@ internal fun AgentWebComposer(
                 }
               }
             }
+          }
           }
         }
 

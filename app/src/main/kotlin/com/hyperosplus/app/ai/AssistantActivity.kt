@@ -1005,7 +1005,7 @@ class AssistantActivity : ComponentActivity() {
     val steer=request.plain&&parent!=null&&targetRequest!=null&&UnifiedRouting.route(targetRequest)==AgentRoute.GRAPH&&ContinuousTimeline.isSteering(request.user)
     val accepted=AgentBackground.submit(this,initial,request.copy(parentOwner=parent,steer=steer,replyRef=explicitReply))
     if(!accepted){prompt=original;status="Không khởi chạy được công việc. Tin nhắn vẫn ở ô nhập.";return false}
-    if(consumeDraft)clearReply();status=""
+    if(consumeDraft){clearReply();if(historicalWindow||pinnedOnly||timelineSearching){timelineSearching=false;timelineQuery="";pinnedOnly=false;resetTimelineWindow()}};status=""
     if(consumeDraft)persistAgentWeb()
     return true
   }
@@ -1450,15 +1450,15 @@ class AssistantActivity : ComponentActivity() {
         if(q==timelineLoadedQuery&&timelineLoadedInvalidation==invalidation&&AgentWebHistoryStore.timelineInvalidations.value==invalidation){
           val initial=timelineCursor==null
           if(!historicalWindow||initial){
-            timelineMessages=ContinuousTimeline.mergeMessages(timelineMessages,latest).takeLast(MimiMessagePolicy.WINDOW)
-            if(initial||timelineMessages.size>=MimiMessagePolicy.WINDOW){timelineCursor=timelineMessages.firstOrNull();timelineHasMore=latest.size==ContinuousTimeline.PAGE||timelineMessages.size>=MimiMessagePolicy.WINDOW}
+            val merged=ContinuousTimeline.mergeMessages(timelineMessages,latest)
+            timelineMessages=MimiMessagePolicy.window(merged,true)
+            if(initial||timelineMessages.size<merged.size){timelineCursor=timelineMessages.firstOrNull();timelineHasMore=latest.size==ContinuousTimeline.PAGE||timelineMessages.size<merged.size}
           }
         }
       }catch(e:CancellationException){throw e}catch(_:Exception){historyError="Chưa tải được timeline. Lịch sử gốc vẫn được giữ."}
       finally{timelineLoading=false}
     }
     LaunchedEffect(enabled,pendingResultChat,pendingPlan.size){if(enabled&&pendingPlan.isEmpty()){pendingResultChat?.let{owner->pendingResultChat=null;openResultChat(owner)}}}
-    val scroll = rememberScrollState()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val drawerScope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
@@ -1474,10 +1474,6 @@ class AssistantActivity : ComponentActivity() {
       }
     }
     BackHandler(page != Page.MAIN) { backFromPage() }
-    var stickToBottom by remember(activeConversationId){mutableStateOf(true)}
-    LaunchedEffect(scroll.isScrollInProgress){if(scroll.isScrollInProgress)stickToBottom=scroll.maxValue-scroll.value<160 else if(scroll.maxValue-scroll.value<160)stickToBottom=true}
-    LaunchedEffect(activeConversationId,lastUser){stickToBottom=true; if(page==Page.MAIN)scroll.scrollTo(scroll.maxValue)}
-    LaunchedEffect(answer.length,page,scroll.maxValue){if(page==Page.MAIN&&stickToBottom&&!scroll.isScrollInProgress)scroll.scrollTo(scroll.maxValue)}
     // Parallel results are committed by their owner; do not debounce-save each streamed delta.
     val savedAnswerKey=if(chatRunning)"" else answer
     LaunchedEffect(activeConversationId, history, lastUser, savedAnswerKey, prompt, agentWebHistoryReady, historyChanging) {
@@ -1585,8 +1581,9 @@ class AssistantActivity : ComponentActivity() {
                     val older=withContext(Dispatchers.IO){agentWebStore.timelineMessagesPage(before,q,pinnedOnly=pinnedOnly)}
                     if(q==timelineQuery.trim()&&timelineCursor==before&&AgentWebHistoryStore.timelineInvalidations.value==generation){
                       val merged=ContinuousTimeline.mergeMessages(timelineMessages,older)
-                      if(merged.size>MimiMessagePolicy.WINDOW){historicalWindow=true;windowAnchor=merged.take(MimiMessagePolicy.WINDOW).last().ref}
-                      timelineMessages=merged.take(MimiMessagePolicy.WINDOW)
+                      val window=MimiMessagePolicy.window(merged,false)
+                      if(window.size<merged.size){historicalWindow=true;windowAnchor=window.last().ref}
+                      timelineMessages=window
                       timelineCursor=older.firstOrNull()?:before
                       timelineHasMore=older.size==ContinuousTimeline.PAGE
                     }

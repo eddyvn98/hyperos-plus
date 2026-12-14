@@ -2,6 +2,13 @@ package com.hyperosplus.app.ai
 
 import android.graphics.BitmapFactory
 import android.media.MediaPlayer
+import android.media.MediaDataSource
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
@@ -37,12 +44,14 @@ import kotlinx.coroutines.delay
 
 @Composable internal fun MimiMediaDialog(info:MimiMediaInfo,store:AgentWebHistoryStore,onClose:()->Unit,onSave:()->Unit,onReuse:()->Unit){
   val bytes by produceState<ByteArray?>(null,info){value=try{withContext(Dispatchers.IO){store.mediaBytes(info)}}catch(e:CancellationException){throw e}catch(_:Exception){null}}
-  AlertDialog(onDismissRequest=onClose,title={Text(info.name)},text={
+  var fullScreen by remember(info){mutableStateOf(false)}
+  if(fullScreen&&bytes!=null&&info.kind=="image")MimiFullImage(bytes!!,info.name,{fullScreen=false})
+  else AlertDialog(onDismissRequest=onClose,title={Text(info.name)},text={
     Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState())){
       val data=bytes
       if(data==null)Text("Đang tải hoặc tệp không còn khả dụng.")
       else when(info.kind){
-        "image"->{val image=remember(data){BitmapFactory.decodeByteArray(data,0,data.size)?.asImageBitmap()};image?.let{Image(it,info.name,Modifier.fillMaxWidth(),contentScale=ContentScale.Fit)}}
+        "image"->{val image=remember(data){BitmapFactory.decodeByteArray(data,0,data.size)?.asImageBitmap()};image?.let{Image(it,info.name,Modifier.fillMaxWidth(),contentScale=ContentScale.Fit)};TextButton(onClick={fullScreen=true}){Text("Toàn màn hình")}}
         "voice"->MimiVoicePlayer(data)
         else->Text(data.toString(Charsets.UTF_8))
       }
@@ -59,17 +68,24 @@ import kotlinx.coroutines.delay
   var speed by remember(bytes){mutableStateOf(1f)}
   var error by remember(bytes){mutableStateOf(false)}
   DisposableEffect(bytes){
-    var file:java.io.File?=null
     var local:MediaPlayer?=null
     try{
-      val temp=java.io.File.createTempFile("mimi_voice_",".wav",context.cacheDir);file=temp;temp.writeBytes(bytes)
-      val mp=MediaPlayer();local=mp;mp.setDataSource(temp.absolutePath)
+      val mp=MediaPlayer();local=mp
+      mp.setDataSource(object:MediaDataSource(){
+        override fun getSize():Long=bytes.size.toLong()
+        override fun readAt(position:Long,buffer:ByteArray,offset:Int,size:Int):Int{
+          if(position<0||position>=bytes.size)return -1
+          val count=minOf(size,bytes.size-position.toInt())
+          bytes.copyInto(buffer,offset,position.toInt(),position.toInt()+count);return count
+        }
+        override fun close(){}
+      })
       mp.setOnPreparedListener{length=it.duration;player=it}
       mp.setOnCompletionListener{playing=false;position=0;it.seekTo(0)}
       mp.setOnErrorListener{_,_,_->error=true;playing=false;true}
       mp.prepareAsync()
     }catch(_:Exception){error=true}
-    onDispose{runCatching{local?.release()};file?.delete()}
+    onDispose{runCatching{local?.release()}}
   }
   LaunchedEffect(player,playing){while(playing){position=runCatching{player?.currentPosition?:0}.getOrDefault(0);delay(100)}}
   val peaks=remember(bytes){List(48){i->
@@ -93,8 +109,24 @@ import kotlinx.coroutines.delay
   val media by produceState(emptyList<MimiMediaInfo>(),revision){value=try{withContext(Dispatchers.IO){store.mediaInfo(limit=500)}}catch(e:CancellationException){throw e}catch(_:Exception){emptyList()}}
   var filter by remember{mutableStateOf("")}
   AlertDialog(onDismissRequest=onClose,title={Text("Ảnh, tệp và âm thanh")},text={Column{
-    Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){listOf("" to "Tất cả","image" to "Ảnh","text" to "Tệp","voice" to "Thoại").forEach{(id,label)->FilterChip(selected=filter==id,onClick={filter=id},label={Text(label)})}}
+    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)){listOf("" to "Tất cả","image" to "Ảnh","text" to "Tệp","voice" to "Thoại").forEach{(id,label)->FilterChip(selected=filter==id,onClick={filter=id},label={Text(label)})}}
     LazyColumn(Modifier.heightIn(max=420.dp)){items(media.filter{filter.isEmpty()||it.kind==filter},key={it.owner+":"+it.position+":"+it.kind}){info->MimiMediaTile(info,store,onOpen={onOpen(info)});TextButton(onClick={onJump(info)}){Text("Mở tin nhắn")}}}
     if(media.isEmpty())Text("Chưa có tệp đã lưu.")
   }},confirmButton={TextButton(onClick=onClose){Text("Đóng")}})
+}
+
+@Composable private fun MimiFullImage(bytes:ByteArray,name:String,onClose:()->Unit){
+  val bitmap=remember(bytes){BitmapFactory.decodeByteArray(bytes,0,bytes.size)?.asImageBitmap()}
+  var scale by remember(bytes){mutableStateOf(1f)}
+  var pan by remember(bytes){mutableStateOf(Offset.Zero)}
+  val transform=rememberTransformableState{zoom,move,_->scale=(scale*zoom).coerceIn(1f,5f);pan=if(scale==1f)Offset.Zero else pan+move}
+  Dialog(onDismissRequest=onClose,properties=DialogProperties(usePlatformDefaultWidth=false)){
+    Surface(Modifier.fillMaxSize(),color=MaterialTheme.colorScheme.background){
+      Box(Modifier.fillMaxSize()){
+        bitmap?.let{Image(it,name,Modifier.fillMaxSize().graphicsLayer{scaleX=scale;scaleY=scale;translationX=pan.x;translationY=pan.y}.transformable(transform),contentScale=ContentScale.Fit)}
+        TextButton(onClick=onClose,modifier=Modifier.align(Alignment.TopEnd).padding(12.dp)){Text("Đóng")}
+        TextButton(onClick={scale=1f;pan=Offset.Zero},modifier=Modifier.align(Alignment.BottomEnd).padding(12.dp)){Text("Đặt lại")}
+      }
+    }
+  }
 }

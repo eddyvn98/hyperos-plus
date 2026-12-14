@@ -49,8 +49,9 @@ import java.time.format.DateTimeFormatter
   var previousNewest by remember(query){mutableStateOf<String?>(null)}
   var missingQuote by remember{mutableStateOf<MimiMessageQuote?>(null)}
   var quoteUnavailable by remember{mutableStateOf(false)}
-  var selected by remember(query){mutableStateOf<Set<MimiMessageRef>>(emptySet())}
-  var selectionMode by remember(query){mutableStateOf(false)}
+  var selected by remember(query,historicalWindow){mutableStateOf<Set<MimiMessageRef>>(emptySet())}
+  var selectionMode by remember(query,historicalWindow){mutableStateOf(false)}
+  LaunchedEffect(messages){val visible=messages.map{it.ref}.toSet();selected=selected.intersect(visible)}
   LaunchedEffect(listState.isScrollInProgress,atLatest){
     if(listState.isScrollInProgress)followLatest=atLatest
     else if(atLatest){followLatest=true;newWhileReading=false}

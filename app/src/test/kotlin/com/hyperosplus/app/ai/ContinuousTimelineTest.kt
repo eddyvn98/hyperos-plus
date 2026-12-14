@@ -65,6 +65,14 @@ class ContinuousTimelineTest{
     assertTrue(context.any{it.user=="Vé Vietjet Eco"})
     assertEquals("Hai người",context.last().user)
   }
+  @Test fun uiWindowKeepsContiguousBoundaryAndBoundsMemory(){
+    val rows=List(500){i->TimelineRow("owner-"+i,0,"question","response",at=i.toLong())}
+    val messages=ContinuousTimeline.messages(rows)
+    assertEquals(messages.takeLast(240),MimiMessagePolicy.window(messages,true))
+    assertEquals(messages.take(240),MimiMessagePolicy.window(messages,false))
+    val huge=ContinuousTimeline.messages(List(40){i->TimelineRow("large-"+i,0,"q","x".repeat(500_000),at=i.toLong())})
+    assertTrue(MimiMessagePolicy.window(huge,true).size<huge.size)
+  }
   @Test fun exactMessageReferenceIncludesRoleAndPosition(){
     val row=TimelineRow("owner",7,"request","response")
     val events=ContinuousTimeline.messages(listOf(row))

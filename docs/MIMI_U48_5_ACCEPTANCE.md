@@ -1,0 +1,3 @@
+# U48.5 compact chat polish
+
+Compact one-row composer with separate attachment, mic and send controls, animated height changes, no orphaned legacy scroll effects, bounded 240-event / approximate 8 MB UI window, full-screen zoomable JPEG view, in-memory audio data source and scrollable library filters. SQL model test on desktop: 2,000 unique events, role search, anchor query, pin/hide/restore, 2.51 MB chunk roundtrip and cascade. This is not a Gradle or Android execution. Remaining limitations: originals for office/PDF/video are not retained by this change, generated files still use the separate artifact system, voice capture remains 30 seconds, library returns up to 500 recent items, full rich rendering and native gesture/IME QA require the device. No release claim.
