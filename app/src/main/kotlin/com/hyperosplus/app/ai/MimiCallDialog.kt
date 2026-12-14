@@ -2,12 +2,13 @@ package com.hyperosplus.app.ai
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -17,16 +18,19 @@ import androidx.compose.ui.window.DialogProperties
 @Composable internal fun MimiCallDialog(status:String,user:String,assistant:String,muted:Boolean,speaker:Boolean,running:Boolean,canDelegate:Boolean,
   onMute:()->Unit,onSpeaker:()->Unit,onHangup:()->Unit,onMinimize:()->Unit,onDelegate:()->Unit,
   speed:Float=MimiVoicePreferences.DEFAULT_SPEED,voice:String=MimiVoicePreferences.DEFAULT_VOICE,activeVoice:String=voice,actualSpeed:Float?=null,onSpeed:(Float)->Unit={},onVoice:(String)->Unit={}){
-  Dialog(onDismissRequest=onMinimize,properties=DialogProperties(usePlatformDefaultWidth=false)){
+  var settingsOpen by rememberSaveable{mutableStateOf(false)}
+  val dismiss:()->Unit={if(settingsOpen)settingsOpen=false else onMinimize()}
+  Dialog(onDismissRequest=dismiss,properties=DialogProperties(usePlatformDefaultWidth=false)){
+    BackHandler(enabled=settingsOpen){settingsOpen=false}
     Surface(Modifier.fillMaxSize(),color=MaterialTheme.colorScheme.background){
       Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(24.dp),
         horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(16.dp)){
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-          IconButton(onClick=onMinimize){Icon(Icons.Default.KeyboardArrowDown,"Thu gọn cuộc gọi")}
+          IconButton(onClick={settingsOpen=false;onMinimize()}){Icon(Icons.Default.KeyboardArrowDown,"Thu gọn cuộc gọi")}
           Text("Mimi",Modifier.weight(1f),style=MaterialTheme.typography.headlineLarge)
+          IconButton(onClick={settingsOpen=true}){Icon(Icons.Default.Settings,"Cài đặt cuộc gọi")}
         }
         Text(status,style=MaterialTheme.typography.bodyMedium)
-        MimiCallVoiceOptions(speed,voice,activeVoice,actualSpeed,onSpeed,onVoice)
         Box(Modifier.size(112.dp),contentAlignment=Alignment.Center){
           Surface(shape=MaterialTheme.shapes.extraLarge,color=MaterialTheme.colorScheme.primaryContainer,modifier=Modifier.fillMaxSize()){
             Box(contentAlignment=Alignment.Center){Icon(Icons.Default.Call,"Cuộc gọi Mimi",Modifier.size(54.dp))}
@@ -57,6 +61,7 @@ import androidx.compose.ui.window.DialogProperties
         }
       }
     }
+    if(settingsOpen)MimiCallSettingsDialog(speed,voice,activeVoice,actualSpeed,onSpeed,onVoice,onClose={settingsOpen=false})
   }
 }
 
@@ -80,23 +85,36 @@ import androidx.compose.ui.window.DialogProperties
   }
 }
 
-@Composable internal fun MimiCallVoiceOptions(speed:Float,voice:String,activeVoice:String,actualSpeed:Float?,onSpeed:(Float)->Unit,onVoice:(String)->Unit){
-  var speedMenu by remember{mutableStateOf(false)}
-  var voiceMenu by remember{mutableStateOf(false)}
-  Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-    Box(Modifier.weight(1f)){
-      OutlinedButton(onClick={speedMenu=true},modifier=Modifier.fillMaxWidth()){Text(MimiVoicePreferences.speedLabel(speed)+" ▾")}
-      DropdownMenu(expanded=speedMenu,onDismissRequest={speedMenu=false}){
-        MimiVoicePreferences.speeds.forEach{value->DropdownMenuItem(text={Text(MimiVoicePreferences.speedLabel(value))},onClick={speedMenu=false;onSpeed(value)})}
+@Composable internal fun MimiCallSettingsDialog(speed:Float,voice:String,activeVoice:String,actualSpeed:Float?,onSpeed:(Float)->Unit,onVoice:(String)->Unit,onClose:()->Unit){
+  AlertDialog(onDismissRequest=onClose,title={Text("Cài đặt cuộc gọi")},text={
+    Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
+      Text("Tốc độ nói",style=MaterialTheme.typography.titleSmall)
+      Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
+        MimiVoicePreferences.speeds.take(3).forEach{value->
+          FilterChip(selected=speed==value,onClick={onSpeed(value)},label={Text(MimiVoicePreferences.speedLabel(value))},modifier=Modifier.weight(1f))
+        }
       }
-    }
-    Box(Modifier.weight(1f)){
-      OutlinedButton(onClick={voiceMenu=true},modifier=Modifier.fillMaxWidth()){Text(voice+" ▾",maxLines=1)}
-      DropdownMenu(expanded=voiceMenu,onDismissRequest={voiceMenu=false}){
-        MimiVoicePreferences.voices.forEach{(id,label)->DropdownMenuItem(text={Column{Text(id);Text(label,style=MaterialTheme.typography.labelSmall)}},onClick={voiceMenu=false;onVoice(id)})}
+      Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
+        MimiVoicePreferences.speeds.drop(3).forEach{value->
+          FilterChip(selected=speed==value,onClick={onSpeed(value)},label={Text(MimiVoicePreferences.speedLabel(value))},modifier=Modifier.weight(1f))
+        }
       }
+      Text("Áp dụng ngay. Tự lưu cho lần gọi sau.",style=MaterialTheme.typography.bodySmall)
+      if(actualSpeed!=null&&actualSpeed!=speed)Text("Thiết bị đang phát "+MimiVoicePreferences.speedLabel(actualSpeed)+", chưa áp dụng tốc độ đã chọn.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)
+      HorizontalDivider()
+      Text("Giọng nói",style=MaterialTheme.typography.titleSmall)
+      Text("Đổi giọng áp dụng từ cuộc gọi tiếp theo.",style=MaterialTheme.typography.bodySmall)
+      MimiVoicePreferences.voices.forEach{(id,label)->
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+          RadioButton(selected=voice==id,onClick={onVoice(id)})
+          Column(Modifier.weight(1f)){
+            Text(id,style=MaterialTheme.typography.bodyLarge)
+            Text(label,style=MaterialTheme.typography.bodySmall)
+            if(activeVoice==id)Text("Giọng hiện tại",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.primary)
+          }
+        }
+      }
+      if(activeVoice!=voice)Text("Đã chọn "+voice+" cho lần gọi sau.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.primary)
     }
-  }
-  if(activeVoice!=voice)Text("Giọng "+voice+" áp dụng từ cuộc gọi sau.",style=MaterialTheme.typography.labelSmall)
-  if(actualSpeed!=null&&actualSpeed!=speed)Text("Đang phát "+MimiVoicePreferences.speedLabel(actualSpeed)+"; thiết bị chưa áp dụng tốc độ yêu cầu.",style=MaterialTheme.typography.labelSmall)
+  },confirmButton={TextButton(onClick=onClose){Text("Xong")}})
 }

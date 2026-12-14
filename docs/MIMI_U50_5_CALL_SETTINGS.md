@@ -1,0 +1,2 @@
+# U50.5 compact call settings
+Move the existing voice and speed controls into one gear-triggered settings dialog. Closing settings keeps the call running. Speed defaults to 2x, applies live and persists; voice persists and applies next call. Actual playback fallback and current voice are displayed in settings. Compact call bar is unchanged. No transport or service lifecycle changes. Version code 10. Added Compose UI regression test for gear, changing speed, and dismissing settings without hangup/minimize. Android build and device execution pending.
