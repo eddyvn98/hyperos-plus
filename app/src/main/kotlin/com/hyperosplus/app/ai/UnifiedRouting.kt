@@ -47,6 +47,7 @@ internal object UnifiedRouting{
     r.plain&&(PublicPageBrowser.requested(r.user)||r.web&&naturalPage(r.user)!=null)->AgentRoute.BROWSER
     r.plain&&GeneralSkillEngine.requested(r.user)->AgentRoute.SKILL
     r.plain&&DeepResearch.requested(r.user)->AgentRoute.RESEARCH
+    r.plain&&r.web&&ContextualWeb.requiresPublic(r.user)&&!Regex("(?iu)^\\s*(?:agent(?:\\s+koog)?|mimi|tự xử lý)\\s*:").containsMatchIn(r.user)->AgentRoute.CHAT
     r.plain&&graph(r.user)->AgentRoute.GRAPH
     else->AgentRoute.CHAT
   }

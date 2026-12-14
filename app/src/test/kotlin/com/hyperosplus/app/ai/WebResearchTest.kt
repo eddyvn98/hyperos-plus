@@ -44,4 +44,19 @@ class WebResearchTest {
     assertNull(WebResearchPolicy.sourceUrl("https://127.0.0.1/"))
     assertEquals("https://example.com/docs",WebResearchPolicy.sourceUrl("https://example.com/docs"))
   }
+  @Test fun forcedSearchUsesSingleRequiredTool(){
+    val cfg=AiConfig(AiPolicy.DEFAULT_ENDPOINT,"fake-key-not-real","qwen4-max","qwen3-vl-plus","medium")
+    val body=WebResearchPolicy.request(cfg,"Chính sách đổi vé Vietjet Eco",true)
+    assertEquals("required",body.getString("tool_choice"))
+    assertEquals(1,body.getJSONArray("tools").length())
+    assertEquals("web_search",body.getJSONArray("tools").getJSONObject(0).getString("type"))
+    val normal=WebResearchPolicy.request(cfg,"Tìm Hà Nội")
+    assertEquals("auto",normal.getString("tool_choice"))
+  }
+  @Test fun completedSearchEventIsRecognized(){
+    val p=WebResponseParser()
+    p.accept("{\"type\":\"response.web_search_call.completed\"}")
+    val finished=p.accept("{\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}")
+    assertEquals(listOf(WebUpdate.Finished(null,true,false,emptyList())),finished)
+  }
 }
