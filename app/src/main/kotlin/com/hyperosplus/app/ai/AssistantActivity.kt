@@ -1680,7 +1680,8 @@ class AssistantActivity : ComponentActivity() {
             onAutomation = { page = Page.AUTOMATION; drawerScope.launch { drawerState.close() } },
             onArtifacts = { closeKeyboard();page=Page.ARTIFACTS;drawerScope.launch{drawerState.close()} },
             onExtensions = { closeKeyboard();page=Page.EXTENSIONS;drawerScope.launch{drawerState.close()} },
-            onSettings = { closeKeyboard(); settingsSection = AgentSettingsSection.ROOT; page = Page.SETTINGS; drawerScope.launch { drawerState.close() } },continuous=true)
+            onSettings = { closeKeyboard(); settingsSection = AgentSettingsSection.ROOT; page = Page.SETTINGS; drawerScope.launch { drawerState.close() } },continuous=true,
+            buildLabel=remember{val info=packageManager.getPackageInfo(packageName,0); "Mimi "+info.versionName+" ("+info.longVersionCode+")"})
         }
       },
     ) {

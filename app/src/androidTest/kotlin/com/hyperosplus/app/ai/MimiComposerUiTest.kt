@@ -13,6 +13,14 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class MimiComposerUiTest {
   @get:Rule val compose=createComposeRule()
+  @Test fun liveHeaderShowsCallAndNotAttachment(){
+    compose.setContent{
+      MaterialTheme{AgentWebTopBar("Mimi",true,onMenu={},onSearch={},onCall={})}
+    }
+    compose.onNodeWithContentDescription("Gọi Mimi").assertIsDisplayed()
+    compose.onNodeWithContentDescription("Thư viện").assertDoesNotExist()
+    compose.onNodeWithContentDescription("Ảnh, tệp và âm thanh").assertDoesNotExist()
+  }
   @Test fun compactComposerKeepsMicAndSendSeparate(){
     var sent=""
     var mic=0

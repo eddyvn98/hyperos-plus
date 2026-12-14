@@ -323,7 +323,7 @@ internal fun AgentWebSidebar(
   searchHistory: suspend (String) -> Set<String> = { emptySet() },
   runningIds:Set<String> = emptySet(),
   onArtifacts:(()->Unit)?=null,
-  onExtensions:(()->Unit)?=null,continuous:Boolean=false,
+  onExtensions:(()->Unit)?=null,continuous:Boolean=false,buildLabel:String="",
 ) {
   if(continuous){
     Column(Modifier.fillMaxSize().padding(12.dp)){
@@ -333,6 +333,7 @@ internal fun AgentWebSidebar(
       onExtensions?.let{SidebarAction(Icons.Default.Settings,"MCP và kỹ năng",it)}
       Spacer(Modifier.weight(1f))
       SidebarAction(Icons.Default.Settings,"Cài đặt",onSettings)
+      if(buildLabel.isNotBlank())Text(buildLabel,Modifier.padding(start=16.dp,bottom=8.dp),style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
     }
     return
   }
