@@ -214,7 +214,7 @@ internal object DashScopeClient {
         "open_app" -> PhoneAction.OpenApp(field(args, "name", 100))
         "open_settings" -> PhoneAction.OpenSettings(field(args, "page", 40).takeIf { it in AiPolicy.settings } ?: invalid())
         "remind" -> {
-          val minutes = args.optInt("minutes", -1)
+          val minutes = args.opt("minutes") as? Int ?: invalid()
           val label = field(args, "label", 160)
           if (!AiPolicy.validReminder(minutes, label)) invalid()
           PhoneAction.Remind(minutes, label)
