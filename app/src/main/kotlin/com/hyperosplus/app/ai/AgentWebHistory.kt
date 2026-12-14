@@ -89,7 +89,7 @@ internal class AgentWebHistoryStore(context: Context) {
     val timelineChanges=kotlinx.coroutines.flow.MutableStateFlow(0L)
     val timelineInvalidations=kotlinx.coroutines.flow.MutableStateFlow(0L)
   }
-  private class Database(ctx:Context):SQLiteOpenHelper(ctx,"agent_sessions.db",null,14){
+  private class Database(ctx:Context):SQLiteOpenHelper(ctx,"agent_sessions.db",null,15){
     override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
     override fun onCreate(db:SQLiteDatabase){
       db.execSQL("CREATE TABLE sessions(id TEXT PRIMARY KEY,title TEXT NOT NULL,locked INTEGER NOT NULL,pinned INTEGER NOT NULL,updated INTEGER NOT NULL,draft TEXT NOT NULL,active_user TEXT NOT NULL,active_answer TEXT NOT NULL,digest_through INTEGER NOT NULL,digest_text TEXT NOT NULL,queued_text TEXT NOT NULL DEFAULT '[]')")
@@ -149,7 +149,9 @@ internal class AgentWebHistoryStore(context: Context) {
       db.execSQL("CREATE INDEX IF NOT EXISTS message_replies_target ON message_replies(target_owner)")
     }
     private fun createMessageExtras(db:SQLiteDatabase){
-      db.execSQL("CREATE TABLE IF NOT EXISTS message_flags(owner TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,pos INTEGER NOT NULL,role INTEGER NOT NULL,pinned INTEGER NOT NULL DEFAULT 0,reaction TEXT NOT NULL DEFAULT '',hidden INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(owner,pos,role))")
+      db.execSQL("CREATE TABLE IF NOT EXISTS message_flags(owner TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,pos INTEGER NOT NULL,role INTEGER NOT NULL,pinned INTEGER NOT NULL DEFAULT 0,reaction TEXT NOT NULL DEFAULT '',hidden INTEGER NOT NULL DEFAULT 0,deleted INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(owner,pos,role))")
+      val hasDeleted=db.rawQuery("PRAGMA table_info(message_flags)",null).use{c->var found=false;while(c.moveToNext())if(c.getString(1)=="deleted")found=true;found}
+      if(!hasDeleted)db.execSQL("ALTER TABLE message_flags ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0")
       db.execSQL("CREATE INDEX IF NOT EXISTS message_flags_pinned ON message_flags(pinned,hidden)")
       db.execSQL("CREATE TABLE IF NOT EXISTS message_media(owner TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,pos INTEGER NOT NULL,kind TEXT NOT NULL,name TEXT NOT NULL,mime TEXT NOT NULL,size INTEGER NOT NULL,PRIMARY KEY(owner,pos,kind))")
       db.execSQL("CREATE TABLE IF NOT EXISTS message_media_chunks(owner TEXT NOT NULL,pos INTEGER NOT NULL,kind TEXT NOT NULL,part INTEGER NOT NULL,data BLOB NOT NULL,PRIMARY KEY(owner,pos,kind,part),FOREIGN KEY(owner,pos,kind) REFERENCES message_media(owner,pos,kind) ON DELETE CASCADE)")
@@ -164,7 +166,7 @@ internal class AgentWebHistoryStore(context: Context) {
     private fun createResearch(db:SQLiteDatabase){db.execSQL("CREATE TABLE research_jobs(id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,question TEXT NOT NULL,model TEXT NOT NULL,stage TEXT NOT NULL,done INTEGER NOT NULL,total INTEGER NOT NULL,updated INTEGER NOT NULL,payload TEXT NOT NULL)")}
     private fun createRecall(db:SQLiteDatabase){db.execSQL("CREATE VIRTUAL TABLE recall_index USING fts4(session_id,position,terms,tokenize=unicode61)")}
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-      require(oldVersion in 1..13&&newVersion==14)
+      require(oldVersion in 1..14&&newVersion==15)
       if(oldVersion==1){createRecall(db);db.rawQuery("SELECT session_id,position,user_text,assistant_text FROM turns",null).use{c->while(c.moveToNext())index(db,c.getString(0),c.getInt(1),ChatTurn(c.getString(2),c.getString(3)))}}
       if(oldVersion<3)db.execSQL("ALTER TABLE sessions ADD COLUMN queued_text TEXT NOT NULL DEFAULT '[]'")
       if(oldVersion<4)createResearch(db)
@@ -348,7 +350,7 @@ internal class AgentWebHistoryStore(context: Context) {
   }
   private fun quote(db:SQLiteDatabase,ref:MimiMessageRef):MimiMessageQuote?{
     val body=if(ref.assistant)"CASE WHEN k.complete=1 THEN t.assistant_text ELSE s.active_answer END" else "CASE WHEN k.complete=1 THEN t.user_text ELSE s.active_user END"
-    val sql="SELECT "+body+" FROM message_events e JOIN timeline_keys k ON k.owner=e.owner AND k.pos=e.pos JOIN sessions s ON s.id=e.owner LEFT JOIN turns t ON t.session_id=e.owner AND t.position=e.pos WHERE e.owner=? AND e.pos=? AND e.role=?"
+    val sql="SELECT "+body+" FROM message_events e JOIN timeline_keys k ON k.owner=e.owner AND k.pos=e.pos JOIN sessions s ON s.id=e.owner LEFT JOIN turns t ON t.session_id=e.owner AND t.position=e.pos WHERE e.owner=? AND e.pos=? AND e.role=? AND NOT EXISTS(SELECT 1 FROM message_flags f WHERE f.owner=e.owner AND f.pos=e.pos AND f.role=e.role AND f.deleted=1)"
     return db.rawQuery(sql,arrayOf(ref.owner,ref.position.toString(),if(ref.assistant)"1" else "0")).use{cursor->
       if(cursor.moveToFirst())cursor.getString(0)?.let{MimiMessageQuote(ref,if(ref.assistant)RichResponse.plain(it)else it)}else null
     }
@@ -365,7 +367,7 @@ internal class AgentWebHistoryStore(context: Context) {
     try{
       for(ref in refs.distinct()){
         val keys=arrayOf(ref.owner,ref.position.toString(),if(ref.assistant)"1" else "0")
-        val exists=database.rawQuery("SELECT 1 FROM message_events e JOIN timeline_keys k ON k.owner=e.owner AND k.pos=e.pos WHERE e.owner=? AND e.pos=? AND e.role=? AND k.complete=1",keys).use{it.moveToFirst()}
+        val exists=database.rawQuery("SELECT 1 FROM message_events e JOIN timeline_keys k ON k.owner=e.owner AND k.pos=e.pos WHERE e.owner=? AND e.pos=? AND e.role=? AND k.complete=1 AND NOT EXISTS(SELECT 1 FROM message_flags f WHERE f.owner=e.owner AND f.pos=e.pos AND f.role=e.role AND f.deleted=1)",keys).use{it.moveToFirst()}
         if(!exists)continue
         database.execSQL("INSERT OR IGNORE INTO message_flags(owner,pos,role) VALUES(?,?,?)",keys)
         val values=ContentValues().apply{
@@ -379,6 +381,47 @@ internal class AgentWebHistoryStore(context: Context) {
     }finally{database.endTransaction()}
     if(hidden!=null||pinned!=null)timelineInvalidations.value=timelineInvalidations.value+1
     timelineChanges.value=timelineChanges.value+1
+  }
+  suspend fun redactMessages(refs:List<MimiMessageRef>):Set<String> = mutex.withLock{
+    val database=db();val owners=linkedSetOf<String>()
+    database.beginTransaction()
+    try{
+      for(ref in refs.distinct()){
+        val turnKeys=arrayOf(ref.owner,ref.position.toString())
+        val keys=turnKeys+arrayOf(if(ref.assistant)"1" else "0")
+        check(!database.rawQuery("SELECT 1 FROM task_journal WHERE owner=? LIMIT 1",arrayOf(ref.owner)).use{it.moveToFirst()}){"Pending work"}
+        val old=database.rawQuery("SELECT user_text,assistant_text,web_query FROM turns WHERE session_id=? AND position=?",turnKeys).use{c->if(c.moveToFirst())ChatTurn(c.getString(0),c.getString(1),c.getString(2))else null}?:continue
+        if(database.rawQuery("SELECT deleted FROM message_flags WHERE owner=? AND pos=? AND role=?",keys).use{it.moveToFirst()&&it.getInt(0)==1})continue
+        val field=if(ref.assistant)"assistant_text"else "user_text"
+        database.update("turns",ContentValues().apply{put(field,MimiMessagePolicy.DELETED);put("web_query","")},"session_id=? AND position=?",turnKeys)
+        val last=database.rawQuery("SELECT MAX(position) FROM turns WHERE session_id=?",arrayOf(ref.owner)).use{it.moveToFirst();it.getInt(0)}
+        if(last==ref.position){
+          val active=if(ref.assistant)"active_answer"else "active_user"
+          database.update("sessions",ContentValues().apply{put(active,MimiMessagePolicy.DELETED)},"id=? AND active_user=? AND active_answer=?",arrayOf(ref.owner,old.user,old.assistant))
+          refreshPending(database,ref.owner)
+        }
+        database.update("sessions",ContentValues().apply{put("digest_through",0);put("digest_text","")},"id=?",arrayOf(ref.owner))
+        database.delete("recall_index","session_id=? AND CAST(position AS INTEGER)=?",turnKeys)
+        database.delete("semantic_recall","session_id=? AND position=?",turnKeys)
+        database.delete("interactive_state","owner=? AND position=?",turnKeys)
+        database.delete("work_activity","owner=? AND pos=?",turnKeys)
+        database.delete("message_replies","target_owner=? AND target_pos=? AND target_role=?",keys)
+        if(!ref.assistant){
+          database.delete("message_media","owner=? AND pos=?",turnKeys)
+          database.delete("message_replies","owner=?",arrayOf(ref.owner))
+          database.delete("work_links","owner=?",arrayOf(ref.owner))
+        }
+        database.delete("research_jobs","owner=?",arrayOf(ref.owner))
+        database.delete("research_recipes","owner=?",arrayOf(ref.owner))
+        database.execSQL("INSERT OR IGNORE INTO message_flags(owner,pos,role) VALUES(?,?,?)",keys)
+        database.update("message_flags",ContentValues().apply{put("deleted",1);put("hidden",1);put("pinned",0);put("reaction","")},"owner=? AND pos=? AND role=?",keys)
+        owners.add(ref.owner)
+      }
+      if(owners.isNotEmpty())database.delete("meta","name IN ('timeline_digest','timeline_through')",null)
+      database.setTransactionSuccessful()
+    }finally{database.endTransaction()}
+    if(owners.isNotEmpty()){timelineInvalidations.value=timelineInvalidations.value+1;timelineChanges.value=timelineChanges.value+1}
+    owners
   }
   private fun saveMedia(db:SQLiteDatabase,owner:String,pos:Int,media:List<MimiMedia>){
     for(m in media.distinctBy{it.kind}){
@@ -410,7 +453,7 @@ internal class AgentWebHistoryStore(context: Context) {
   }
   suspend fun hiddenMessages():List<MimiMessageQuote> = mutex.withLock{
     val database=db()
-    val refs=database.rawQuery("SELECT owner,pos,role FROM message_flags WHERE hidden=1 ORDER BY owner DESC,pos DESC LIMIT 100",null).use{c->buildList{while(c.moveToNext())add(MimiMessageRef(c.getString(0),c.getInt(1),c.getInt(2)!=0))}}
+    val refs=database.rawQuery("SELECT owner,pos,role FROM message_flags WHERE hidden=1 AND deleted=0 ORDER BY owner DESC,pos DESC LIMIT 100",null).use{c->buildList{while(c.moveToNext())add(MimiMessageRef(c.getString(0),c.getInt(1),c.getInt(2)!=0))}}
     refs.mapNotNull{quote(database,it)}
   }
   suspend fun replyQuote(owner:String):MimiMessageQuote?=mutex.withLock{

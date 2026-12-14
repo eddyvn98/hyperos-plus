@@ -15,7 +15,7 @@ internal object SessionRecall {
   fun terms(value:String):Set<String> = Regex("[\\p{L}\\p{N}][\\p{L}\\p{N}_-]*").findAll(normalize(value))
     .map{it.value}.filter{it.length in 2..100&&it !in stop}.toSet()
   fun indexText(turn:ChatTurn)=normalize(turn.user+"\n"+turn.assistant)
-  fun searchable(turn:ChatTurn)=!secret.containsMatchIn(turn.user)&&!secret.containsMatchIn(turn.assistant)
+  fun searchable(turn:ChatTurn)=turn.user!=MimiMessagePolicy.DELETED&&turn.assistant!=MimiMessagePolicy.DELETED&&!secret.containsMatchIn(turn.user)&&!secret.containsMatchIn(turn.assistant)
   fun queryTerms(query:String,current:List<ChatTurn>):List<String>{
     val direct=terms(query)
     val terms=if(direct.isEmpty()&&explicit(query))terms(current.lastOrNull()?.user.orEmpty()) else direct

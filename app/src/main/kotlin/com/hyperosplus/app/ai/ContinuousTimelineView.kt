@@ -32,7 +32,7 @@ import java.time.format.DateTimeFormatter
   onOlder:()->Unit,onCopy:(String)->Unit,onExport:(String)->Unit,onFollowUp:(TimelineMessage,String)->Unit,
   onStop:(String)->Unit,onActivity:()->Unit,onRetrySave:()->Unit,onShare:(String)->Unit,onReuse:(String)->Unit,onDelete:(TimelineMessage)->Unit,
   durableKeys:Set<String>,durableRevision:Long,jumpTarget:MimiMessageRef?,jumpRequest:Int,
-  historicalWindow:Boolean,onLatest:()->Unit,onJumpHistory:(MimiMessageRef)->Unit,onHide:(List<MimiMessageRef>)->Unit,onMedia:(MimiMediaInfo)->Unit
+  historicalWindow:Boolean,onLatest:()->Unit,onJumpHistory:(MimiMessageRef)->Unit,onHide:(List<MimiMessageRef>)->Unit,onMedia:(MimiMediaInfo)->Unit,onRedact:(List<MimiMessageRef>)->Unit
 ){
   val listState=rememberLazyListState()
   val scope=rememberCoroutineScope()
@@ -73,11 +73,12 @@ import java.time.format.DateTimeFormatter
       quoteUnavailable=missingQuote==null
     }
   }
-  LaunchedEffect(jumpRequest){if(jumpRequest>0)jumpTarget?.let{jump(it)}}
+  LaunchedEffect(jumpRequest){if(jumpRequest>0&&!historicalWindow)jumpTarget?.let{jump(it)}}
   LaunchedEffect(jumpRequest,reversed.firstOrNull()?.key){val target=jumpTarget;if(jumpRequest>0&&target!=null&&historicalWindow&&reversed.any{it.key==target.key})jump(target)}
   if(messages.isEmpty()){
     Box(modifier.fillMaxWidth(),contentAlignment=Alignment.Center){
       if(loading)CircularProgressIndicator(Modifier.size(24.dp))
+      else if(historicalWindow)Column(horizontalAlignment=Alignment.CenterHorizontally){Text("Không có tin nhắn trong trang này.");TextButton(onClick=onLatest){Text("Về mới nhất")}}
       else if(query.isNotBlank())Text("Không tìm thấy tin nhắn.")
       else AgentWebEmptyState()
     }
@@ -87,7 +88,7 @@ import java.time.format.DateTimeFormatter
   if(selectionMode)Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
     Text("Đã chọn "+selected.size,Modifier.weight(1f).padding(8.dp))
     TextButton(enabled=selected.isNotEmpty(),onClick={val text=messages.filter{it.ref in selected}.joinToString("\n\n"){if(it.assistant)RichResponse.plain(it.row.answer)else it.row.user};onCopy(text);selectionMode=false;selected=emptySet()}){Text("Chép")}
-    TextButton(enabled=selected.isNotEmpty(),onClick={onHide(selected.toList());selectionMode=false;selected=emptySet()}){Text("Ẩn")}
+    TextButton(enabled=selected.isNotEmpty(),onClick={onRedact(selected.toList());selectionMode=false;selected=emptySet()}){Text("Xóa")}
     TextButton(onClick={selectionMode=false;selected=emptySet()}){Text("Hủy")}
   }
   Box(Modifier.weight(1f).fillMaxWidth()){
@@ -205,6 +206,7 @@ import java.time.format.DateTimeFormatter
                 MimiMessagePolicy.reactions.forEach{emoji->DropdownMenuItem(text={Text(emoji)},onClick={menu=false;flag(reaction=if(flags.reaction==emoji)""else emoji)})}
                 DropdownMenuItem(text={Text("Chọn nhiều")},onClick={menu=false;selectionMode=true;selected=setOf(message.ref)})
                 DropdownMenuItem(text={Text("Ẩn tin này")},onClick={menu=false;onHide(listOf(message.ref))})
+                if(run==null)DropdownMenuItem(text={Text("Xóa tin này")},onClick={menu=false;onRedact(listOf(message.ref))})
               }
               if(row.complete&&!unsaved&&run==null&&ContinuousTimeline.isWork(row.owner)&&row.position==0)
                 DropdownMenuItem(text={Text("Xóa lượt chat")},onClick={menu=false;onDelete(message)})

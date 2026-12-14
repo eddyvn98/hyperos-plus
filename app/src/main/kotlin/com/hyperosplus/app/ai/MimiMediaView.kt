@@ -50,7 +50,7 @@ import kotlinx.coroutines.delay
   },confirmButton={TextButton(enabled=bytes!=null,onClick=onSave){Text("Lưu tệp")}},dismissButton={Row{TextButton(enabled=bytes!=null,onClick=onReuse){Text("Dùng lại")};TextButton(onClick=onClose){Text("Đóng")}}})
 }
 
-@Composable private fun MimiVoicePlayer(bytes:ByteArray){
+@Composable internal fun MimiVoicePlayer(bytes:ByteArray){
   val context=LocalContext.current
   var player by remember(bytes){mutableStateOf<MediaPlayer?>(null)}
   var playing by remember(bytes){mutableStateOf(false)}

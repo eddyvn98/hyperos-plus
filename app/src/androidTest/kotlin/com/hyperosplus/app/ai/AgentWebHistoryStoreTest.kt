@@ -253,6 +253,21 @@ class AgentWebHistoryStoreTest {
       assertEquals(1,store.timelineMessagesPage(query="late result").size)
     }finally{store.close()}
   }
+  @Test fun redactOneRoleKeepsOtherRoleAndPreventsRestore()=runBlocking{
+    val store=AgentWebHistoryStore(context)
+    val owner=ContinuousTimeline.owner()
+    val ref=MimiMessageRef(owner,0,false)
+    try{
+      store.upsert(AgentWebConversation(id=owner,turns=listOf(ChatTurn("secret request","answer")),activeUser="secret request",activeAnswer="answer"))
+      assertEquals(setOf(owner),store.redactMessages(listOf(ref)))
+      assertEquals("answer",store.timelineMessagesPage().single().row.answer)
+      assertEquals(null,store.messageQuote(ref))
+      assertTrue(store.timelineMessagesPage(query="secret request").isEmpty())
+      store.setMessageFlags(listOf(ref),hidden=false)
+      assertEquals(1,store.timelineMessagesPage().size)
+      assertEquals(MimiMessagePolicy.DELETED,store.get(owner)?.turns?.single()?.user)
+    }finally{store.close()}
+  }
   @Test fun mediaChunksRoundTripAndCascade()=runBlocking{
     val store=AgentWebHistoryStore(context)
     val owner=ContinuousTimeline.owner()

@@ -158,6 +158,7 @@ class AssistantActivity : ComponentActivity() {
   private var mediaPreview by mutableStateOf<MimiMediaInfo?>(null)
   private var draftVoice by mutableStateOf<ByteArray?>(null)
   private var hiddenConfirm by mutableStateOf<List<MimiMessageRef>>(emptyList())
+  private var redactConfirm by mutableStateOf<List<MimiMessageRef>>(emptyList())
   private var jumpTarget by mutableStateOf<MimiMessageRef?>(null)
   private var jumpRequest by mutableStateOf(0)
   private var focusRequest by mutableStateOf(0)
@@ -1043,15 +1044,17 @@ class AssistantActivity : ComponentActivity() {
     }
   }
 
-  private fun transcribe() {
+  private fun transcribe(sendNow:Boolean=false) {
     val clip = audio ?: return
     val cfg = config() ?: return
     startWork(allowParallel=true) {
       val reply = DashScopeClient.transcribe(cfg, clip)
+      val immediate=sendNow&&prompt.isBlank()&&attachmentLabel.isBlank()&&reply.text.isNotBlank()
       prompt = listOf(prompt.trim(),reply.text.trim()).filter{it.isNotBlank()}.joinToString(" ").take(AiPolicy.MAX_TEXT)
       tokens = reply.tokens
       draftVoice=clip;audio = null
       status = "Đã nhận dạng. Bản ghi sẽ đi kèm khi gửi; có thể bỏ bản ghi."
+      if(immediate)enqueueChat(prompt,cfg)
     }
   }
 
@@ -1148,6 +1151,19 @@ class AssistantActivity : ComponentActivity() {
     val text=pendingExport;pendingExport=null
     if(uri!=null&&text!=null)lifecycleScope.launch{
       status=try{withContext(Dispatchers.IO){contentResolver.openOutputStream(uri)?.use{ResponsePdf.write(text,it)}?:error("output")};"Đã xuất PDF."}catch(e:CancellationException){throw e}catch(_:Exception){"Không xuất được PDF."}
+    }
+  }
+  private fun redactSelected(refs:List<MimiMessageRef>){
+    if(refs.any{it.owner in conversationRuns||it.owner in AgentBackground.unsaved}||busy||recording||captureRunning||capturePending||AgentSession.running.value){status="Dừng công việc liên quan trước khi xóa.";return}
+    changeHistory{
+      saveLocked();memoryJob?.cancel();AgentBackground.cancelMemory()
+      val owners=withContext(Dispatchers.IO){agentWebStore.redactMessages(refs)}
+      var allMemoryRemoved=true
+      for(owner in owners){try{MemoryEngine.removeSource(this@AssistantActivity,"chat:$owner")}catch(e:CancellationException){throw e}catch(_:Exception){allMemoryRemoved=false}}
+      if(activeConversationId in owners)withContext(Dispatchers.IO){agentWebStore.get(activeConversationId)}?.let{saved->history=saved.turns;lastUser=saved.activeUser;answer=saved.activeAnswer;sessionDigest=saved.digest;lastSavedSession=saved}
+      if(refs.any{it==replyQuote?.ref})clearReply()
+      resetTimelineWindow();refreshResearchJobs()
+      status=if(allMemoryRemoved)"Đã xóa tin đã chọn."else "Đã xóa tin; chưa xóa được toàn bộ ký ức liên quan."
     }
   }
   private fun resetTimelineWindow(){historicalWindow=false;windowAnchor=null;timelineMessages=emptyList();timelineCursor=null;timelineHasMore=true;timelineEpoch++}
@@ -1586,7 +1602,7 @@ class AssistantActivity : ComponentActivity() {
             },onStop={AgentBackground.stop(it)},onActivity={page=Page.AUTOMATION},onRetrySave={AgentBackground.retryUnsaved()},
             onShare=::shareMessage,onReuse={reuseMessage=it},onDelete={deleteMessage=it},
             durableKeys=storedKeys,durableRevision=durableTimelineChanges,jumpTarget=jumpTarget,jumpRequest=jumpRequest,
-            historicalWindow=historicalWindow||pinnedOnly||timelineQuery.isNotBlank(),onLatest={timelineSearching=false;timelineQuery="";pinnedOnly=false;resetTimelineWindow()},onJumpHistory=::openMessageHistory,onHide={hiddenConfirm=it},onMedia={mediaPreview=it})
+            historicalWindow=historicalWindow||pinnedOnly||timelineQuery.isNotBlank(),onLatest={timelineSearching=false;timelineQuery="";pinnedOnly=false;resetTimelineWindow()},onJumpHistory=::openMessageHistory,onHide={hiddenConfirm=it},onMedia={mediaPreview=it},onRedact={redactConfirm=it})
           // Only required device approval and exclusive local operations remain outside the timeline.
           if(advancedComputer?.phase=="running"||readTask?.phase in setOf("running","paused","review")||agentRunning||mediaTask?.phase=="running"||pendingPlan.isNotEmpty()||replaceTextAllowed&&answer.isNotBlank()){
             Column(Modifier.fillMaxWidth().heightIn(max=220.dp).verticalScroll(rememberScrollState()).padding(horizontal=12.dp)){
@@ -1906,13 +1922,14 @@ class AssistantActivity : ComponentActivity() {
       }
     }
     }
-    if(libraryOpen)MimiLibraryDialog(agentWebStore,durableTimelineChanges,onClose={libraryOpen=false},onOpen={mediaPreview=it},onJump={libraryOpen=false;openMessageHistory(MimiMessageRef(it.owner,it.position,false))})
+    if(libraryOpen&&mediaPreview==null)MimiLibraryDialog(agentWebStore,durableTimelineChanges,onClose={libraryOpen=false},onOpen={mediaPreview=it},onJump={libraryOpen=false;openMessageHistory(MimiMessageRef(it.owner,it.position,false))})
     mediaPreview?.let{info->MimiMediaDialog(info,agentWebStore,onClose={mediaPreview=null},onSave={pendingMediaExport=info;mediaExport.launch(info.name)},onReuse={reuseMedia(info)})}
     if(hiddenOpen)MimiHiddenDialog(agentWebStore,durableTimelineChanges,onClose={hiddenOpen=false})
     if(hiddenConfirm.isNotEmpty())AlertDialog(onDismissRequest={hiddenConfirm=emptyList()},title={Text("Ẩn tin nhắn?")},text={Text("Chỉ ẩn khỏi giao diện. Nội dung vẫn nằm trong lịch sử và bộ nhớ AI. Có thể hiện lại trong Tìm kiếm > Tin đã ẩn.")},confirmButton={TextButton(onClick={val refs=hiddenConfirm;hiddenConfirm=emptyList();lifecycleScope.launch{try{withContext(Dispatchers.IO){agentWebStore.setMessageFlags(refs,hidden=true)}}catch(e:CancellationException){throw e}catch(_:Exception){status="Không ẩn được tin nhắn."}}}){Text("Ẩn")}},dismissButton={TextButton(onClick={hiddenConfirm=emptyList()}){Text("Hủy")}})
-    if(voiceConsent&&audio!=null)AlertDialog(onDismissRequest={voiceConsent=false;audio=null},title={Text("Chuyển giọng nói thành văn bản?")},
-      text={Text("Gửi đoạn ghi âm tới DashScope. Bạn kiểm tra bản chép trước khi gửi chat.")},
-      confirmButton={TextButton(onClick={voiceConsent=false;transcribe()}){Text("Chuyển")}},dismissButton={TextButton(onClick={voiceConsent=false;audio=null}){Text("Hủy")}})
+    if(redactConfirm.isNotEmpty())AlertDialog(onDismissRequest={redactConfirm=emptyList()},title={Text("Xóa vĩnh viễn tin nhắn?")},text={Text("Xóa nội dung đã chọn khỏi lịch sử, tìm kiếm và ký ức liên quan trên máy. Tin nhắn còn lại, bản sao đã xuất và nội dung đã gửi tới API không bị thu hồi.")},confirmButton={TextButton(onClick={val refs=redactConfirm;redactConfirm=emptyList();redactSelected(refs)}){Text("Xóa")}},dismissButton={TextButton(onClick={redactConfirm=emptyList()}){Text("Hủy")}})
+    if(voiceConsent&&audio!=null)AlertDialog(onDismissRequest={voiceConsent=false;audio=null},title={Text("Tin nhắn thoại")},text={
+      Column{audio?.let{MimiVoicePlayer(it)};Text("Gửi bản ghi tới DashScope để chuyển thành văn bản. Có thể xem lại bản chép trước hoặc gửi trực tiếp nếu ô nhập trống.")}
+    },confirmButton={TextButton(onClick={voiceConsent=false;transcribe(true)}){Text("Gửi thoại")}},dismissButton={Row{TextButton(onClick={voiceConsent=false;transcribe()}){Text("Xem bản chép")};TextButton(onClick={voiceConsent=false;audio=null}){Text("Hủy")}}})
     if(attachmentPreview&&attachmentLabel.isNotBlank())AlertDialog(onDismissRequest={attachmentPreview=false},title={Text(attachmentLabel)},
       text={Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
         image?.let{bytes->val preview=remember(bytes){BitmapFactory.decodeByteArray(bytes,0,bytes.size)?.asImageBitmap()};if(preview!=null)Image(preview,null,Modifier.fillMaxWidth().heightIn(max=280.dp),contentScale=ContentScale.Fit)}
