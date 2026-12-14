@@ -11,6 +11,19 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class MimiAttachmentSheetUiTest{
   @get:Rule val compose=createComposeRule()
+  @Test fun dragFromGalleryOrFileAreaResizesPanel(){
+    compose.setContent{MaterialTheme{
+      MimiAttachmentSheet(true,true,true,0,onPermission={},onCamera={},onSystemGallery={},onSystemFiles={},onSelect={},onDismiss={},liveCamera=false)
+    }}
+    compose.onNodeWithTag("attachment-gallery-grid").performTouchInput{swipeUp(durationMillis=120)}
+    compose.onNodeWithContentDescription("Thu gọn").assertIsDisplayed()
+    compose.onNodeWithTag("attachment-header").performTouchInput{swipeDown(durationMillis=100)}
+    compose.onNodeWithContentDescription("Mở toàn màn hình").assertIsDisplayed()
+    compose.onNodeWithText("Files").performClick()
+    compose.onNodeWithTag("attachment-file-list").performTouchInput{swipeUp(durationMillis=120)}
+    compose.onNodeWithContentDescription("Thu gọn").assertIsDisplayed()
+    compose.onNodeWithTag("attachment-tabs").assertIsDisplayed()
+  }
   @Test fun footerVisibleAtBothHeights(){
     compose.setContent{MaterialTheme{
       MimiAttachmentSheet(true,true,true,0,onPermission={},onCamera={},onSystemGallery={},onSystemFiles={},onSelect={},onDismiss={},liveCamera=false)

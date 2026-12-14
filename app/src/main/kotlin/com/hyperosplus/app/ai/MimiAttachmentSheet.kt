@@ -83,12 +83,11 @@ internal object MimiRecents{
   val heightPx=with(density){availableHeight.toPx()}.coerceAtLeast(1f)
   fun resize(delta:Float):Float{
     val old=heightFraction
-    heightFraction=(old-delta/heightPx).coerceIn(.30f,.96f)
+    heightFraction=(old-delta/heightPx).coerceIn(.53f,.96f)
     return (old-heightFraction)*heightPx
   }
   fun settle(velocity:Float){
     heightFraction=when{
-      heightFraction<.40f->.53f
       velocity< -650f->.96f
       velocity>650f->.53f
       heightFraction>.745f->.96f
@@ -141,7 +140,7 @@ internal object MimiRecents{
       Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(heightFraction).testTag("attachment-sheet").nestedScroll(nested).draggable(drag,Orientation.Vertical,onDragStopped={velocity->settle(velocity)}),shape=androidx.compose.foundation.shape.RoundedCornerShape(topStart=24.dp,topEnd=24.dp)){
         Column(Modifier.fillMaxSize().padding(bottom=8.dp)){
           Box(Modifier.fillMaxWidth().height(28.dp),contentAlignment=Alignment.Center){Box(Modifier.width(36.dp).height(4.dp).background(MaterialTheme.colorScheme.outlineVariant,androidx.compose.foundation.shape.CircleShape))}
-      Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
+      Row(Modifier.fillMaxWidth().padding(horizontal=12.dp).testTag("attachment-header"),verticalAlignment=Alignment.CenterVertically){
         Text(if(files)"Chọn file" else "Bộ sưu tập",Modifier.weight(1f),style=MaterialTheme.typography.titleLarge)
         if(!files)IconButton(enabled=canMedia,onClick=onSystemGallery){Icon(Icons.Default.PhotoLibrary,"Mở bộ sưu tập hệ thống")}
         IconButton(onClick={heightFraction=if(expanded).53f else .96f}){Icon(if(expanded)Icons.Default.ExpandMore else Icons.Default.ExpandLess,if(expanded)"Thu gọn" else "Mở toàn màn hình")}
@@ -160,7 +159,7 @@ internal object MimiRecents{
         LazyVerticalGrid(columns=GridCells.Fixed(3),state=grid,modifier=Modifier.weight(1f).testTag("attachment-gallery-grid"),horizontalArrangement=Arrangement.spacedBy(2.dp),verticalArrangement=Arrangement.spacedBy(2.dp)){
           item{MimiCameraTile(canMedia,liveCamera,onCamera)}
           items(data,key={it.uri.toString()}){item->MimiRecentPhoto(item,selected.indexOfFirst{it.uri==item.uri}+1){toggle(item)}}
-          if(data.isEmpty()&&!loading)item(span={GridItemSpan(maxLineSpan)}){Column(Modifier.padding(12.dp)){Text("Cho phép xem ảnh gần đây hoặc chọn trực tiếp từ bộ sưu tập.");TextButton(onClick=onPermission,enabled=canMedia){Text("Cho phép xem ảnh")};TextButton(onClick=onSystemGallery,enabled=canMedia){Text("Mở bộ sưu tập")}}}
+          if(data.isEmpty()&&!loading)item(span={GridItemSpan(maxLineSpan)}){Column(Modifier.padding(12.dp)){Text("Cho phép xem ảnh gần đây hoặc chọn trực tiếp từ bộ sưu tập.");TextButton(onClick=onPermission,enabled=canMedia){Text("Cho phép xem ảnh")}}}
           if(loading)item(span={GridItemSpan(maxLineSpan)}){LinearProgressIndicator(Modifier.fillMaxWidth())}
         }
       }

@@ -2410,7 +2410,7 @@ class AssistantActivity : ComponentActivity() {
       }}){Text("Xóa")}},dismissButton={TextButton(onClick={deleteMessage=null}){Text("Hủy")}})}
     if(attachmentMenu)MimiAttachmentSheet(canMedia=enabled&&skillEnabled(Mode.SCREEN),canFiles=enabled&&(skillEnabled(Mode.SCREEN)||skillEnabled(Mode.TEXT)),canDocuments=enabled&&skillEnabled(Mode.TEXT),permissionRevision=recentPermissionRevision,
       onPermission={recentPermissions.launch(arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manifest.permission.READ_MEDIA_VIDEO))},
-      onCamera={attachmentMenu=false;lifecycleScope.launch{delay(200);openCamera()}},onSystemGallery={attachmentMenu=false;imagePicker.launch("image/*")},
+      onCamera={attachmentMenu=false;lifecycleScope.launch{delay(200);if(!attachmentMenu&&lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))openCamera()}},onSystemGallery={attachmentMenu=false;imagePicker.launch("image/*")},
       onSystemFiles={attachmentMenu=false;val types=(if(skillEnabled(Mode.TEXT))AttachmentReader.documentTypes.toList()else emptyList())+(if(skillEnabled(Mode.SCREEN))listOf("application/pdf","video/mp4","image/*")else emptyList());unifiedFilePicker.launch(types.toTypedArray())},
       onSelect={attachmentMenu=false;importRecentItems(it)},onDismiss={attachmentMenu=false})
     if (settingsStartMenu && page == Page.SETTINGS) AgentSelectionSheet("Màn hình khởi động",
