@@ -54,6 +54,17 @@ class MimiVoiceProtocolTest{
     assertEquals(speaker,MimiLiveCall.routeType(listOf(speaker,bt),true))
     assertEquals(speaker,MimiLiveCall.routeType(listOf(speaker,earpiece),false))
   }
+  @Test fun voiceAndSpeedPreferencesAreValidated(){
+    assertEquals(2f,MimiVoicePreferences.DEFAULT_SPEED)
+    assertEquals(2f,MimiVoicePreferences.speed(Float.NaN))
+    assertEquals(1.25f,MimiVoicePreferences.speed(1.25f))
+    assertEquals("Tina",MimiVoicePreferences.voice("unsupported"))
+    val old=MimiLiveCall.session("Mimi","qwen3.5-omni-flash-realtime","Hana")
+    assertEquals("Hana",old.getString("voice"))
+    val modern=MimiLiveCall.session("Mimi",MimiLiveCall.MODEL,"Andre")
+    assertEquals("Andre",modern.getJSONObject("audio").getJSONObject("output").getString("voice"))
+    assertEquals(2f,MimiCallControl().playbackSpeed.get())
+  }
   @Test fun responseExtractsTranscriptOnlyFromMessageItems(){
     val response=JSONObject("""{"output":[{"type":"function_call","arguments":"ignore"},{"type":"message","content":[{"type":"audio","transcript":"Xin chào"},{"type":"text","text":"Xin chào"}]}]}""")
     assertEquals("Xin chào",MimiLiveCall.responseText(response))

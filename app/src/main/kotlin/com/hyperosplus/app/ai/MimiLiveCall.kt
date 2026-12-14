@@ -6,6 +6,8 @@ import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
+import android.media.PlaybackParams
+import java.util.concurrent.atomic.AtomicReference
 import android.util.Base64
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
@@ -17,7 +19,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
 
-internal class MimiCallControl{
+internal class MimiCallControl(val voice:String=MimiVoicePreferences.DEFAULT_VOICE,speed:Float=MimiVoicePreferences.DEFAULT_SPEED){
+  val playbackSpeed=AtomicReference(MimiVoicePreferences.speed(speed))
   val capture=VoiceCapture()
   val muted=AtomicBoolean(false)
   val speaker=AtomicBoolean(false)
@@ -34,15 +37,31 @@ internal class MimiCallPlayback:AutoCloseable{
     .setTransferMode(AudioTrack.MODE_STREAM).build()
   private var generation=0L
   private var closed=false
+  private var requested=Float.NaN
+  private var applied=1f
+  @Synchronized fun speed()=applied
   init{if(track.state!=AudioTrack.STATE_INITIALIZED){track.release();throw AiFailure("Không khởi tạo được loa.")}}
   @Synchronized fun generation()=generation
   @Synchronized fun interrupt(){
     generation++
     if(!closed){runCatching{track.pause()};runCatching{track.flush()}}
   }
-  @Synchronized fun write(epoch:Long,bytes:ByteArray,offset:Int):Int{
+  @Synchronized fun write(epoch:Long,bytes:ByteArray,offset:Int,speed:Float):Int{
     if(closed||epoch!=generation)return -1
+    val next=MimiVoicePreferences.speed(speed)
     if(track.playState!=AudioTrack.PLAYSTATE_PLAYING)track.play()
+    if(requested!=next){
+      requested=next
+      applied=try{
+        track.playbackParams=PlaybackParams().setSpeed(next).setPitch(1f).setAudioFallbackMode(PlaybackParams.AUDIO_FALLBACK_MODE_FAIL)
+        track.playbackParams.speed
+      }catch(_:IllegalArgumentException){
+        runCatching{track.playbackParams=PlaybackParams().setSpeed(1f).setPitch(1f)}
+        runCatching{track.playbackParams.speed}.getOrDefault(1f)
+      }catch(_:IllegalStateException){
+        runCatching{track.playbackParams.speed}.getOrDefault(1f)
+      }
+    }
     val written=track.write(bytes,offset,bytes.size-offset,AudioTrack.WRITE_NON_BLOCKING)
     if(written<0)throw AiFailure("Không phát được âm thanh cuộc gọi ("+written+").")
     return written
@@ -52,19 +71,19 @@ internal class MimiCallPlayback:AutoCloseable{
 internal data class MimiCallTurn(val owner:String,val user:String,val assistant:String)
 internal object MimiLiveCall{
   const val MODEL="qwen3.8-omni-flash-realtime"
-  fun session(instructions:String,model:String=MODEL):JSONObject{
+  fun session(instructions:String,model:String=MODEL,voice:String=MimiVoicePreferences.DEFAULT_VOICE):JSONObject{
     val modern=model==MODEL
     val vad=if(modern) "semantic_vad_ec" else "server_vad"
     val detection=JSONObject().put("type",vad)
     if(!modern)detection.put("threshold",0.35).put("silence_duration_ms",700)
     val session=JSONObject().put("modalities",JSONArray().put("text").put("audio"))
-      .put("voice","Tina")
+      .put("voice",MimiVoicePreferences.voice(voice))
       .put("input_audio_transcription",JSONObject().put("model","qwen3-asr-flash-realtime"))
       .put("instructions",(instructions.take(22000)+"\nKhi cuộc gọi vừa kết nối và chưa có lời người dùng, chủ động chào một câu ngắn bằng tiếng Việt, như: Mimi đây, bạn muốn nói chuyện gì? Sau đó đối thoại tự nhiên, phản hồi mỗi lượt nói, không đọc định dạng Markdown.").take(24000))
       .put("turn_detection",detection)
     if(modern){
       session.put("audio",JSONObject().put("input",JSONObject().put("format",JSONObject().put("type","pcm").put("sample_rate",16000)))
-        .put("output",JSONObject().put("format",JSONObject().put("type","pcm").put("sample_rate",24000))))
+        .put("output",JSONObject().put("voice",MimiVoicePreferences.voice(voice)).put("format",JSONObject().put("type","pcm").put("sample_rate",24000))))
     }else{
       // Omni 3.5's documented legacy PCM fields fix input to 16 kHz and output to 24 kHz.
       session.put("input_audio_format","pcm").put("output_audio_format","pcm")
@@ -118,7 +137,7 @@ internal object MimiLiveCall{
     return text.joinToString("\n").take(AiPolicy.MAX_TEXT)
   }
   suspend fun run(context:Context,config:AiConfig,workspace:String,instructions:String,control:MimiCallControl,
-    onStatus:(String)->Unit,onUser:(String)->Unit,onFinalUser:(String)->Unit,onAssistant:(String)->Unit,onTurn:suspend (MimiCallTurn)->Unit)=MimiVoiceEngine.exclusive{
+    onStatus:(String)->Unit,onUser:(String)->Unit,onFinalUser:(String)->Unit,onAssistant:(String)->Unit,onPlaybackSpeed:(Float)->Unit={},onTurn:suspend (MimiCallTurn)->Unit)=MimiVoiceEngine.exclusive{
     coroutineScope{
       val model=MimiVoiceEngine.callModel(config.endpoint,workspace)
       val url=MimiVoiceEngine.endpoint(config,workspace,model)
@@ -145,7 +164,7 @@ internal object MimiLiveCall{
         val playback=MimiCallPlayback();player=playback
         val ws=MimiVoiceEngine.client.newWebSocket(Request.Builder().url(url).header("Authorization","Bearer "+config.key).build(),object:WebSocketListener(){
           override fun onOpen(ws:WebSocket,response:Response){
-            if(!ws.send(MimiVoiceEngine.event("session.update").put("session",session(instructions,model)).toString())){
+            if(!ws.send(MimiVoiceEngine.event("session.update").put("session",session(instructions,model,control.voice)).toString())){
               failure.complete(AiFailure("Không cấu hình được cuộc gọi."));control.stop()
             }
           }
@@ -183,12 +202,15 @@ internal object MimiLiveCall{
           }
         }
         val playJob=launch(Dispatchers.IO){
+          var lastReported=Float.NaN
           for((epoch,bytes)in sound){
             var offset=0
             while(offset<bytes.size){
               ensureActive()
-              val n=playback.write(epoch,bytes,offset)
+              val n=playback.write(epoch,bytes,offset,control.playbackSpeed.get())
               if(n<0)break
+              val actual=playback.speed()
+              if(actual!=lastReported){lastReported=actual;withContext(Dispatchers.Main.immediate){onPlaybackSpeed(actual)}}
               if(n==0)delay(8)else{offset+=n;if(firstPlayback.complete(Unit))android.util.Log.i("MimiLiveCall","First PCM accepted by AudioTrack")}
             }
           }
