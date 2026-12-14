@@ -185,8 +185,7 @@ internal fun AgentWebComposer(
           status,
           Modifier.padding(start = 12.dp, end = 12.dp, bottom = 4.dp), maxLines = 2,
           style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-      Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Bottom,horizontalArrangement=Arrangement.spacedBy(8.dp)){
-      Surface(modifier=Modifier.weight(1f),shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface,
+      Surface(modifier=Modifier.fillMaxWidth().testTag("agent-input-shell"),shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant), shadowElevation = 2.dp) {
         Column(Modifier.fillMaxWidth().animateContentSize().padding(6.dp)) {
           replyQuote?.let{quote->Row(Modifier.fillMaxWidth().padding(start=6.dp),verticalAlignment=Alignment.CenterVertically){
@@ -215,6 +214,12 @@ internal fun AgentWebComposer(
                 val micIcon=if(recording)Icons.Default.Stop else Icons.Default.Mic
                 Icon(micIcon,if(recording)"Dừng ghi âm" else "Ghi âm")
               }
+        val showSend=value.isNotBlank()||attachmentReady||attachment.isNotBlank()||photoDrafts.isNotEmpty()||dictating||voiceReady||onCamera==null
+        val canSend=enabled&&!dictationFinishing&&(value.isNotBlank()||attachmentReady||dictating||voiceReady)&&(!busy||queueAllowed)
+        val actionEnabled=if(showSend)canSend else cameraEnabled&&enabled
+        IconButton(enabled=actionEnabled,onClick={if(showSend)onSend()else onCamera?.invoke()},modifier=Modifier.size(48.dp).testTag(if(showSend)"agent-send" else "agent-camera")){
+          Surface(Modifier.size(40.dp),shape=CircleShape,color=if(actionEnabled)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant){Box(contentAlignment=Alignment.Center){Icon(if(showSend)Icons.Default.ArrowUpward else Icons.Default.CameraAlt,if(showSend)"Gửi tin nhắn" else "Chụp ảnh",tint=if(actionEnabled)MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)}}
+        }
             }
           }else{
           BasicTextField(value, onValueChange, enabled = enabled, minLines = 1, maxLines = 4,
@@ -274,15 +279,6 @@ internal fun AgentWebComposer(
           }
         }
 
-      }
-      if(minimal){
-        val showSend=value.isNotBlank()||attachmentReady||attachment.isNotBlank()||photoDrafts.isNotEmpty()||dictating||voiceReady||onCamera==null
-        val canSend=enabled&&!dictationFinishing&&(value.isNotBlank()||attachmentReady||dictating||voiceReady)&&(!busy||queueAllowed)
-        val actionEnabled=if(showSend)canSend else cameraEnabled&&enabled
-        IconButton(enabled=actionEnabled,onClick={if(showSend)onSend()else onCamera?.invoke()},modifier=Modifier.size(52.dp).testTag(if(showSend)"agent-send" else "agent-camera")){
-          Surface(Modifier.size(48.dp),shape=CircleShape,color=if(actionEnabled)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant){Box(contentAlignment=Alignment.Center){Icon(if(showSend)Icons.Default.ArrowUpward else Icons.Default.CameraAlt,if(showSend)"Gửi tin nhắn" else "Chụp ảnh",tint=if(actionEnabled)MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)}}
-        }
-      }
       }
     }
     if (modelMenu) AgentSelectionSheet("Mô hình", AgentModelPolicy.options.map { it.id }, model,

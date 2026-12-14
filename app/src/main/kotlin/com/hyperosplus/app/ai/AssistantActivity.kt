@@ -264,7 +264,7 @@ class AssistantActivity : ComponentActivity() {
       finally{temporary?.delete();if(profileEditGeneration==generation)profileEditBusy=false}
     }
   }
-  private fun captureProfileAvatar(){if(!profileEditing||profileEditBusy)return;try{val file=profileCameraFile;file.delete();file.createNewFile();profileCameraPicker.launch(androidx.core.content.FileProvider.getUriForFile(this,"$packageName.camera",file))}catch(_:Exception){profileEditError="Không mở được camera."}}
+  private fun captureProfileAvatar(){if(!profileEditing||profileEditBusy||!ensureCameraPermission("avatar"))return;try{val file=profileCameraFile;file.delete();file.createNewFile();profileCameraPicker.launch(androidx.core.content.FileProvider.getUriForFile(this,"$packageName.camera",file))}catch(_:Exception){profileEditError="Không mở được camera."}}
   private fun commitProfileEdit(value:String){
     if(!profileEditing||profileEditBusy)return
     val name=MimiProfile.normalizeName(value);val avatar=profileEditAvatar
@@ -343,7 +343,17 @@ class AssistantActivity : ComponentActivity() {
       } catch (_: RuntimeException) { status = "ROM không cho khởi động chụp màn hình." }
     } else status = "Đã hủy cấp quyền chụp màn hình."
   }
-  // Use the system camera, not a persistent camera permission or a screenshot.
+  private var cameraPermissionAction:String?=null
+  private val captureCameraPermission=registerForActivityResult(ActivityResultContracts.RequestPermission()){granted->
+    val action=cameraPermissionAction;cameraPermissionAction=null
+    if(granted){if(action=="avatar")captureProfileAvatar()else if(action=="chat")openCamera()}
+    else status="Chưa cấp quyền camera."
+  }
+  private fun ensureCameraPermission(action:String):Boolean{
+    if(ContextCompat.checkSelfPermission(this,Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED)return true
+    cameraPermissionAction=action;captureCameraPermission.launch(Manifest.permission.CAMERA);return false
+  }
+  // Preview is local; full capture still uses the system camera.
   private val cameraFile: java.io.File
     get() = java.io.File(java.io.File(cacheDir,"camera").apply { mkdirs() },"capture.jpg")
   private val cameraPicker = registerForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
@@ -354,6 +364,7 @@ class AssistantActivity : ComponentActivity() {
     } else file.delete()
   }
   private fun openCamera() {
+    if(!ensureCameraPermission("chat"))return
     try {
       val file=cameraFile
       if(file.exists())file.delete()
@@ -372,6 +383,9 @@ class AssistantActivity : ComponentActivity() {
       includedDocs = documents.indices.toSet();attachmentLabel="Tài liệu đã chọn"
       status = "Đã đọc ${documents.size} tài liệu trên máy. Chưa tải lên."
     }
+  }
+  private val unifiedFilePicker=registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){uris->
+    if(uris.isNotEmpty())importRecentItems(uris.distinct().map{uri->val mime=runCatching{contentResolver.getType(uri)}.getOrNull().orEmpty();MimiRecentItem(uri,"Tệp",mime,0L,0L,mime.startsWith("video/"))})
   }
   private val attachmentPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if(uri!=null)importPickedFile(uri) }
   private fun importPickedFile(uri:Uri){
@@ -2396,8 +2410,8 @@ class AssistantActivity : ComponentActivity() {
       }}){Text("Xóa")}},dismissButton={TextButton(onClick={deleteMessage=null}){Text("Hủy")}})}
     if(attachmentMenu)MimiAttachmentSheet(canMedia=enabled&&skillEnabled(Mode.SCREEN),canFiles=enabled&&(skillEnabled(Mode.SCREEN)||skillEnabled(Mode.TEXT)),canDocuments=enabled&&skillEnabled(Mode.TEXT),permissionRevision=recentPermissionRevision,
       onPermission={recentPermissions.launch(arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manifest.permission.READ_MEDIA_VIDEO))},
-      onCamera={attachmentMenu=false;openCamera()},onSystemGallery={attachmentMenu=false;imagePicker.launch("image/*")},
-      onSystemFiles={attachmentMenu=false;val types=(if(skillEnabled(Mode.TEXT))AttachmentReader.documentTypes.toList()else emptyList())+(if(skillEnabled(Mode.SCREEN))listOf("application/pdf","video/mp4","image/*")else emptyList());attachmentPicker.launch(types.toTypedArray())},
+      onCamera={attachmentMenu=false;lifecycleScope.launch{delay(200);openCamera()}},onSystemGallery={attachmentMenu=false;imagePicker.launch("image/*")},
+      onSystemFiles={attachmentMenu=false;val types=(if(skillEnabled(Mode.TEXT))AttachmentReader.documentTypes.toList()else emptyList())+(if(skillEnabled(Mode.SCREEN))listOf("application/pdf","video/mp4","image/*")else emptyList());unifiedFilePicker.launch(types.toTypedArray())},
       onMultiDocuments={attachmentMenu=false;docsPicker.launch(AttachmentReader.documentTypes)},
       onSelect={attachmentMenu=false;importRecentItems(it)},onDismiss={attachmentMenu=false})
     if (settingsStartMenu && page == Page.SETTINGS) AgentSelectionSheet("Màn hình khởi động",

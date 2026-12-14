@@ -175,18 +175,26 @@ private class ProfileTabCache{
               Text(name,style=MaterialTheme.typography.headlineMedium)
               Text("Trợ lý AI cá nhân",color=MaterialTheme.colorScheme.onSurfaceVariant)
               Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){
-                TextButton(onClick=onClose){Column(horizontalAlignment=Alignment.CenterHorizontally){Icon(Icons.Default.Chat,null);Text("Chat")}}
-                TextButton(onClick=onCall){Column(horizontalAlignment=Alignment.CenterHorizontally){Icon(Icons.Default.Call,null);Text("Gọi")}}
-                TextButton(onClick=onSettings){Column(horizontalAlignment=Alignment.CenterHorizontally){Icon(Icons.Default.Settings,null);Text("Cài đặt")}}
+                MimiProfileAction("Chat",Icons.Default.Chat,onClose,Modifier.weight(1f))
+                Spacer(Modifier.width(8.dp))
+                MimiProfileAction("Gọi",Icons.Default.Call,onCall,Modifier.weight(1f))
+                Spacer(Modifier.width(8.dp))
+                MimiProfileAction("Cài đặt",Icons.Default.Settings,onSettings,Modifier.weight(1f))
               }
-              OutlinedButton(onClick=onArtifacts,modifier=Modifier.fillMaxWidth()){Text("Tệp do trợ lý tạo")}
+              OutlinedButton(onClick=onArtifacts,modifier=Modifier.fillMaxWidth()){Icon(Icons.Default.FolderOpen,null,Modifier.size(20.dp));Spacer(Modifier.width(8.dp));Text("Tệp do trợ lý tạo")}
             }
           }
           stickyHeader(key="tabs"){
             Surface(color=MaterialTheme.colorScheme.surface){
               Row(Modifier.fillMaxWidth().padding(6.dp),horizontalArrangement=Arrangement.spacedBy(4.dp)){
-                listOf("Media","Files","Links","Thoại").forEachIndexed{index,label->
-                  FilterChip(selected=tab==index,onClick={selectTab(index)},label={Text(label,maxLines=1)},modifier=Modifier.weight(1f))
+                val tabs=listOf("Media" to Icons.Default.Image,"Files" to Icons.Default.Description,"Links" to Icons.Default.Link,"Thoại" to Icons.Default.Mic)
+                tabs.forEachIndexed{index,(label,icon)->
+                  Surface(onClick={selectTab(index)},modifier=Modifier.weight(1f).heightIn(min=52.dp),shape=MaterialTheme.shapes.large,color=if(tab==index)MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha=.45f)){
+                    Column(Modifier.fillMaxWidth().padding(vertical=7.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(3.dp)){
+                      Icon(icon,contentDescription=label,modifier=Modifier.size(21.dp))
+                      Text(label,maxLines=1,style=MaterialTheme.typography.labelMedium)
+                    }
+                  }
                 }
               }
             }
@@ -241,9 +249,9 @@ private class ProfileTabCache{
       Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
         MimiAvatar(editAvatar,name,Modifier.size(72.dp).align(Alignment.CenterHorizontally))
         OutlinedTextField(draft,{draft=it.take(40)},label={Text("Tên trợ lý")},singleLine=true,enabled=!editBusy)
-        TextButton(onClick=onAvatar,enabled=!editBusy){Text("Chọn ảnh đại diện")}
-        TextButton(onClick=onCamera,enabled=!editBusy){Text("Chụp ảnh đại diện")}
-        if(editAvatar!=null)TextButton(onClick=onResetAvatar,enabled=!editBusy){Text("Đặt lại ảnh mặc định")}
+        TextButton(onClick=onAvatar,enabled=!editBusy){Icon(Icons.Default.Image,null);Spacer(Modifier.width(8.dp));Text("Chọn ảnh đại diện")}
+        TextButton(onClick=onCamera,enabled=!editBusy){Icon(Icons.Default.CameraAlt,null);Spacer(Modifier.width(8.dp));Text("Chụp ảnh đại diện")}
+        if(editAvatar!=null)TextButton(onClick=onResetAvatar,enabled=!editBusy){Icon(Icons.Default.Refresh,null);Spacer(Modifier.width(8.dp));Text("Đặt lại ảnh mặc định")}
         if(editBusy)LinearProgressIndicator(Modifier.fillMaxWidth())
         if(editError.isNotBlank())Text(editError,color=MaterialTheme.colorScheme.error)
       }
@@ -283,5 +291,13 @@ private class ProfileTabCache{
     if(bitmap!=null)Image(bitmap,artifact.kind.label,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
     else Icon(Icons.Default.Image,artifact.kind.label)
     if(artifact.kind==CreativeKind.VIDEO)Icon(Icons.Default.PlayArrow,"Video",Modifier.align(Alignment.BottomStart).padding(4.dp),tint=androidx.compose.ui.graphics.Color.White)
+  }
+}
+
+@Composable private fun MimiProfileAction(label:String,icon:androidx.compose.ui.graphics.vector.ImageVector,onClick:()->Unit,modifier:Modifier=Modifier){
+  Surface(onClick=onClick,modifier=modifier.heightIn(min=68.dp),shape=MaterialTheme.shapes.large,color=MaterialTheme.colorScheme.surfaceVariant){
+    Column(Modifier.fillMaxWidth().padding(8.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(5.dp)){
+      Icon(icon,label,Modifier.size(25.dp));Text(label,style=MaterialTheme.typography.labelMedium,maxLines=1)
+    }
   }
 }
