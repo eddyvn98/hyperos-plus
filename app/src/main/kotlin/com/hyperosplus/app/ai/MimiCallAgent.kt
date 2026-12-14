@@ -7,11 +7,23 @@ import org.json.JSONObject
 internal object MimiCallAgent{
   const val NAME="run_mimi_agent"
   const val INSTRUCTIONS="Với tin tức mới nhất, giá, thời tiết, web, nghiên cứu, phân tích dài hoặc yêu cầu cần bộ nhớ/công cụ, phải gọi run_mimi_agent với câu hỏi đầy đủ. Chat đơn giản trả lời trực tiếp. Không nói đang làm nếu chưa gọi công cụ. Khi nhận kết quả công cụ, tóm tắt chính xác bằng tiếng Việt, nêu rõ nếu thất bại; không gọi lại cùng việc. Ứng dụng tự báo tiến độ."
-  fun tools()=JSONArray().put(JSONObject().put("type","function").put("name",NAME)
-    .put("description","Tra cứu công khai, nghiên cứu, bộ nhớ hoặc phân tích qua agent nền. Không thực thi giao dịch hay thao tác thiết bị.")
-    .put("parameters",JSONObject().put("type","object").put("properties",JSONObject()
+  // Realtime requires a nested function object, unlike the Responses API.
+  fun tools():JSONArray{
+    val parameters=JSONObject().put("type","object").put("properties",JSONObject()
       .put("question",JSONObject().put("type","string").put("description","Câu hỏi đầy đủ đúng yêu cầu người dùng")))
-      .put("required",JSONArray().put("question"))))
+      .put("required",JSONArray().put("question"))
+    val function=JSONObject().put("name",NAME)
+      .put("description","Tra cứu công khai, nghiên cứu, bộ nhớ hoặc phân tích qua agent nền. Không thực thi giao dịch hay thao tác thiết bị.")
+      .put("parameters",parameters)
+    return JSONArray().put(JSONObject().put("type","function").put("function",function))
+  }
+  fun completedCalls(response:JSONObject):List<JSONObject>{
+    if(response.optString("status")!="completed")return emptyList()
+    val items=response.optJSONArray("output")?:return emptyList()
+    return (0 until minOf(items.length(),100)).mapNotNull{items.optJSONObject(it)}
+      .filter{it.optString("type")=="function_call"&&it.optString("status")=="completed"&&it.optString("call_id").isNotBlank()}
+      .distinctBy{it.optString("call_id")}
+  }
   fun question(event:JSONObject):String?{
     if(event.optString("name")!=NAME||event.optString("call_id").isBlank())return null
     return runCatching{val args=JSONObject(event.optString("arguments").take(16000));require(args.keys().asSequence().toSet()==setOf("question"));(args.opt("question") as? String)?.trim()?.takeIf{it.length in 1..6000}}.getOrNull()
@@ -22,10 +34,14 @@ internal object MimiCallAgent{
     val s=SessionRecall.normalize(status)
     return when{
       "xac dinh chu de" in s->"Đang xác định chủ đề tra cứu."
+      "chua co ket qua" in s->"Chưa có kết quả đã xác minh."
+      "da tim kiem" in s->"Đã hoàn tất một lượt tìm kiếm."
+      "da doc" in s->"Đã đọc xong một nguồn thông tin."
+      "da nghien cuu web" in s->"Đã nhận kết quả tra cứu."
       "nghien cuu web" in s||"tim kiem" in s->"Đang tìm kiếm thông tin."
       "doc" in s||"tai trang" in s||"browser" in s->"Đang đọc nguồn thông tin."
       "phan tich" in s||"tong hop" in s->"Đang phân tích và tổng hợp."
-      "chua co ket qua" in s->"Chưa có kết quả đã xác minh."
+      "viet" in s||"tra loi" in s->"Đang soạn câu trả lời."
       "cho" in s||"xep hang" in s->"Đang chờ lượt xử lý."
       else->"Agent vẫn đang xử lý."
     }

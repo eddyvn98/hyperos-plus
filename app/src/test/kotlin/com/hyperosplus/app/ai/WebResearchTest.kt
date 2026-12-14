@@ -25,7 +25,7 @@ class WebResearchTest {
     assertEquals(listOf(WebUpdate.Status("Đang tìm kiếm trên web…")),p.accept("""{"type":"response.web_search_call.in_progress"}"""))
     p.accept("""{"type":"response.output_item.done","item":{"type":"web_search_call","status":"completed","action":{"sources":[{"url":"https://example.com/"},{"url":"javascript:alert(1)"}]}}}""")
     p.accept("""{"type":"response.output_item.done","item":{"type":"web_extractor_call","status":"completed","urls":["https://example.com/docs"]}}""")
-    assertEquals(listOf(WebUpdate.Text("Kết quả")),p.accept("""{"type":"response.output_text.delta","delta":"Kết quả"}"""))
+    assertEquals(listOf(WebUpdate.Status("Đang tổng hợp kết quả…"),WebUpdate.Text("Kết quả")),p.accept("""{"type":"response.output_text.delta","delta":"Kết quả"}"""))
     assertEquals(listOf(WebUpdate.Finished(42,true,true,listOf("https://example.com/","https://example.com/docs"))),
       p.accept("""{"type":"response.completed","response":{"status":"completed","usage":{"total_tokens":42}}}"""))
   }

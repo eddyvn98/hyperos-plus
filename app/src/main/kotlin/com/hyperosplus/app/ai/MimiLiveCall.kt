@@ -378,6 +378,9 @@ internal object MimiLiveCall{
                 val response=event.optJSONObject("response")?:continue
                 val rid=response.optString("id")
                 if(response.optString("status")=="completed"&&rid !in interrupted){
+                  MimiCallAgent.completedCalls(response).forEach{item->
+                    if(seenCalls.add(item.optString("call_id"))){toolResponses.add(rid);pendingCalls.getOrPut(rid){mutableListOf()}.add(item)}
+                  }
                   val text=responseText(response)
                   if(text.isNotBlank()){onAssistant(text);if(rid in responseUsers&&rid !in toolResponses){pending[rid]=text;saveIfReady(rid)}}
                 }

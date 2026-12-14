@@ -55,6 +55,7 @@ internal class WebResponseParser {
   private var searched=false
   private var extracted=false
   private var finished=false
+  private var drafting=false
   private fun add(raw:String) {
     if(urls.size<12) WebResearchPolicy.sourceUrl(raw)?.let(urls::add)
   }
@@ -90,15 +91,21 @@ internal class WebResponseParser {
     val obj=JSONObject(data)
     return when(obj.optString("type")) {
       "error","response.failed","response.incomplete","response.cancelled" -> throw AiFailure("Yêu cầu nghiên cứu web không hoàn tất.")
-      "response.output_text.delta" -> (obj.opt("delta") as? String)?.takeIf { it.isNotEmpty() }?.let { listOf(WebUpdate.Text(it)) } ?: emptyList()
+      "response.output_text.delta" -> (obj.opt("delta") as? String)?.takeIf { it.isNotEmpty() }?.let { delta->
+        if(!drafting&&(searched||extracted)){drafting=true;listOf(WebUpdate.Status("Đang tổng hợp kết quả…"),WebUpdate.Text(delta))}else listOf(WebUpdate.Text(delta))
+      } ?: emptyList()
       "response.web_search_call.in_progress","response.web_search_call.searching" -> listOf(WebUpdate.Status("Đang tìm kiếm trên web…"))
-      "response.web_search_call.completed" -> {searched=true;emptyList()}
+      "response.web_search_call.completed" -> {val first=!searched;searched=true;if(first)listOf(WebUpdate.Status("Đã tìm kiếm trên web."))else emptyList()}
       "response.output_item.added" -> when(obj.optJSONObject("item")?.optString("type")) {
         "web_search_call" -> listOf(WebUpdate.Status("Đang tìm kiếm trên web…"))
         "web_extractor_call" -> listOf(WebUpdate.Status("Đang đọc trang web…"))
         else -> emptyList()
       }
-      "response.output_item.done" -> {obj.optJSONObject("item")?.let(::item);emptyList()}
+      "response.output_item.done" -> {
+        val wasSearch=searched;val wasRead=extracted
+        obj.optJSONObject("item")?.let(::item)
+        when{!wasRead&&extracted->listOf(WebUpdate.Status("Đã đọc trang web."));!wasSearch&&searched->listOf(WebUpdate.Status("Đã tìm kiếm trên web."));else->emptyList()}
+      }
       "response.output_text.annotation.added" -> {
         val ann=obj.optJSONObject("annotation")
         if(ann?.optString("type")=="url_citation")add(ann.optString("url"))
