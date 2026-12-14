@@ -395,8 +395,29 @@ internal class AgentWebHistoryStore(context: Context) {
       for(ref in refs.distinct()){
         val turnKeys=arrayOf(ref.owner,ref.position.toString())
         val keys=turnKeys+arrayOf(if(ref.assistant)"1" else "0")
+        val old=database.rawQuery("SELECT user_text,assistant_text,web_query FROM turns WHERE session_id=? AND position=?",turnKeys).use{c->if(c.moveToFirst())ChatTurn(c.getString(0),c.getString(1),c.getString(2))else null}
+        if(old==null){
+          // The continuous timeline also displays incomplete requests before a turn exists.
+          // Delete that pending request atomically, not an unrelated completed conversation.
+          // Caller holds the shared runtime history lock and excludes active/unsaved runs.
+          val pending=database.rawQuery("SELECT 1 FROM timeline_keys WHERE owner=? AND pos=? AND complete=0",turnKeys).use{it.moveToFirst()}
+          if(!pending||ref.assistant)continue
+          val question=database.rawQuery("SELECT active_user FROM sessions WHERE id=?",arrayOf(ref.owner)).use{if(it.moveToFirst())it.getString(0) else "" }
+          if(question.isBlank())continue
+          val other=database.rawQuery("SELECT 1 FROM task_journal WHERE owner=? AND question<>? LIMIT 1",arrayOf(ref.owner,question)).use{it.moveToFirst()}
+          check(!other){"Pending work"}
+          database.delete("task_journal","owner=? AND question=?",arrayOf(ref.owner,question))
+          database.delete("work_activity","owner=? AND pos=?",turnKeys)
+          database.delete("message_media","owner=? AND pos=?",turnKeys)
+          database.delete("message_flags","owner=? AND pos=?",turnKeys)
+          database.delete("message_replies","owner=? OR (target_owner=? AND target_pos=?)",arrayOf(ref.owner,ref.owner,ref.position.toString()))
+          database.delete("work_links","owner=?",arrayOf(ref.owner))
+          database.update("sessions",ContentValues().apply{put("active_user","");put("active_answer","");put("queued_text","[]")},"id=?",arrayOf(ref.owner))
+          refreshPending(database,ref.owner)
+          owners.add(ref.owner)
+          continue
+        }
         check(!database.rawQuery("SELECT 1 FROM task_journal WHERE owner=? LIMIT 1",arrayOf(ref.owner)).use{it.moveToFirst()}){"Pending work"}
-        val old=database.rawQuery("SELECT user_text,assistant_text,web_query FROM turns WHERE session_id=? AND position=?",turnKeys).use{c->if(c.moveToFirst())ChatTurn(c.getString(0),c.getString(1),c.getString(2))else null}?:continue
         if(database.rawQuery("SELECT deleted FROM message_flags WHERE owner=? AND pos=? AND role=?",keys).use{it.moveToFirst()&&it.getInt(0)==1})continue
         val field=if(ref.assistant)
           "assistant_text"
