@@ -210,16 +210,7 @@ internal object DashScopeClient {
   suspend fun chatWithPhoneTools(config: AiConfig, prompt: String, history: List<ChatTurn>, system: String): AiReply =
     ProviderGate.call(){GraphMeter.track({reply:AiReply->reply.tokens}){runInterruptible(Dispatchers.IO){
       val model=config.textModel
-      val toolSystem = system + "\n\nBẠN CÓ CÔNG CỤ SAU. Nếu cần dùng, CHỈ trả JSON (không text khác):\n"+
-        "{\"tool\":\"open_app\",\"name\":\"tên app\"} — mở ứng dụng\n"+
-        "{\"tool\":\"remind\",\"minutes\":N,\"label\":\"nội dung\"} — đặt nhắc\n"+
-        "{\"tool\":\"draft_sms\",\"number\":\"SĐT\",\"message\":\"nội dung\"} — soạn SMS\n"+
-        "{\"tool\":\"calendar\",\"title\":\"...\",\"start\":\"ISO8601\",\"end\":\"ISO8601\"} — sự kiện lịch\n"+
-        "{\"tool\":\"dial\",\"number\":\"SĐT\"} — gọi điện\n"+
-        "{\"tool\":\"web_search\",\"query\":\"...\"} — tìm web\n"+
-        "{\"tool\":\"open_settings\",\"page\":\"wifi|bluetooth|display|sound|battery|apps\"} — mở cài đặt\n"+
-        "Không cần tool: trả lời bình thường."
-      val msgs=chatMessages(prompt,null,history,toolSystem)
+      val msgs=chatMessages(prompt,null,history,system)
       val body=JSONObject().put("model",model).put("messages",msgs).put("stream",false)
         .put("tools",phoneTools()).put("tool_choice","auto")
       AgentModelPolicy.applyThinking(body,model,config.effort,false)
