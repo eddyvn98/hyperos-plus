@@ -1,0 +1,28 @@
+package com.hyperosplus.app.ai
+
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class MimiVoiceProtocolTest{
+  @Test fun workspaceValidationRejectsUntrustedHostsAndQueries(){
+    val host="demo.ap-southeast-1.maas.aliyuncs.com"
+    assertEquals(host,MimiVoiceEngine.host(host))
+    assertEquals(host,MimiVoiceEngine.host("wss://"+host+"/api-ws/v1/realtime"))
+    assertNull(MimiVoiceEngine.host("wss://"+host+".evil.example"))
+    assertNull(MimiVoiceEngine.host("wss://"+host+"/api-ws/v1/realtime?token=x"))
+    assertNull(MimiVoiceEngine.host("https://dashscope-intl.aliyuncs.com/compatible-mode/v1"))
+  }
+  @Test fun omniSessionRequestsAudioAndFinalUserTranscript(){
+    val session=MimiLiveCall.session("Mimi")
+    assertEquals("semantic_vad_ec",session.getJSONObject("turn_detection").getString("type"))
+    assertEquals("qwen3-asr-flash-realtime",session.getJSONObject("input_audio_transcription").getString("model"))
+    assertEquals(16000,session.getJSONObject("audio").getJSONObject("input").getJSONObject("format").getInt("sample_rate"))
+    assertEquals(24000,session.getJSONObject("audio").getJSONObject("output").getJSONObject("format").getInt("sample_rate"))
+  }
+  @Test fun responseExtractsTranscriptOnlyFromMessageItems(){
+    val response=JSONObject("""{"output":[{"type":"function_call","arguments":"ignore"},{"type":"message","content":[{"type":"audio","transcript":"Xin chào"},{"type":"text","text":"Xin chào"}]}]}""")
+    assertEquals("Xin chào",MimiLiveCall.responseText(response))
+    assertEquals("",MimiLiveCall.responseText(JSONObject()))
+  }
+}

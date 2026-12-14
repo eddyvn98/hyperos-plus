@@ -84,6 +84,7 @@ internal object MimiRealtimeDictation{
         val error=AiFailure("Kết nối Qwen realtime thất bại.");ready.completeExceptionally(error);finished.completeExceptionally(error);capture.finish()
       }
       override fun onClosed(ws:WebSocket,code:Int,reason:String){
+        if(code==1007&&reason.contains("rate limit",true))MimiVoiceEngine.status(429)
         val error=AiFailure("Kết nối realtime kết thúc trước khi nhận đủ chữ.");ready.completeExceptionally(error);finished.completeExceptionally(error);capture.finish()
       }
     })

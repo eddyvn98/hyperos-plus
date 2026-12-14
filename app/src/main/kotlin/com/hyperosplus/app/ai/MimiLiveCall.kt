@@ -52,6 +52,7 @@ internal object MimiLiveCall{
   const val MODEL="qwen3.8-omni-flash-realtime"
   fun session(instructions:String)=JSONObject().put("modalities",JSONArray().put("text").put("audio"))
     .put("voice","Tina")
+    .put("input_audio_transcription",JSONObject().put("model","qwen3-asr-flash-realtime"))
     .put("audio",JSONObject().put("input",JSONObject().put("format",JSONObject().put("type","pcm").put("sample_rate",16000)))
       .put("output",JSONObject().put("format",JSONObject().put("type","pcm").put("sample_rate",24000))))
     .put("instructions",instructions.take(24000))
@@ -72,7 +73,7 @@ internal object MimiLiveCall{
     return text.joinToString("\n").take(AiPolicy.MAX_TEXT)
   }
   suspend fun run(context:Context,config:AiConfig,workspace:String,instructions:String,control:MimiCallControl,
-    onStatus:(String)->Unit,onUser:(String)->Unit,onAssistant:(String)->Unit,onTurn:suspend (MimiCallTurn)->Unit)=MimiVoiceEngine.exclusive{
+    onStatus:(String)->Unit,onUser:(String)->Unit,onFinalUser:(String)->Unit,onAssistant:(String)->Unit,onTurn:suspend (MimiCallTurn)->Unit)=MimiVoiceEngine.exclusive{
     coroutineScope{
       val url=MimiVoiceEngine.endpoint(config,workspace,MODEL)
       val manager=context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -110,6 +111,7 @@ internal object MimiLiveCall{
             failure.complete(AiFailure("Mất kết nối cuộc gọi."));control.stop()
           }
           override fun onClosed(ws:WebSocket,code:Int,reason:String){
+            if(code==1007&&reason.contains("rate limit",true))MimiVoiceEngine.status(429)
             failure.complete(AiFailure("Máy chủ đã ngắt cuộc gọi."));control.stop()
           }
         });socket=ws
@@ -143,7 +145,8 @@ internal object MimiLiveCall{
           while(isActive){
             val speaker=control.speaker.get()
             if(old!=speaker){
-              val device=manager.availableCommunicationDevices.firstOrNull{it.type==if(speaker)android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER else android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE}
+              val deviceType=if(speaker)android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER else android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+              val device=manager.availableCommunicationDevices.firstOrNull{it.type==deviceType}
               if(device!=null)manager.setCommunicationDevice(device)else manager.clearCommunicationDevice()
               old=speaker
             }
@@ -155,7 +158,7 @@ internal object MimiLiveCall{
         val responseUsers=linkedMapOf<String,String>()
         val responseOwners=linkedMapOf<String,String>()
         val pending=linkedMapOf<String,String>()
-        var latestUser=""
+        val committedUsers=ArrayDeque<String>()
         var activeResponse=""
         val interrupted=hashSetOf<String>()
         val saved=hashSetOf<String>()
@@ -176,10 +179,11 @@ internal object MimiLiveCall{
             val id=event.optString("response_id")
             when(type){
               "error"->throw AiFailure("Omni realtime báo lỗi. Kiểm tra quyền model, workspace và quota.")
-              "input_audio_buffer.committed"->latestUser=event.optString("item_id")
+              "input_audio_buffer.committed"->{val item=event.optString("item_id");if(item.isNotBlank()&&item !in committedUsers){committedUsers.addLast(item);if(committedUsers.size>100)committedUsers.removeFirst()}}
               "input_audio_buffer.speech_started"->{
                 if(activeResponse.isNotBlank())interrupted.add(activeResponse)
                 playback.interrupt()
+                onFinalUser("");onUser("")
                 onStatus("Đang nghe")
               }
               "conversation.item.input_audio_transcription.delta","conversation.item.input_audio_transcription.text"->{
@@ -188,13 +192,13 @@ internal object MimiLiveCall{
               "conversation.item.input_audio_transcription.completed"->{
                 val item=event.optString("item_id")
                 val text=event.optString("transcript").take(AiPolicy.MAX_TEXT)
-                if(item.isNotBlank()){userFinal[item]=text;onUser(text)
+                if(item.isNotBlank()){userFinal[item]=text;onUser(text);onFinalUser(text)
                   responseUsers.filterValues{it==item}.keys.toList().forEach{saveIfReady(it)}
                 }
               }
               "response.created"->{
                 activeResponse=event.optJSONObject("response")?.optString("id").orEmpty()
-                if(activeResponse.isNotBlank()){responseUsers[activeResponse]=latestUser;responseOwners[activeResponse]=ContinuousTimeline.owner()}
+                if(activeResponse.isNotBlank()){responseUsers[activeResponse]=committedUsers.removeFirstOrNull().orEmpty();responseOwners[activeResponse]=ContinuousTimeline.owner()}
                 spoken.clear();onAssistant("");onStatus("Mimi đang trả lời")
               }
               "response.audio.delta"->if(id==activeResponse&&id !in interrupted){
