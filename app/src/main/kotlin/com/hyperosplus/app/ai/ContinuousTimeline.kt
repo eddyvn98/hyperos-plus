@@ -126,5 +126,14 @@ internal data class TimelineRow(val owner:String,val position:Int,val user:Strin
 }
 
 internal data class TimelineMessage(val row:TimelineRow,val assistant:Boolean,val at:Long,val showReference:Boolean=false){
-  val key get()=row.key+(if(assistant)":reply" else ":user")
+  val ref get()=MimiMessageRef(row.owner,row.position,assistant)
+  val key get()=ref.key
+}
+
+/** Role and turn position are part of the stable reply address. */
+internal data class MimiMessageRef(val owner:String,val position:Int,val assistant:Boolean){
+  val key get()=owner+":"+position+(if(assistant)":reply" else ":user")
+}
+internal data class MimiMessageQuote(val ref:MimiMessageRef,val text:String){
+  val preview get()=text.replace(Regex("\\s+")," ").trim().take(160)
 }

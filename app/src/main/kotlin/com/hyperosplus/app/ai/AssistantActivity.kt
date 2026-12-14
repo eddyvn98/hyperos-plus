@@ -149,6 +149,13 @@ class AssistantActivity : ComponentActivity() {
   private var timelineHasMore by mutableStateOf(true)
   private var timelineLoadedQuery=""
   private var replyOwner by mutableStateOf<String?>(null)
+  private var replyQuote by mutableStateOf<MimiMessageQuote?>(null)
+  private var jumpTarget by mutableStateOf<MimiMessageRef?>(null)
+  private var jumpRequest by mutableStateOf(0)
+  private var focusRequest by mutableStateOf(0)
+  private var deleteMessage by mutableStateOf<TimelineMessage?>(null)
+  private var reuseMessage by mutableStateOf<String?>(null)
+  private fun clearReply(){replyOwner=null;replyQuote=null}
   private val historyMutex = AgentBackground.historyMutex
   private var historyChanging by mutableStateOf(false)
   private var historyError by mutableStateOf("")
@@ -282,7 +289,7 @@ class AssistantActivity : ComponentActivity() {
     if (uri != null) { clearAttachment(); attachmentLabel="Ảnh"; importImage(uri) }
   }
   private val docsPicker = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-    if (uris.isNotEmpty()) startWork {
+    if (uris.isNotEmpty()) startWork(allowParallel=true) {
       clearAttachment()
       documents = AttachmentReader.documents(this, uris)
       includedDocs = emptySet();attachmentLabel="Tài liệu đã chọn"
@@ -575,7 +582,7 @@ class AssistantActivity : ComponentActivity() {
       if(ComputerSession.state.value?.owner==id)check(discardComputerTask()){"Chưa xóa được checkpoint Computer Use"}
       agentWebConversations = withContext(Dispatchers.IO) { agentWebStore.remove(id) }
       timelineMessages=timelineMessages.filterNot{it.row.owner==id};timelineCursor=null;timelineHasMore=true
-      if(replyOwner==id)replyOwner=null
+      if(replyOwner==id)clearReply()
       refreshResearchJobs()
       val memoryRemoved=try { MemoryEngine.removeSource(this@AssistantActivity,"chat:$id");true }
       catch (e: CancellationException) { throw e } catch (_: Exception) { false }
@@ -601,7 +608,7 @@ class AssistantActivity : ComponentActivity() {
       catch (e: CancellationException) { throw e } catch (_: Exception) { false }
       agentWebConversations = emptyList()
       restoreAgentWeb(ContinuousTimeline.main())
-      timelineMessages=emptyList();timelineCursor=null;timelineEpoch++;replyOwner=null;timelineHasMore=true
+      timelineMessages=emptyList();timelineCursor=null;timelineEpoch++;clearReply();timelineHasMore=true
       if(!memoryRemoved)status="Đã xóa chat, không xóa được ký ức tự học. Kiểm tra Cài đặt > Bộ nhớ."
       if(!skillsRemoved)status="Đã xóa chat, chưa xóa được kinh nghiệm kỹ năng. Kiểm tra MCP và kỹ năng."
       clearHistoryConfirm = false
@@ -685,8 +692,8 @@ class AssistantActivity : ComponentActivity() {
     }
   }
 
-  private fun startWork(notifyResult:Boolean=false,initialMascot:MascotState=MascotState.READ,block: suspend () -> Unit) {
-    if (busy || parallelBusy() || recording || captureRunning || capturePending || AgentSession.running.value) return
+  private fun startWork(notifyResult:Boolean=false,initialMascot:MascotState=MascotState.READ,allowParallel:Boolean=false,block: suspend () -> Unit) {
+    if (busy || (!allowParallel&&parallelBusy()) || recording || captureRunning || capturePending || AgentSession.running.value) return
     busy = true
     mascotState=initialMascot
     status = ""
@@ -741,7 +748,7 @@ class AssistantActivity : ComponentActivity() {
 
   private fun importImage(uri: Uri, deleteAfter:java.io.File?=null) {
     if (uri.scheme != "content") { status = "Chỉ nhận ảnh từ trình chọn/chia sẻ Android."; return }
-    startWork {
+    startWork(allowParallel=true) {
       image = try { AttachmentReader.image(this, uri) } finally { deleteAfter?.delete() }
         proposal = null
       status = "Ảnh đã chuẩn bị trên máy. Bấm gửi để phân tích."
@@ -752,7 +759,7 @@ class AssistantActivity : ComponentActivity() {
     val uri = pdfUri ?: return
     val page = pdfPage.toIntOrNull()?.takeIf { it >= 1 } ?: return
     image = null
-    startWork {
+    startWork(allowParallel=true) {
       val rendered = PdfPageReader.render(this, uri, page)
       image = rendered.jpeg
       pdfTotal = rendered.total
@@ -761,7 +768,7 @@ class AssistantActivity : ComponentActivity() {
   }
 
   private fun importText(uri: Uri) {
-    startWork {
+    startWork(allowParallel=true) {
       source = AttachmentReader.documentText(this, uri)
       proposal = null
       status = "Đã trích xuất văn bản trên máy. Chưa gửi AI."
@@ -797,7 +804,7 @@ class AssistantActivity : ComponentActivity() {
     if(busy||AgentSession.running.value||pendingPlan.isNotEmpty()){
       status="Thiết bị đang có thao tác cần hoàn tất; vẫn có thể nhắn câu hỏi thông thường.";return
     }
-    if(parallelBusy()&&(deviceOrMedia||hasAttachment)){
+    if(parallelBusy()&&deviceOrMedia&&CreativeArtifacts.route(user,image!=null)==null){
       status="Công việc thiết bị đang được giữ riêng; thử lại sau.";return
     }
     if(goalSuggested){
@@ -972,17 +979,18 @@ class AssistantActivity : ComponentActivity() {
     val active=conversationRuns.values.map{it.owner to it.user.ifBlank{it.pending.firstOrNull()?.user.orEmpty()}}
     val recent=timelineMessages.asReversed().filter{it.assistant&&it.row.complete&&!ContinuousTimeline.isEvent(it.row.owner)}.take(12).map{it.row.owner to it.row.user}
     val candidates=(active+recent).distinctBy{it.first}
-    val parent=if(recovering||!request.plain)null else if(replyOwner!=null)replyOwner
+    val explicitReply=if(!recovering&&consumeDraft)replyQuote?.ref else null
+    val parent=if(recovering)null else if(explicitReply!=null)explicitReply.owner else if(!request.plain)null else if(consumeDraft&&replyOwner!=null)replyOwner
       else if(ContextualWeb.bareSearch(request.user))candidates.singleOrNull()?.first
       else ContinuousTimeline.parent(request.user,active)?:ContinuousTimeline.parent(request.user,candidates)
     if(consumeDraft)prompt=""
     val initial=if(recovering)agentWebSnapshot()else AgentWebConversation(id=owner,title="Mimi",titleLocked=true,activeUser=request.user)
     val targetRun=parent?.let{conversationRuns[it]}
     val targetRequest=targetRun?.current?:targetRun?.pending?.firstOrNull()
-    val steer=parent!=null&&targetRequest!=null&&UnifiedRouting.route(targetRequest)==AgentRoute.GRAPH&&ContinuousTimeline.isSteering(request.user)
-    val accepted=AgentBackground.submit(this,initial,request.copy(parentOwner=parent,steer=steer))
+    val steer=request.plain&&parent!=null&&targetRequest!=null&&UnifiedRouting.route(targetRequest)==AgentRoute.GRAPH&&ContinuousTimeline.isSteering(request.user)
+    val accepted=AgentBackground.submit(this,initial,request.copy(parentOwner=parent,steer=steer,replyRef=explicitReply))
     if(!accepted){prompt=original;status="Không khởi chạy được công việc. Tin nhắn vẫn ở ô nhập.";return false}
-    replyOwner=null;status=""
+    if(consumeDraft)clearReply();status=""
     if(consumeDraft)persistAgentWeb()
     return true
   }
@@ -992,14 +1000,14 @@ class AssistantActivity : ComponentActivity() {
   }
 
   private fun beginVoice() {
-    if (busy || parallelBusy() || recording || captureRunning || capturePending || historyChanging || voicePermissionPending) return
+    if (busy || recording || captureRunning || capturePending || historyChanging || voicePermissionPending || AgentSession.running.value) return
     if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
       voicePermissionPending=true;micPermission.launch(Manifest.permission.RECORD_AUDIO)
     } else startRecording()
   }
 
   private fun startRecording() {
-    if (busy || parallelBusy() || recording || captureRunning || capturePending) return
+    if (busy || recording || captureRunning || capturePending || AgentSession.running.value) return
     audio = null
     val current = VoiceCapture()
     capture = current
@@ -1024,7 +1032,7 @@ class AssistantActivity : ComponentActivity() {
   private fun transcribe() {
     val clip = audio ?: return
     val cfg = config() ?: return
-    startWork {
+    startWork(allowParallel=true) {
       val reply = DashScopeClient.transcribe(cfg, clip)
       prompt = listOf(prompt.trim(),reply.text.trim()).filter{it.isNotBlank()}.joinToString(" ").take(AiPolicy.MAX_TEXT)
       tokens = reply.tokens
@@ -1127,6 +1135,10 @@ class AssistantActivity : ComponentActivity() {
     if(uri!=null&&text!=null)lifecycleScope.launch{
       status=try{withContext(Dispatchers.IO){contentResolver.openOutputStream(uri)?.use{ResponsePdf.write(text,it)}?:error("output")};"Đã xuất PDF."}catch(e:CancellationException){throw e}catch(_:Exception){"Không xuất được PDF."}
     }
+  }
+  private fun shareMessage(text:String){
+    try{startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,text),"Chia sẻ tin nhắn"))}
+    catch(_:RuntimeException){status="Không mở được ứng dụng chia sẻ."}
   }
   private fun exportResponse(text:String){pendingExport=text;responseExport.launch("agent-response.pdf")}
   private fun copy(text: String) {
@@ -1454,8 +1466,9 @@ class AssistantActivity : ComponentActivity() {
         if (page == Page.MAIN) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
           Box(Modifier.widthIn(max = 768.dp).fillMaxWidth()) { AgentWebComposer(
           value = prompt, model = textModel, effort = effort, enabled = chatInputEnabled,
-          micEnabled = (localTools || recording) && skillEnabled(Mode.VOICE), busy = false,
-          queueAllowed=true,toolsEnabled=localTools,queued=0,minimal=true,
+          micEnabled = (enabled || recording) && skillEnabled(Mode.VOICE), busy = false,
+          queueAllowed=true,toolsEnabled=enabled,queued=0,minimal=true,
+          replyQuote=replyQuote,onCancelReply=::clearReply,onJumpReply={jumpTarget=replyQuote?.ref;jumpRequest++},focusRequest=focusRequest,
           recording=recording, attachment=attachmentLabel, attachmentReady=image!=null||source.isNotBlank()||includedDocs.isNotEmpty(),
           onAttachmentPreview={attachmentPreview=true},onRemoveAttachment=::clearAttachment,
           status = status, tokens = null,
@@ -1475,10 +1488,6 @@ class AssistantActivity : ComponentActivity() {
             TextButton(onClick={settingsSection=AgentSettingsSection.ROOT;page=Page.SETTINGS}){Text("Cài đặt")}
           }
           if(historyLoading)LinearProgressIndicator(Modifier.fillMaxWidth())
-          if(replyOwner!=null)Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
-            Text("Đang trả lời công việc đã chọn",Modifier.weight(1f),style=MaterialTheme.typography.labelSmall)
-            TextButton(onClick={replyOwner=null}){Text("Bỏ liên kết")}
-          }
           if(timelineSearching)OutlinedTextField(timelineQuery,{timelineQuery=it.take(200)},singleLine=true,
             label={Text("Tìm tin nhắn")},modifier=Modifier.fillMaxWidth().padding(horizontal=12.dp))
           val liveRows=queueRevision.let{
@@ -1521,11 +1530,14 @@ class AssistantActivity : ComponentActivity() {
                   finally{timelineLoading=false}
                 }
               }
-            },onCopy=::copy,onExport=::exportResponse,onFollowUp={owner,q->
-              replyOwner=owner
-              if(q.isNotBlank())prompt=q
-              status=""
-            },onStop={AgentBackground.stop(it)},onActivity={page=Page.AUTOMATION},onRetrySave={AgentBackground.retryUnsaved()})
+            },onCopy=::copy,onExport=::exportResponse,onFollowUp={message,q->
+              replyOwner=message.row.owner
+              replyQuote=MimiMessageQuote(message.ref,if(message.assistant)RichResponse.plain(message.row.answer).ifBlank{"Công việc đang xử lý"}else message.row.user)
+              if(q.isNotBlank()&&prompt.isBlank())prompt=q
+              focusRequest++;status=if(q.isNotBlank()&&prompt!=q)"Giữ nội dung đang soạn; bạn có thể bổ sung gợi ý."else ""
+            },onStop={AgentBackground.stop(it)},onActivity={page=Page.AUTOMATION},onRetrySave={AgentBackground.retryUnsaved()},
+            onShare=::shareMessage,onReuse={reuseMessage=it},onDelete={deleteMessage=it},
+            durableKeys=storedKeys,jumpTarget=jumpTarget,jumpRequest=jumpRequest)
           // Only required device approval and exclusive local operations remain outside the timeline.
           if(advancedComputer?.phase=="running"||readTask?.phase in setOf("running","paused","review")||agentRunning||mediaTask?.phase=="running"||pendingPlan.isNotEmpty()||replaceTextAllowed&&answer.isNotBlank()){
             Column(Modifier.fillMaxWidth().heightIn(max=220.dp).verticalScroll(rememberScrollState()).padding(horizontal=12.dp)){
@@ -1906,7 +1918,7 @@ class AssistantActivity : ComponentActivity() {
         val attachedText=if(documents.isEmpty())source else documents.mapIndexedNotNull{index,doc->if(index in includedDocs)"Tài liệu: "+doc.title+"\n"+doc.body else null}.joinToString("\n\n")
         if(request.kind.document&&request.prompt.length+attachedText.length+100>AiPolicy.MAX_TEXT){status="Tệp quá lớn cho lượt tạo tài liệu. Nội dung đính kèm vẫn được giữ.";creativePending=null;return@TextButton}
         creativePending=null
-        if(cfg!=null&&!busy&&!parallelBusy()){
+        if(cfg!=null&&!busy){
           if(submitBackground(QueuedChat(java.util.UUID.randomUUID().toString(),requestText,cfg,false,image=input,creative=request,documentText=attachedText)))clearAttachment()
         }
       }){Text("Tạo")}},dismissButton={TextButton(onClick={creativePending=null}){Text("Hủy")}})}
@@ -2013,6 +2025,19 @@ class AssistantActivity : ComponentActivity() {
           }
         }){Text("Bắt đầu")}},dismissButton={TextButton(onClick={mediaPending=null}){Text("Hủy")}})
     }
+    reuseMessage?.let{content->AlertDialog(onDismissRequest={reuseMessage=null},title={Text("Dùng lại nội dung?")},
+      text={Text("Sao chép vào ô nhập để chỉnh sửa và gửi thành yêu cầu mới. Tin nhắn gốc vẫn được giữ.")},
+      confirmButton={TextButton(onClick={reuseMessage=null;prompt=content.take(AiPolicy.MAX_TEXT);clearReply();focusRequest++}){Text("Dùng lại")}},
+      dismissButton={TextButton(onClick={reuseMessage=null}){Text("Hủy")}})}
+    deleteMessage?.let{message->AlertDialog(onDismissRequest={deleteMessage=null},title={Text("Xóa lượt chat này?")},
+      text={Text("Xóa cả yêu cầu và phản hồi của lượt này khỏi lịch sử và ký ức liên quan. Không hủy tác vụ API đã thực hiện hoặc xóa tệp đã xuất.")},
+      confirmButton={TextButton(onClick={deleteMessage=null;lifecycleScope.launch{
+        try{
+          val saved=withContext(Dispatchers.IO){agentWebStore.get(message.row.owner)}
+          if(saved!=null&&saved.turns.size==1&&message.row.position==0&&ConversationQueue.completed(saved.activeUser,saved.activeAnswer,saved.turns))deleteAgentWeb(message.row.owner)
+          else status="Không thể xóa riêng lượt này an toàn."
+        }catch(e:CancellationException){throw e}catch(_:Exception){status="Không kiểm tra được lượt chat."}
+      }}){Text("Xóa")}},dismissButton={TextButton(onClick={deleteMessage=null}){Text("Hủy")}})}
     if (attachmentMenu) ModalBottomSheet(onDismissRequest = { attachmentMenu = false }) {
       Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
         AgentSettingsRow("Chụp hình", "", Icons.Default.CameraAlt, enabled = enabled && skillEnabled(Mode.SCREEN), onClick = {

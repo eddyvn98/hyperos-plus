@@ -16,6 +16,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.graphics.Color
@@ -97,8 +99,8 @@ internal fun AgentWebMessageList(
 }
 
 @Composable
-internal fun AgentWebUserBubble(text: String) {
-  BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+internal fun AgentWebUserBubble(text: String,modifier:Modifier=Modifier) {
+  BoxWithConstraints(modifier.fillMaxWidth().padding(top = 4.dp)) {
     Box(Modifier.align(Alignment.CenterEnd).widthIn(max = maxWidth * 0.9f)) {
       Surface(shape = RoundedCornerShape(24.dp, 24.dp, 6.dp, 24.dp),
         color = if (MaterialTheme.colorScheme.background.luminance() < 0.2f)
@@ -115,7 +117,7 @@ internal fun AgentWebUserBubble(text: String) {
 @Composable
 internal fun AgentWebAssistantMessage(
   text: String, onCopy: (String) -> Unit, regenerate: (() -> Unit)?,
-  onFollowUp:((String)->Unit)?=null,onExport:((String)->Unit)?=null,streaming:Boolean=false,uiScope:UiTurnScope?=null,compactActions:Boolean=false,onReply:(()->Unit)?=null,
+  onFollowUp:((String)->Unit)?=null,onExport:((String)->Unit)?=null,streaming:Boolean=false,uiScope:UiTurnScope?=null,compactActions:Boolean=false,onReply:(()->Unit)?=null,showActions:Boolean=true,
 ) {
   // The live mascot belongs to the status row, not to every historical answer.
   // Keep the entire content width available to Markdown, tables and rich blocks.
@@ -124,7 +126,8 @@ internal fun AgentWebAssistantMessage(
     Box(Modifier.fillMaxWidth().testTag("agent-assistant-content")) {
       AgentWebMarkdown(text,onFollowUp=onFollowUp,streaming=streaming,uiScope=uiScope)
     }
-    if(compactActions){
+    if(!showActions){ /* timeline owns the message actions */ }
+    else if(compactActions){
       if(!streaming){
         var menu by remember{mutableStateOf(false)}
         Box(Modifier.align(Alignment.End)){
@@ -154,11 +157,14 @@ internal fun AgentWebComposer(
   onTools: () -> Unit, onMic: () -> Unit, onSend: () -> Unit, onStop: () -> Unit,
   recording:Boolean=false,attachment:String="",attachmentReady:Boolean=false,onAttachmentPreview:()->Unit={},onRemoveAttachment:()->Unit={},
   queueAllowed:Boolean=false,toolsEnabled:Boolean=enabled,queued:Int=0,minimal:Boolean=false,
+  replyQuote:MimiMessageQuote?=null,onCancelReply:()->Unit={},onJumpReply:()->Unit={},focusRequest:Int=0,
 ) {
   val focus = LocalFocusManager.current
   val keyboard = LocalSoftwareKeyboardController.current
   var modelMenu by remember { mutableStateOf(false) }
   var effortMenu by remember { mutableStateOf(false) }
+  val requester=remember{FocusRequester()}
+  LaunchedEffect(focusRequest,enabled){if(focusRequest>0&&enabled){requester.requestFocus();keyboard?.show()}}
   Surface(modifier = Modifier.fillMaxWidth().testTag("agent-composer"), color = MaterialTheme.colorScheme.background) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)) {
         if(queued>0)Text("Đang chờ: "+queued+" yêu cầu",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
@@ -169,13 +175,22 @@ internal fun AgentWebComposer(
       Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant), shadowElevation = 2.dp) {
         Column(Modifier.fillMaxWidth().padding(6.dp)) {
+          replyQuote?.let{quote->Row(Modifier.fillMaxWidth().padding(start=6.dp),verticalAlignment=Alignment.CenterVertically){
+            TextButton(onClick=onJumpReply,modifier=Modifier.weight(1f),contentPadding=PaddingValues(horizontal=4.dp)){
+              Column(Modifier.fillMaxWidth()){
+                Text(if(quote.ref.assistant)"Trả lời Mimi" else "Trả lời bạn",color=MaterialTheme.colorScheme.primary,style=MaterialTheme.typography.labelMedium)
+                Text(quote.preview,maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodySmall)
+              }
+            }
+            IconButton(onClick=onCancelReply){Icon(Icons.Default.Close,"Bỏ trả lời")}
+          }}
           if(attachment.isNotBlank()) Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
             TextButton(enabled=enabled,onClick=onAttachmentPreview,modifier=Modifier.weight(1f)){Icon(Icons.Default.AttachFile,null);Text(attachment,maxLines=1,overflow=TextOverflow.Ellipsis)}
             IconButton(enabled=enabled,onClick=onRemoveAttachment){Icon(Icons.Default.Close,"Bỏ đính kèm")}
           }
           BasicTextField(value, onValueChange, enabled = enabled, minLines = 1, maxLines = 4,
             textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp, lineHeight = 25.sp),
-            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("agent-input"),
+            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).focusRequester(requester).testTag("agent-input"),
             decorationBox = { inner ->
               Box(Modifier.padding(horizontal = 8.dp, vertical = 8.dp)) {
                 if (value.isEmpty()) Text(if(minimal)"Nhắn tin cho Mimi..."else "Hỏi bất kỳ điều gì", color = MaterialTheme.colorScheme.onSurfaceVariant)

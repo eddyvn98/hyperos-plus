@@ -65,6 +65,14 @@ class ContinuousTimelineTest{
     assertTrue(context.any{it.user=="Vé Vietjet Eco"})
     assertEquals("Hai người",context.last().user)
   }
+  @Test fun exactMessageReferenceIncludesRoleAndPosition(){
+    val row=TimelineRow("owner",7,"request","response")
+    val events=ContinuousTimeline.messages(listOf(row))
+    assertEquals(MimiMessageRef("owner",7,false),events.first().ref)
+    assertEquals(MimiMessageRef("owner",7,true),events.last().ref)
+    assertNotEquals(events.first().key,events.last().key)
+    assertEquals("request",MimiMessageQuote(events.first().ref," request ").preview)
+  }
   @Test fun contextUsesBudgetRatherThanFixedTurnCount(){
     val rows=List(120){i->TimelineRow("work-"+i,0,"question "+i,"answer "+i,at=i.toLong(),answeredAt=i.toLong())}
     val result=ContinuousTimeline.contextual(rows,"continue",budgetBytes=48_000)

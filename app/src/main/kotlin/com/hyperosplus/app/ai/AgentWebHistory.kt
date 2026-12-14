@@ -89,7 +89,7 @@ internal class AgentWebHistoryStore(context: Context) {
     val timelineChanges=kotlinx.coroutines.flow.MutableStateFlow(0L)
     val timelineInvalidations=kotlinx.coroutines.flow.MutableStateFlow(0L)
   }
-  private class Database(ctx:Context):SQLiteOpenHelper(ctx,"agent_sessions.db",null,11){
+  private class Database(ctx:Context):SQLiteOpenHelper(ctx,"agent_sessions.db",null,12){
     override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
     override fun onCreate(db:SQLiteDatabase){
       db.execSQL("CREATE TABLE sessions(id TEXT PRIMARY KEY,title TEXT NOT NULL,locked INTEGER NOT NULL,pinned INTEGER NOT NULL,updated INTEGER NOT NULL,draft TEXT NOT NULL,active_user TEXT NOT NULL,active_answer TEXT NOT NULL,digest_through INTEGER NOT NULL,digest_text TEXT NOT NULL,queued_text TEXT NOT NULL DEFAULT '[]')")
@@ -105,6 +105,7 @@ internal class AgentWebHistoryStore(context: Context) {
       createWorkLinks(db)
       createTimelineIndex(db)
       createMessageEvents(db)
+      createMessageReplies(db)
     }
     private fun createWorkLinks(db:SQLiteDatabase){
       db.execSQL("CREATE TABLE IF NOT EXISTS work_links(owner TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,parent TEXT NOT NULL,question TEXT NOT NULL,created INTEGER NOT NULL,mode INTEGER NOT NULL DEFAULT 0,delivered INTEGER NOT NULL DEFAULT 0)")
@@ -142,6 +143,10 @@ internal class AgentWebHistoryStore(context: Context) {
       db.execSQL("CREATE TRIGGER IF NOT EXISTS message_event_insert AFTER INSERT ON timeline_keys BEGIN "+sync+" END")
       db.execSQL("CREATE TRIGGER IF NOT EXISTS message_event_update AFTER UPDATE OF at,answered ON timeline_keys BEGIN "+sync+" END")
     }
+    private fun createMessageReplies(db:SQLiteDatabase){
+      db.execSQL("CREATE TABLE IF NOT EXISTS message_replies(owner TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,target_owner TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,target_pos INTEGER NOT NULL,target_role INTEGER NOT NULL)")
+      db.execSQL("CREATE INDEX IF NOT EXISTS message_replies_target ON message_replies(target_owner)")
+    }
     private fun createSemantic(db:SQLiteDatabase){
       db.execSQL("CREATE TABLE semantic_recall(session_id TEXT NOT NULL,position INTEGER NOT NULL,namespace TEXT NOT NULL,fingerprint TEXT NOT NULL,vector TEXT NOT NULL,PRIMARY KEY(session_id,position,namespace),FOREIGN KEY(session_id,position) REFERENCES turns(session_id,position) ON DELETE CASCADE)")
       db.execSQL("CREATE INDEX semantic_namespace ON semantic_recall(namespace)")
@@ -152,7 +157,7 @@ internal class AgentWebHistoryStore(context: Context) {
     private fun createResearch(db:SQLiteDatabase){db.execSQL("CREATE TABLE research_jobs(id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,question TEXT NOT NULL,model TEXT NOT NULL,stage TEXT NOT NULL,done INTEGER NOT NULL,total INTEGER NOT NULL,updated INTEGER NOT NULL,payload TEXT NOT NULL)")}
     private fun createRecall(db:SQLiteDatabase){db.execSQL("CREATE VIRTUAL TABLE recall_index USING fts4(session_id,position,terms,tokenize=unicode61)")}
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-      require(oldVersion in 1..10&&newVersion==11)
+      require(oldVersion in 1..11&&newVersion==12)
       if(oldVersion==1){createRecall(db);db.rawQuery("SELECT session_id,position,user_text,assistant_text FROM turns",null).use{c->while(c.moveToNext())index(db,c.getString(0),c.getInt(1),ChatTurn(c.getString(2),c.getString(3)))}}
       if(oldVersion<3)db.execSQL("ALTER TABLE sessions ADD COLUMN queued_text TEXT NOT NULL DEFAULT '[]'")
       if(oldVersion<4)createResearch(db)
@@ -166,7 +171,8 @@ internal class AgentWebHistoryStore(context: Context) {
         db.execSQL("ALTER TABLE work_links ADD COLUMN delivered INTEGER NOT NULL DEFAULT 0")
       }
       if(oldVersion<10)createTimelineIndex(db)
-      createMessageEvents(db)
+      if(oldVersion<11)createMessageEvents(db)
+      createMessageReplies(db)
     }
     companion object{
       fun index(db:SQLiteDatabase,id:String,position:Int,turn:ChatTurn){
@@ -323,6 +329,21 @@ internal class AgentWebHistoryStore(context: Context) {
       }}
     }
     ContinuousTimeline.mergeMessages(rows)
+  }
+  private fun quote(db:SQLiteDatabase,ref:MimiMessageRef):MimiMessageQuote?{
+    val body=if(ref.assistant)"CASE WHEN k.complete=1 THEN t.assistant_text ELSE s.active_answer END" else "CASE WHEN k.complete=1 THEN t.user_text ELSE s.active_user END"
+    val sql="SELECT "+body+" FROM message_events e JOIN timeline_keys k ON k.owner=e.owner AND k.pos=e.pos JOIN sessions s ON s.id=e.owner LEFT JOIN turns t ON t.session_id=e.owner AND t.position=e.pos WHERE e.owner=? AND e.pos=? AND e.role=?"
+    return db.rawQuery(sql,arrayOf(ref.owner,ref.position.toString(),if(ref.assistant)"1" else "0")).use{cursor->
+      if(cursor.moveToFirst())cursor.getString(0)?.let{MimiMessageQuote(ref,if(ref.assistant)RichResponse.plain(it)else it)}else null
+    }
+  }
+  suspend fun messageQuote(ref:MimiMessageRef):MimiMessageQuote?=mutex.withLock{quote(db(),ref)}
+  suspend fun replyQuote(owner:String):MimiMessageQuote?=mutex.withLock{
+    val database=db()
+    val ref=database.rawQuery("SELECT target_owner,target_pos,target_role FROM message_replies WHERE owner=?",arrayOf(owner)).use{c->
+      if(c.moveToFirst())MimiMessageRef(c.getString(0),c.getInt(1),c.getInt(2)!=0)else null
+    }
+    ref?.let{quote(database,it)}
   }
   suspend fun workActivity(owner:String,position:Int):List<WorkEvent> = mutex.withLock{
     db().rawQuery("SELECT events FROM work_activity WHERE owner=? AND pos=?",arrayOf(owner,position.toString())).use{c->if(c.moveToFirst())WorkActivity.decode(c.getString(0))else emptyList()}
@@ -635,12 +656,17 @@ internal class AgentWebHistoryStore(context: Context) {
   }
   suspend fun upsert(item:AgentWebConversation)=mutate{put(it,item)}
   /** Atomic commit of conversation, pending requests and completed request retirement. */
-  suspend fun saveRuntime(item:AgentWebConversation,workingOnly:Boolean,tasks:List<TaskCheckpoint>,finishedId:String?,parent:String?=null,steer:Boolean=false,deliveredInputs:List<String> = emptyList(),activityPosition:Int=-1,events:List<WorkEvent> = emptyList())=mutate{db->
+  suspend fun saveRuntime(item:AgentWebConversation,workingOnly:Boolean,tasks:List<TaskCheckpoint>,finishedId:String?,parent:String?=null,steer:Boolean=false,deliveredInputs:List<String> = emptyList(),activityPosition:Int=-1,events:List<WorkEvent> = emptyList(),replyRef:MimiMessageRef?=null)=mutate{db->
     if(workingOnly)working(db,item) else put(db,item)
     if(parent!=null&&parent!=item.id){
       val question=tasks.firstOrNull()?.question.orEmpty()
       if(question.isNotBlank())db.insertWithOnConflict("work_links",null,ContentValues().apply{
         put("owner",item.id);put("parent",parent);put("question",question);put("created",ContinuousTimeline.time(item.id,item.updatedAt));put("mode",if(steer)1 else 0)
+      },SQLiteDatabase.CONFLICT_IGNORE)
+    }
+    if(replyRef!=null&&replyRef.owner!=item.id&&quote(db,replyRef)!=null){
+      db.insertWithOnConflict("message_replies",null,ContentValues().apply{
+        put("owner",item.id);put("target_owner",replyRef.owner);put("target_pos",replyRef.position);put("target_role",if(replyRef.assistant)1 else 0)
       },SQLiteDatabase.CONFLICT_IGNORE)
     }
     for(task in tasks){

@@ -253,6 +253,25 @@ class AgentWebHistoryStoreTest {
       assertEquals(2,store.timelineMessagesPage(query="late result").size)
     }finally{store.close()}
   }
+  @Test fun exactReplySurvivesReloadAndTargetDeletion()=runBlocking{
+    val target=ContinuousTimeline.owner()
+    val child=ContinuousTimeline.owner()
+    val ref=MimiMessageRef(target,0,true)
+    val writer=AgentWebHistoryStore(context)
+    try{
+      writer.upsert(AgentWebConversation(id=target,turns=listOf(ChatTurn("old question","old answer"),ChatTurn("other question","other answer"))))
+      val request=TaskCheckpoint("reply-test",child,"follow up","chat","queued","qwen4-max",AiPolicy.DEFAULT_ENDPOINT,false)
+      writer.saveRuntime(AgentWebConversation(id=child,activeUser="follow up"),false,listOf(request),null,target,replyRef=ref)
+    }finally{writer.close()}
+    val reader=AgentWebHistoryStore(context)
+    try{
+      assertEquals(ref,reader.replyQuote(child)?.ref)
+      assertEquals("old answer",reader.replyQuote(child)?.text)
+      reader.remove(target)
+      assertEquals(null,reader.replyQuote(child))
+      assertTrue(reader.get(child)!=null)
+    }finally{reader.close()}
+  }
   @Test fun messageIndexMigratesV10AndTracksRemoval()=runBlocking{
     val writer=AgentWebHistoryStore(context)
     val id=ContinuousTimeline.owner()

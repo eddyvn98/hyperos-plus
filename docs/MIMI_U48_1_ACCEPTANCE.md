@@ -1,0 +1,7 @@
+# U48.1 continuous chat interaction
+
+- Reverse timeline follows new streaming content only when near newest; automatic older-page loading and latest button.
+- Stable message reference includes owner, position and role. v12 stores explicit reply references atomically with checkpoints, preserves originals, removes references on target session deletion, and resolves exact completed turn for runtime. Quote jump targets loaded messages; unloaded quotes open a bounded preview instead of pretending to scroll to them.
+- Unified per-message actions: reply, copy, Android share, assistant PDF, reuse user text as new draft, confirmed removal of eligible standalone completed request/response pairs. No silent edit of old prompts or deletion of entire legacy multi-turn histories. User bubble horizontal swipe and action-strip long press. Separate exclusive device approvals remain.
+- Ordinary attachment send and local import / transcription can run alongside the selected background run subject to foreground busy and device constraints. Voice is still transcription, not durable voice message. Media payload storage, exact single-event delete, pin/reactions, multi-select, true voice playback, full history jump/search navigation and RAM window eviction remain future work.
+- Added source tests for reply identity and persistence. Verify Gradle lint, unit tests, instrumentation, v11 to v12 upgrade, IME, gestures, scrolling, share, deletion and concurrent image/chat on K40. No Android build or device tests have been executed in this change.

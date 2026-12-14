@@ -146,7 +146,7 @@ internal object AgentBackground {
     val gate=foreground(app!!)?:return false
     val run=old?:ConversationRun(initial.id,initial).also{runs[initial.id]=it}
     run.pending.addLast(request);run.draft=initial.draft
-    if(run.parentOwner==null){run.parentOwner=request.parentOwner;run.steer=request.steer}
+    if(run.parentOwner==null){run.parentOwner=request.parentOwner;run.steer=request.steer;run.replyRef=request.replyRef}
     publish(run)
     if(old!=null){scope.launch{try{persist(run)}catch(_:Exception){run.status="Chưa lưu được yêu cầu chờ.";publish(run)}};return true}
     run.job=scope.launch(start=CoroutineStart.UNDISPATCHED){execute(run,gate)}
@@ -162,7 +162,7 @@ internal object AgentBackground {
       listOfNotNull(run.current?.let{TaskCheckpoint.of(run.owner,it,"running")})
     val finished=run.finishedRequestId
     val items=withContext(Dispatchers.IO){
-      db.saveRuntime(snap,previous!=null&&previous.turns===snap.turns&&previous.digest==snap.digest,tasks,finished,run.parentOwner,run.steer,run.deliveredInputs,run.activityPosition,run.events)
+      db.saveRuntime(snap,previous!=null&&previous.turns===snap.turns&&previous.digest==snap.digest,tasks,finished,run.parentOwner,run.steer,run.deliveredInputs,run.activityPosition,run.events,run.replyRef)
     }
     run.finishedRequestId=null
     if(finished!=null)run.deliveredInputs=emptyList()
@@ -214,6 +214,9 @@ internal object AgentBackground {
           continue
         }
         run.contextHistory=withContext(Dispatchers.IO){db.contextRows(run.owner,request.user,parent,ModelCapabilities.contextBytes(if(request.image==null)request.config.textModel else request.config.visionModel,request.image!=null,request.config.effort))}
+        val exactReply=request.replyRef?:withContext(Dispatchers.IO){db.replyQuote(run.owner)?.ref}
+        val exactTurn=exactReply?.let{ref->withContext(Dispatchers.IO){db.readTurn(ref.owner,ref.position)}}?.takeIf(SessionRecall::searchable)
+        if(exactTurn!=null)run.contextHistory=run.contextHistory.filterNot{it==exactTurn}+exactTurn
         val route=UnifiedRouting.route(request)
         val webWork=request.plain&&request.web&&(ContextualWeb.requested(request.user)||ContextualWeb.contextual(request.user,run.modelHistory))
         val longWork=webWork||route in setOf(AgentRoute.GRAPH,AgentRoute.RESEARCH,AgentRoute.BROWSER,AgentRoute.BROWSER_AGENT,AgentRoute.SKILL,AgentRoute.VIDEO,AgentRoute.DOCUMENT,AgentRoute.IMAGE)
@@ -363,7 +366,7 @@ internal object AgentBackground {
               when{
                 ContextualWeb.bareSearch(request.user)&&parent==null->null
                 parent!=null->{
-                  val linked=withContext(Dispatchers.IO){db.get(parent)?.turns.orEmpty().takeLast(5)}
+                  val linked=if(exactTurn!=null)listOf(exactTurn)else withContext(Dispatchers.IO){db.get(parent)?.turns.orEmpty().takeLast(5)}
                   ContextualWeb.resolve(cfg,request.user,linked)
                 }
                 else->ContextualWeb.resolve(cfg,request.user,run.modelHistory)
