@@ -235,7 +235,7 @@ internal object AgentGraph {
     if(cached!=null){
       val trace=GraphTrace.of(latest,meter)
       val sources=latest.observations.filter{it.ok}.flatMap{it.sources}.distinct()
-      onText(cached+(if(sources.isNotEmpty())"\n\n## Nguồn công cụ trả về\n"+sources.joinToString("\n"){"- "+it} else "")+trace.markdown())
+      onText(cached+SourcePresentation.fence(sources)+trace.markdown())
       onUsage(trace.usage.tokens.coerceAtMost(Int.MAX_VALUE.toLong()).toInt().takeIf{trace.usage.reported>0})
       if(!scope.device)onLearning(latest.observations.map{it.action.tool to it.ok})
       return latest.observations.any{it.ok&&it.action.tool in setOf("search","page","browser")}
@@ -343,7 +343,7 @@ internal object AgentGraph {
     val finalCheckpoint=runCatching{meter.checkpoint(encode(state.copy(finalAnswer=output.toString())))}
       .getOrNull()?.takeIf{it.length<=MAX_CHECKPOINT}
     checkpoint(finalCheckpoint?:meter.checkpoint(encode(state)))
-    onText(output.toString()+(if(sources.isNotEmpty())"\n\n## Nguồn công cụ trả về\n"+sources.joinToString("\n"){"- "+it} else "")+trace.markdown())
+    onText(output.toString()+SourcePresentation.fence(sources)+trace.markdown())
     if(!scope.device)onLearning(state.observations.map{it.action.tool to it.ok})
     return state.observations.any{it.ok&&it.action.tool in setOf("search","page","browser")}
   }

@@ -468,6 +468,12 @@ internal fun parseAgentWebMarkdown(text: String,streaming:Boolean=false): List<M
       continue
     }
     val content = line.trim()
+    val legacySources=SourcePresentation.legacy(lines,index)
+    if(legacySources!=null){
+      result.add(MarkdownBlock.Rich(RichBlock.Sources(legacySources.first)))
+      index=legacySources.second
+      continue
+    }
     fun cells(value:String)=value.trim().trim('|').split('|').map{it.trim()}
     if(content.contains("|")&&index+1<lines.size){
       val headers=cells(content);val delimiter=cells(lines[index+1])

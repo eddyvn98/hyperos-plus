@@ -76,6 +76,7 @@ import java.text.NumberFormat
         UiSaveControls(state)
       }
     }
+    is RichBlock.Sources->SourceSummaryView(block.items)
     is RichBlock.Adaptive->AdaptiveResponseView(block.value,onFollowUp)
     is RichBlock.Calculator->CalculatorView(block)
     is RichBlock.Flow->Column(Modifier.fillMaxWidth().padding(vertical=8.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){

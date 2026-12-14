@@ -12,6 +12,7 @@ internal sealed interface RichBlock {
   data class FollowUps(val items:List<String>):RichBlock
   data class Artifact(val value:LocalArtifact):RichBlock
   data class Adaptive(val value:AdaptiveBlock):RichBlock
+  data class Sources(val items:List<SourceEntry>):RichBlock
 }
 internal object RichResponse {
   val instructions="""
@@ -32,10 +33,11 @@ internal object RichResponse {
     Không tạo link tệp giả; chỉ nói đã tạo sản phẩm nếu công cụ thực sự trả về tệp.
   """.trimIndent()+"\n"+AdaptiveUi.instructions
   fun parse(raw:String):RichBlock? = try {
-    require(raw.length<=24_000)
+    require(raw.length<=128_000)
     val tok=org.json.JSONTokener(raw.trim())
     val o=tok.nextValue() as JSONObject
     require(tok.nextClean()=='\u0000')
+    require(o.optString("type")=="sources"||raw.length<=24_000)
     fun string(key:String,max:Int)=o.getString(key).trim().also{require(it.isNotBlank()&&it.length<=max)}
     fun list(key:String,max:Int,len:Int):List<String>{
       val arr=o.getJSONArray(key);require(arr.length() in 1..max)
@@ -51,6 +53,13 @@ internal object RichResponse {
         }
         if(kind=="pie")require(points.all{it.second>=0}&&points.sumOf{it.second}>0)
         RichBlock.Chart(string("title",120),kind,o.optString("unit").take(20),points)
+      }
+      "sources"->{
+        require(o.keys().asSequence().toSet()==setOf("type","urls"))
+        val urls=list("urls",SourcePresentation.LIMIT,1200)
+        val items=SourcePresentation.entries(urls)
+        require(items.isNotEmpty()&&urls.all{WebResearchPolicy.sourceUrl(it)!=null})
+        RichBlock.Sources(items)
       }
       "adaptive"->RichBlock.Adaptive(AdaptiveUi.parse(o))
       "calculator"->LocalCalculator.parse(o)
@@ -71,6 +80,7 @@ internal object RichResponse {
       is RichBlock.FollowUps->""
       is RichBlock.Artifact->"[Tệp "+b.value.kind.label+"]"
       is RichBlock.Adaptive->AdaptiveUi.plain(b.value)
+      is RichBlock.Sources->SourcePresentation.plain(b.items.map{it.url})
       else->m.value
     }
   }.trim()

@@ -339,10 +339,7 @@ internal object AgentBackground {
               if(verified){
                 completedWebQuery=webQuery
                 val sources=result?.sources.orEmpty()
-                if(sources.isNotEmpty()){
-                  output.append("\n\n## Nguồn do DashScope trả về\n")
-                  sources.forEachIndexed{i,url->output.append("- [Nguồn "+(i+1)+"]("+url+")\n")}
-                }
+                output.append(SourcePresentation.fence(sources))
                 run.status="Đã nghiên cứu web."
               }else{
                 output.clear()

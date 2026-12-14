@@ -57,7 +57,7 @@ internal object DeepResearch {
   fun sourceAppendix(job:ResearchJob):String{
     val urls=job.findings.flatMap{it.sources}.mapNotNull(WebResearchPolicy::sourceUrl).distinct()
     return if(urls.isEmpty())"\n\nKhông có URL nguồn được API xác nhận trong các bước nghiên cứu."
-    else "\n\n## Nguồn trả về từ các bước nghiên cứu\n"+urls.mapIndexed{i,url->"- [Nguồn "+(i+1)+"]("+url+")"}.joinToString("\n")
+    else SourcePresentation.fence(urls)
   }
   /**
    * Checkpoint before and after each paid call. Never automatically resume from a killed process.
