@@ -470,7 +470,7 @@ class AssistantActivity : ComponentActivity() {
             if (result.jpeg != null) {
               clearAttachment();image = result.jpeg;attachmentLabel="Ảnh màn hình"
                         page = Page.MAIN
-              proposal = null
+              clearPhoneDialog()
             }
             status = result.message
           }
@@ -615,7 +615,7 @@ class AssistantActivity : ComponentActivity() {
     tokens = null
     status = if(conversation.id !in conversationRuns && conversation.activeUser.isNotBlank() && !ConversationQueue.completed(conversation.activeUser,conversation.activeAnswer,conversation.turns)) "Yêu cầu trước chưa có phản hồi hoàn chỉnh. Có thể gửi lại khi cần." else ""
     if(conversation.queued.isNotEmpty()&&conversation.id !in conversationRuns)status="Đã khôi phục yêu cầu chờ vào ô nhập. Chưa tự gửi lại."
-    proposal = null
+    clearPhoneDialog()
     (conversationRuns[conversation.id]?:AgentBackground.unsaved[conversation.id])?.let{run->prompt=run.draft;publishRun(run)}
   }
 
@@ -785,7 +785,7 @@ class AssistantActivity : ComponentActivity() {
     work = null
     busy = false;preparingAttachment=false
     endLiveCall();dictationSend=false;capture?.cancel();voiceJob?.cancel()
-    proposal = null
+    clearPhoneDialog()
     selectedApp = null
     answer = ""
     clearAttachment()
@@ -907,7 +907,7 @@ class AssistantActivity : ComponentActivity() {
           }catch(e:CancellationException){throw e}catch(_:Exception){failed++}
         }
       }finally{deleteAfter?.delete()}
-      proposal=null
+      clearPhoneDialog()
       val skipped=uris.distinct().size-added
       status=if(skipped>0)
         "Đã thêm "+added+" ảnh; "+skipped+" ảnh chưa thêm (giới hạn hoặc không đọc được)."
@@ -935,7 +935,7 @@ class AssistantActivity : ComponentActivity() {
       source = AttachmentReader.documentText(this, uri)
       originalAttempted=true;originalMedia=AttachmentReader.original(this,uri)
       originalMedia?.let{attachmentLabel=it.name}
-      proposal = null
+      clearPhoneDialog()
       status = if(originalMedia!=null)
         "Đã đọc tài liệu. Bản gốc sẽ lưu cùng tin nhắn."
       else
@@ -1047,7 +1047,7 @@ class AssistantActivity : ComponentActivity() {
       if(submitBackground(QueuedChat(java.util.UUID.randomUUID().toString(),label,cfg,false,input=combined,image=attachment,media=media,extraImages=extraImages))){clearAttachment();draftVoice=null}
       return
     }
-    proposal = null
+    clearPhoneDialog()
     selectedApp = null
     appMatches = emptyList()
     if(!hasAttachment)replaceTextAllowed=false
@@ -2213,7 +2213,7 @@ class AssistantActivity : ComponentActivity() {
       }},confirmButton={TextButton(onClick={attachmentPreview=false}){Text("Xong")}})
     if(showLocalSearch)AlertDialog(onDismissRequest={showLocalSearch=false},title={Text("Tìm trên máy")},text={Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState())){
       OutlinedTextField(searchQuery,{searchQuery=it.take(120)},label={Text("Từ khóa")});TextButton(onClick={docsPicker.launch(AttachmentReader.documentTypes)}){Text("Chọn tài liệu")}
-      if(searchQuery.isNotBlank()){apps.filter{it.label.contains(searchQuery,true)}.take(12).forEach{app->TextButton(onClick={showLocalSearch=false;selectedApp=app;appMatches=listOf(app);proposal=PhoneAction.OpenApp(app.label)}){Text(app.label)}};documents.forEach{doc->val hits=doc.body.lineSequence().filter{it.contains(searchQuery,true)}.take(3).toList();if(hits.isNotEmpty()){Text(doc.title);Text(hits.joinToString("\n"){it.take(300)})}}}
+      if(searchQuery.isNotBlank()){apps.filter{it.label.contains(searchQuery,true)}.take(12).forEach{app->TextButton(onClick={showLocalSearch=false;clearPhoneDialog();selectedApp=app;appMatches=listOf(app);proposal=PhoneAction.OpenApp(app.label)}){Text(app.label)}};documents.forEach{doc->val hits=doc.body.lineSequence().filter{it.contains(searchQuery,true)}.take(3).toList();if(hits.isNotEmpty()){Text(doc.title);Text(hits.joinToString("\n"){it.take(300)})}}}
     }},confirmButton={TextButton(onClick={showLocalSearch=false;if(documents.isNotEmpty()){attachmentLabel="Tài liệu đã chọn";attachmentPreview=true}}){Text("Xong")}})
     taskResume?.let{task->AlertDialog(onDismissRequest={taskResume=null},title={Text("Tiếp tục tác vụ Mimi?")},
       text={Text(if(task.stage=="queued")"Gửi yêu cầu đang chờ bằng model đã chọn." else "Có thể cần gọi API lại và phát sinh phí. Mimi không tự gửi lại yêu cầu có trạng thái chưa xác định.")},
