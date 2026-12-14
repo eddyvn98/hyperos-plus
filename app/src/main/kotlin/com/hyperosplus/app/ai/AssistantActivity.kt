@@ -240,6 +240,8 @@ class AssistantActivity : ComponentActivity() {
   private var callControl:MimiCallControl?=null
   private var callOpen by mutableStateOf(false)
   private var profileOpen by mutableStateOf(false)
+  private var recentPermissionRevision by mutableStateOf(0)
+  private val recentPermissions=registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()){recentPermissionRevision++}
   private var profileName by mutableStateOf("Mimi")
   private var profileAvatar by mutableStateOf<ByteArray?>(null)
   private val profileImagePicker=registerForActivityResult(ActivityResultContracts.GetContent()){uri->if(uri!=null)saveProfileAvatar(uri)}
@@ -346,22 +348,36 @@ class AssistantActivity : ComponentActivity() {
       status = "Đã đọc ${documents.size} tài liệu trên máy. Chưa tải lên."
     }
   }
-  private val attachmentPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-    if (uri != null && uri.scheme == "content") {
+  private val attachmentPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if(uri!=null)importPickedFile(uri) }
+  private fun importPickedFile(uri:Uri){
+    if (uri.scheme == "content") {
       val mime = runCatching { contentResolver.getType(uri) }.getOrNull()
-      if (mime == "video/mp4" && skillEnabled(Mode.SCREEN)) {
-        if(image!=null||hasDocumentDraft()){status="Bỏ hoặc gửi đính kèm hiện tại trước khi phân tích video.";return@registerForActivityResult}
+      if(mime?.startsWith("image/")==true&&skillEnabled(Mode.SCREEN)){importImage(uri)}
+      else if (mime == "video/mp4" && skillEnabled(Mode.SCREEN)) {
+        if(image!=null||hasDocumentDraft()){status="Bỏ hoặc gửi đính kèm hiện tại trước khi phân tích video.";return}
         mediaPending=uri.toString() to true
         mediaQuestion=prompt.ifBlank { "Phân tích video này" }
       } else if (mime == "application/pdf" && skillEnabled(Mode.SCREEN)) {
-        if(image!=null||hasDocumentDraft()){status="Bỏ đính kèm hiện tại trước khi chọn PDF.";return@registerForActivityResult}
+        if(image!=null||hasDocumentDraft()){status="Bỏ đính kèm hiện tại trước khi chọn PDF.";return}
         clearAttachment();attachmentLabel="PDF"
         pdfUri = uri; pdfPage = "1"; pdfTotal = null; renderPdf()
       } else if (skillEnabled(Mode.TEXT) && mime != "application/pdf") {
-        if(hasDocumentDraft()){status="Bỏ tài liệu hiện tại trước khi chọn tệp khác.";return@registerForActivityResult}
+        if(hasDocumentDraft()){status="Bỏ tài liệu hiện tại trước khi chọn tệp khác.";return}
         attachmentLabel="Tài liệu"
         importText(uri)
       } else status = "Loại tệp chưa được bật trong Công cụ."
+    }
+  }
+  private fun importRecentItems(items:List<MimiRecentItem>){
+    if(items.isEmpty()||busy||recording||historyChanging)return
+    val images=items.filter{it.mime.startsWith("image/")}
+    if(images.size==items.size&&skillEnabled(Mode.SCREEN)){importImages(images.map{it.uri});return}
+    if(items.size==1){importPickedFile(items.first().uri);return}
+    if(images.isNotEmpty()||items.any{it.video||it.mime=="application/pdf"}){status="Chọn ảnh riêng với PDF/video, hoặc gửi từng loại.";return}
+    if(!skillEnabled(Mode.TEXT)||hasDocumentDraft()){status="Bỏ tài liệu hiện tại hoặc bật công cụ đọc tài liệu.";return}
+    startWork(allowParallel=true,attachmentWork=true){
+      documents=AttachmentReader.documents(this,items.map{it.uri})
+      includedDocs=documents.indices.toSet();attachmentLabel="Tài liệu đã chọn";status="Đã đọc "+documents.size+" tài liệu."
     }
   }
   private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -2353,26 +2369,12 @@ class AssistantActivity : ComponentActivity() {
           else status="Không thể xóa riêng lượt này an toàn."
         }catch(e:CancellationException){throw e}catch(_:Exception){status="Không kiểm tra được lượt chat."}
       }}){Text("Xóa")}},dismissButton={TextButton(onClick={deleteMessage=null}){Text("Hủy")}})}
-    if (attachmentMenu) ModalBottomSheet(onDismissRequest = { attachmentMenu = false }) {
-      Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-        AgentSettingsRow("Camera", "Chụp ảnh mới", Icons.Default.CameraAlt, enabled = enabled && skillEnabled(Mode.SCREEN), onClick = {
-          attachmentMenu = false; openCamera()
-        })
-        SettingsDivider()
-        AgentSettingsRow("Ảnh", "Chọn nhiều ảnh", Icons.Default.Image, enabled = enabled && skillEnabled(Mode.SCREEN), onClick = {
-          attachmentMenu = false; imagePicker.launch("image/*")
-        })
-        SettingsDivider()
-        AgentSettingsRow("Tệp", "PDF, văn bản, Office hoặc video", Icons.Default.Description, enabled = enabled && (skillEnabled(Mode.SCREEN)||skillEnabled(Mode.TEXT)), onClick = {
-          attachmentMenu = false
-          val types = (if (skillEnabled(Mode.TEXT)) AttachmentReader.documentTypes.toList() else emptyList()) +
-            (if (skillEnabled(Mode.SCREEN)) listOf("application/pdf","video/mp4") else emptyList())
-          attachmentPicker.launch(types.toTypedArray())
-        })
-        if(skillEnabled(Mode.TEXT))AgentSettingsRow("Nhiều tài liệu","Chọn nhiều tệp văn bản",Icons.Default.Description,enabled=enabled,onClick={attachmentMenu=false;docsPicker.launch(AttachmentReader.documentTypes)})
-        Spacer(Modifier.height(16.dp))
-      }
-    }
+    if(attachmentMenu)MimiAttachmentSheet(canMedia=enabled&&skillEnabled(Mode.SCREEN),canFiles=enabled&&(skillEnabled(Mode.SCREEN)||skillEnabled(Mode.TEXT)),permissionRevision=recentPermissionRevision,
+      onPermission={recentPermissions.launch(arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manifest.permission.READ_MEDIA_VIDEO))},
+      onCamera={attachmentMenu=false;openCamera()},onSystemGallery={attachmentMenu=false;imagePicker.launch("image/*")},
+      onSystemFiles={attachmentMenu=false;val types=(if(skillEnabled(Mode.TEXT))AttachmentReader.documentTypes.toList()else emptyList())+(if(skillEnabled(Mode.SCREEN))listOf("application/pdf","video/mp4","image/*")else emptyList());attachmentPicker.launch(types.toTypedArray())},
+      onMultiDocuments={attachmentMenu=false;docsPicker.launch(AttachmentReader.documentTypes)},
+      onSelect={attachmentMenu=false;importRecentItems(it)},onDismiss={attachmentMenu=false})
     if (settingsStartMenu && page == Page.SETTINGS) AgentSelectionSheet("Màn hình khởi động",
       listOf("Gần đây", "Hội thoại mới"), if (startRecent) "Gần đây" else "Hội thoại mới",
       onSelect = { startRecent = it == "Gần đây"; agentWebPrefs.edit().putBoolean("start_recent", startRecent).apply(); settingsStartMenu = false },
