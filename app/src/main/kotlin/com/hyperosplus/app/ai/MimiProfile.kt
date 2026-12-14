@@ -80,7 +80,8 @@ internal object MimiProfile{
   val image by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null,avatar){value=withContext(Dispatchers.IO){avatar?.let{BitmapFactory.decodeByteArray(it,0,it.size)?.asImageBitmap()}}}
   Surface(modifier.clip(CircleShape),shape=CircleShape,color=MaterialTheme.colorScheme.primaryContainer){
     Box(contentAlignment=Alignment.Center){
-      if(image!=null)Image(image,name,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
+      val img=image
+      if(img!=null)Image(img,name,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
       else Icon(Icons.Default.Person,name,Modifier.fillMaxSize().padding(8.dp),tint=MaterialTheme.colorScheme.onPrimaryContainer)
     }
   }
@@ -103,7 +104,7 @@ private class ProfileTabCache{
   var artifactPreview by remember{mutableStateOf<LocalArtifact?>(null)}
   var loadedRevision by remember{mutableStateOf(revision)}
   var artifactLimit by remember(loadedRevision){mutableStateOf(60)}
-  val artifacts by produceState(emptyList<LocalArtifact>(),loadedRevision,artifactLimit){value=try{withContext(Dispatchers.IO){ArtifactLibrary.list(context,artifactLimit)}}catch(e:CancellationException){throw e}catch(_:Exception){emptyList()}}}
+  val artifacts by produceState(emptyList<LocalArtifact>(),loadedRevision,artifactLimit){value=try{withContext(Dispatchers.IO){ArtifactLibrary.list(context,artifactLimit)}}catch(e:CancellationException){throw e}catch(_:Exception){emptyList()}}
   var draft by remember(name,editing){mutableStateOf(name)}
   var tab by remember{mutableStateOf(0)}
   val caches=remember(loadedRevision){List(4){ProfileTabCache()}}
