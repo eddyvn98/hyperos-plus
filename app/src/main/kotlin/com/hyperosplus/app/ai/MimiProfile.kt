@@ -151,8 +151,11 @@ private class ProfileTabCache{
   val nearEnd by remember(list){derivedStateOf{val info=list.layoutInfo;val end=info.visibleItemsInfo.lastOrNull()?.index?:0;end>=info.totalItemsCount-3}}
   LaunchedEffect(nearEnd,loading,more,failure,media.size,links.size){if(nearEnd&&!loading&&more&&!failure&&(media.isNotEmpty()||links.isNotEmpty()))cache.requested++}
   val swipeThreshold=with(LocalDensity.current){72.dp.toPx()}
-  Dialog(onDismissRequest=onClose,properties=DialogProperties(usePlatformDefaultWidth=false)){
-    Surface(Modifier.fillMaxSize()){
+  Dialog(onDismissRequest={if(editing){if(!editBusy)onCancelEdit()}else onClose()},properties=DialogProperties(usePlatformDefaultWidth=false)){
+    if(editing){
+      MimiProfileEditor(draft,editAvatar,editBusy,editError,onName={draft=it.take(40)},onCancel=onCancelEdit,onSave={onSaveEdit(draft)},onAvatar=onAvatar,onCamera=onCamera,onReset=onResetAvatar)
+    }else{
+    Surface(Modifier.fillMaxSize(),color=MaterialTheme.colorScheme.background){
       Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()){
         Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
           IconButton(onClick=onClose){Icon(Icons.Default.ArrowBack,"Quay lại chat")}
@@ -245,17 +248,8 @@ private class ProfileTabCache{
       }
     }
     artifactPreview?.let{item->AlertDialog(onDismissRequest={artifactPreview=null},title={Text(item.kind.label+" · "+item.id.take(8))},text={Column(Modifier.heightIn(max=460.dp).verticalScroll(rememberScrollState())){if(callRunning&&item.kind==CreativeKind.VIDEO)Text("Kết thúc cuộc gọi trước khi phát video.")else ArtifactPreview(item)}},confirmButton={TextButton(onClick={artifactPreview=null}){Text("Đóng")}})}
-    if(editing)AlertDialog(onDismissRequest={if(!editBusy)onCancelEdit()},title={Text("Sửa hồ sơ")},text={
-      Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-        MimiAvatar(editAvatar,name,Modifier.size(72.dp).align(Alignment.CenterHorizontally))
-        OutlinedTextField(draft,{draft=it.take(40)},label={Text("Tên trợ lý")},singleLine=true,enabled=!editBusy)
-        TextButton(onClick=onAvatar,enabled=!editBusy){Icon(Icons.Default.Image,null);Spacer(Modifier.width(8.dp));Text("Chọn ảnh đại diện")}
-        TextButton(onClick=onCamera,enabled=!editBusy){Icon(Icons.Default.CameraAlt,null);Spacer(Modifier.width(8.dp));Text("Chụp ảnh đại diện")}
-        if(editAvatar!=null)TextButton(onClick=onResetAvatar,enabled=!editBusy){Icon(Icons.Default.Refresh,null);Spacer(Modifier.width(8.dp));Text("Đặt lại ảnh mặc định")}
-        if(editBusy)LinearProgressIndicator(Modifier.fillMaxWidth())
-        if(editError.isNotBlank())Text(editError,color=MaterialTheme.colorScheme.error)
-      }
-    },confirmButton={TextButton(enabled=!editBusy,onClick={onSaveEdit(draft)}){Text("Lưu")}},dismissButton={TextButton(enabled=!editBusy,onClick=onCancelEdit){Text("Hủy")}})
+    }
+
   }
 }
 @OptIn(ExperimentalFoundationApi::class)
@@ -300,4 +294,41 @@ private class ProfileTabCache{
       Icon(icon,label,Modifier.size(25.dp));Text(label,style=MaterialTheme.typography.labelMedium,maxLines=1)
     }
   }
+}
+
+@Composable internal fun MimiProfileEditor(name:String,avatar:ByteArray?,busy:Boolean,error:String,onName:(String)->Unit,onCancel:()->Unit,onSave:()->Unit,onAvatar:()->Unit,onCamera:()->Unit,onReset:()->Unit){
+  Surface(Modifier.fillMaxSize(),color=MaterialTheme.colorScheme.background){
+    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()){
+      Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
+        IconButton(enabled=!busy,onClick=onCancel){Icon(Icons.Default.ArrowBack,"Quay lại hồ sơ")}
+        Text("Sửa hồ sơ",Modifier.weight(1f),style=MaterialTheme.typography.titleLarge)
+        TextButton(enabled=!busy,onClick=onSave){Text("Lưu")}
+      }
+      HorizontalDivider(color=MaterialTheme.colorScheme.outlineVariant)
+      Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(16.dp)){
+        Box(contentAlignment=Alignment.BottomEnd){
+          MimiAvatar(avatar,name,Modifier.size(112.dp).clickable(enabled=!busy,onClick=onAvatar))
+          FilledTonalIconButton(enabled=!busy,onClick=onAvatar){Icon(Icons.Default.Edit,"Đổi ảnh đại diện")}
+        }
+        OutlinedTextField(name,onName,label={Text("Tên trợ lý")},singleLine=true,enabled=!busy,modifier=Modifier.fillMaxWidth(),shape=MaterialTheme.shapes.large)
+        Surface(shape=MaterialTheme.shapes.extraLarge,color=MaterialTheme.colorScheme.surfaceVariant.copy(alpha=.4f)){
+          Column{
+            MimiProfileEditRow("Chọn ảnh đại diện",Icons.Default.Image,!busy,onAvatar)
+            HorizontalDivider(color=MaterialTheme.colorScheme.outlineVariant)
+            MimiProfileEditRow("Chụp ảnh đại diện",Icons.Default.CameraAlt,!busy,onCamera)
+            if(avatar!=null){
+              HorizontalDivider(color=MaterialTheme.colorScheme.outlineVariant)
+              MimiProfileEditRow("Đặt lại ảnh mặc định",Icons.Default.Refresh,!busy,onReset)
+            }
+          }
+        }
+        if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
+        if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.error)
+        Text("Thay đổi chỉ được áp dụng khi bấm Lưu.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+      }
+    }
+  }
+}
+@Composable private fun MimiProfileEditRow(label:String,icon:androidx.compose.ui.graphics.vector.ImageVector,enabled:Boolean,onClick:()->Unit){
+  ListItem(headlineContent={Text(label)},leadingContent={Icon(icon,null)},trailingContent={Icon(Icons.Default.ChevronRight,null)},modifier=Modifier.clickable(enabled=enabled,onClick=onClick),colors=ListItemDefaults.colors(containerColor=androidx.compose.ui.graphics.Color.Transparent))
 }

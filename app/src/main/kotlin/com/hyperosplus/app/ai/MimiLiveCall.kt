@@ -79,18 +79,18 @@ internal object MimiLiveCall{
     val session=JSONObject().put("modalities",JSONArray().put("text").put("audio"))
       .put("voice",MimiVoicePreferences.voice(voice))
       .put("input_audio_transcription",JSONObject().put("model","qwen3-asr-flash-realtime"))
-      .put("instructions",(instructions.take(22000)+"\nKhi cuộc gọi vừa kết nối và chưa có lời người dùng, chủ động chào một câu ngắn bằng tiếng Việt, tự xưng bằng tên hiển thị hiện tại, rồi hỏi bạn muốn nói chuyện gì. Sau đó đối thoại tự nhiên, phản hồi mỗi lượt nói, không đọc định dạng Markdown.").take(24000))
+      .put("instructions",(instructions.take(12000)+"\nĐối thoại tự nhiên, phản hồi mỗi lượt nói bằng tiếng Việt, không đọc định dạng Markdown.").take(12500))
       .put("turn_detection",detection)
     if(modern){
       session.put("audio",JSONObject().put("input",JSONObject().put("format",JSONObject().put("type","pcm").put("sample_rate",16000)))
-        .put("output",JSONObject().put("voice",MimiVoicePreferences.voice(voice)).put("format",JSONObject().put("type","pcm").put("sample_rate",24000))))
+        .put("output",JSONObject().put("format",JSONObject().put("type","pcm").put("sample_rate",24000))))
     }else{
       // Omni 3.5's documented legacy PCM fields fix input to 16 kHz and output to 24 kHz.
       session.put("input_audio_format","pcm").put("output_audio_format","pcm")
     }
     return session
   }
-  fun greetingEvent()=MimiVoiceEngine.event("response.create")
+  fun sessionEvent(instructions:String,model:String,voice:String)=MimiVoiceEngine.event("session.update").put("session",session(instructions,model,voice))
   /** Auto mode preserves a connected communication headset; explicit speaker toggle overrides it. */
   fun routeType(types:List<Int>,forceSpeaker:Boolean):Int?{
     val speaker=android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
@@ -113,13 +113,22 @@ internal object MimiLiveCall{
     }
     return target.id
   }
-  fun providerError(event:JSONObject):String{
+  fun providerError(event:JSONObject,phase:String="phiên âm thanh"):String{
     val error=event.optJSONObject("error")
     val code=error?.optString("code").orEmpty().takeIf{it.matches(Regex("[A-Za-z0-9_.-]{1,80}"))}.orEmpty()
     val param=error?.optString("param").orEmpty().takeIf{it.matches(Regex("[A-Za-z0-9_.-]{1,80}"))}.orEmpty()
     val codeLabel=if(code.isNotEmpty()) " ("+code+")" else ""
     val paramLabel=if(param.isNotEmpty()) " · "+param else ""
-    return "Omni từ chối yêu cầu"+codeLabel+paramLabel+". Kiểm tra model và quyền API key."
+    val message=error?.optString("message").orEmpty()
+    val category=when{
+      message.contains("permission",true)||message.contains("unauthorized",true)||message.contains("forbidden",true)->"Không đủ quyền truy cập."
+      message.contains("quota",true)||message.contains("rate limit",true)->"Hạn mức API."
+      message.contains("voice",true)->"Cấu hình giọng nói bị từ chối."
+      message.contains("model",true)->"Kiểm tra model được cấp quyền."
+      message.contains("parameter",true)||message.contains("invalid",true)->"Tham số phiên bị từ chối."
+      else->"Máy chủ chưa cung cấp nguyên nhân cụ thể."
+    }
+    return "Omni lỗi tại "+phase+codeLabel+paramLabel+". "+category
   }
   fun responseText(response:JSONObject):String{
     val out=response.optJSONArray("output")?:return ""
@@ -154,6 +163,8 @@ internal object MimiLiveCall{
       val pcm=Channel<ByteArray>(192)
       val sound=Channel<Pair<Long,ByteArray>>(96)
       val ready=CompletableDeferred<Unit>()
+      val configured=AtomicBoolean(false)
+      val phase=AtomicReference("kết nối WebSocket")
       val failure=CompletableDeferred<Throwable>()
       val firstAudio=CompletableDeferred<Unit>()
       val firstPlayback=CompletableDeferred<Unit>()
@@ -163,15 +174,17 @@ internal object MimiLiveCall{
         onStatus("Đang kết nối máy chủ Omni…")
         val playback=MimiCallPlayback();player=playback
         val ws=MimiVoiceEngine.client.newWebSocket(Request.Builder().url(url).header("Authorization","Bearer "+config.key).build(),object:WebSocketListener(){
-          override fun onOpen(ws:WebSocket,response:Response){
-            if(!ws.send(MimiVoiceEngine.event("session.update").put("session",session(instructions,model,control.voice)).toString())){
-              failure.complete(AiFailure("Không cấu hình được cuộc gọi."));control.stop()
-            }
-          }
+          override fun onOpen(ws:WebSocket,response:Response){android.util.Log.i("MimiLiveCall","WebSocket open; awaiting session.created; model="+model)}
           override fun onMessage(ws:WebSocket,text:String){
             try{
               val json=JSONObject(text)
-              if(json.optString("type")=="session.updated"){android.util.Log.i("MimiLiveCall","session.updated");ready.complete(Unit)}
+              when(json.optString("type")){
+                "session.created"->if(configured.compareAndSet(false,true)){
+                  phase.set("session.update")
+                  if(!ws.send(sessionEvent(instructions,model,control.voice).toString()))failure.complete(AiFailure("Không cấu hình được cuộc gọi."))
+                }
+                "session.updated"->if(configured.get()){phase.set("nhận giọng nói");android.util.Log.i("MimiLiveCall","session.updated");ready.complete(Unit)}
+              }
               if(!events.trySend(json).isSuccess){failure.complete(AiFailure("Quá tải dữ liệu cuộc gọi."));control.stop()}
             }catch(_:Exception){failure.complete(AiFailure("Dữ liệu cuộc gọi không hợp lệ."));control.stop()}
           }
@@ -188,14 +201,13 @@ internal object MimiLiveCall{
         });socket=ws
         val failJob=launch{throw failure.await()}
         val input=launch(Dispatchers.IO){
-          try{control.capture.stream(1800,communication=true){buffer,n->
+          try{ready.await();control.capture.stream(1800,communication=true){buffer,n->
             if(!control.muted.get()&&!pcm.trySend(buffer.copyOf(n)).isSuccess)throw AiFailure("Kết nối âm thanh quá chậm.")
           }}finally{pcm.close()}
         }
         val sendJob=launch{
           withTimeout(12_000){ready.await()}
-          onStatus("Đã kết nối · Mimi đang chào…")
-          if(!ws.send(greetingEvent().toString()))throw AiFailure("Không gửi được yêu cầu lời chào.")
+          onStatus("Đã kết nối · Bạn nói đi…")
           for(bytes in pcm){
             if(control.muted.get())continue
             if(ws.queueSize()>512_000||!ws.send(MimiVoiceEngine.event("input_audio_buffer.append").put("audio",Base64.encodeToString(bytes,Base64.NO_WRAP)).toString()))throw AiFailure("Không truyền được âm thanh.")
@@ -236,11 +248,9 @@ internal object MimiLiveCall{
         val pending=linkedMapOf<String,String>()
         val committedUsers=ArrayDeque<String>()
         var activeResponse=""
-        var greetingPending=true
         val audioWatch=launch{
-          ready.await()
-          if(withTimeoutOrNull(15_000){firstAudio.await();true}!=true)onStatus("Đã kết nối nhưng chưa có âm thanh từ Omni. Hãy nói một câu.")
-          else if(withTimeoutOrNull(5_000){firstPlayback.await();true}!=true)onStatus("Omni đã gửi âm thanh nhưng chưa phát được. Kiểm tra đầu ra âm thanh.")
+          firstAudio.await()
+          if(withTimeoutOrNull(5_000){firstPlayback.await();true}!=true)onStatus("Omni đã gửi âm thanh nhưng chưa phát được. Kiểm tra đầu ra âm thanh.")
         }
         val interrupted=hashSetOf<String>()
         val saved=hashSetOf<String>()
@@ -261,8 +271,8 @@ internal object MimiLiveCall{
             val id=event.optString("response_id")
             when(type){
               "session.created"->onStatus("Máy chủ đã kết nối · đang cấu hình âm thanh…")
-              "error"->throw AiFailure(providerError(event))
-              "input_audio_buffer.speech_stopped"->onStatus("Mimi đang hiểu câu nói…")
+              "error"->{val detail=providerError(event,phase.get());android.util.Log.w("MimiLiveCall",detail);throw AiFailure(detail)}
+              "input_audio_buffer.speech_stopped"->{phase.set("xử lý lời nói");onStatus("Mimi đang hiểu câu nói…")}
               "conversation.item.input_audio_transcription.failed"->onStatus("Chưa nhận dạng được câu nói. Bạn thử nói lại.")
               "input_audio_buffer.committed"->{val item=event.optString("item_id");if(item.isNotBlank()&&item !in committedUsers){committedUsers.addLast(item);if(committedUsers.size>100)committedUsers.removeFirst()}}
               "input_audio_buffer.speech_started"->{
@@ -284,9 +294,9 @@ internal object MimiLiveCall{
               "response.created"->{
                 activeResponse=event.optJSONObject("response")?.optString("id").orEmpty()
                 if(activeResponse.isNotBlank()){
-                  if(greetingPending){greetingPending=false}else{responseUsers[activeResponse]=committedUsers.removeFirstOrNull().orEmpty();responseOwners[activeResponse]=ContinuousTimeline.owner()}
+                  responseUsers[activeResponse]=committedUsers.removeFirstOrNull().orEmpty();responseOwners[activeResponse]=ContinuousTimeline.owner()
                 }
-                spoken.clear();onAssistant("");onStatus("Mimi đang trả lời")
+                phase.set("tạo phản hồi");spoken.clear();onAssistant("");onStatus("Mimi đang trả lời")
               }
               "response.audio.delta"->if(id==activeResponse&&id !in interrupted){
                 val audio=Base64.decode(event.optString("delta"),Base64.DEFAULT)
@@ -310,7 +320,8 @@ internal object MimiLiveCall{
                   val text=responseText(response)
                   if(text.isNotBlank()){onAssistant(text);if(rid in responseUsers){pending[rid]=text;saveIfReady(rid)}}
                 }
-                if(activeResponse==rid){activeResponse="";onStatus("Đang nghe")}
+                if(response.optString("status")=="failed")throw AiFailure(providerError(response.optJSONObject("status_details")?:JSONObject(),"tạo phản hồi"))
+                if(activeResponse==rid){activeResponse="";phase.set("nhận giọng nói");onStatus("Đang nghe")}
               }
             }
           }

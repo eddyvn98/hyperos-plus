@@ -34,14 +34,14 @@ class MimiVoiceProtocolTest{
     assertEquals(16000,session.getJSONObject("audio").getJSONObject("input").getJSONObject("format").getInt("sample_rate"))
     assertEquals(24000,session.getJSONObject("audio").getJSONObject("output").getJSONObject("format").getInt("sample_rate"))
   }
-  @Test fun sharedOmniUsesLegacyAudioFieldsAndCreatesGreeting(){
+  @Test fun sharedOmniUsesLegacyAudioFieldsAndVad(){
     val session=MimiLiveCall.session("Mimi","qwen3.5-omni-flash-realtime")
     assertEquals("pcm",session.getString("input_audio_format"))
     assertEquals("pcm",session.getString("output_audio_format"))
     assertFalse(session.has("audio"))
     assertEquals(700,session.getJSONObject("turn_detection").getInt("silence_duration_ms"))
-    assertTrue(session.getString("instructions").contains("chủ động chào"))
-    assertEquals("response.create",MimiLiveCall.greetingEvent().getString("type"))
+    assertFalse(session.getString("instructions").contains("chủ động chào"))
+    assertEquals("session.update",MimiLiveCall.sessionEvent("Mimi","qwen3.5-omni-flash-realtime","Tina").getString("type"))
     assertFalse(MimiCallControl().speaker.get())
   }
   @Test fun autoRoutePrefersHeadsetAndExplicitSpeakerOverrides(){
@@ -62,8 +62,16 @@ class MimiVoiceProtocolTest{
     val old=MimiLiveCall.session("Mimi","qwen3.5-omni-flash-realtime","Hana")
     assertEquals("Hana",old.getString("voice"))
     val modern=MimiLiveCall.session("Mimi",MimiLiveCall.MODEL,"Andre")
-    assertEquals("Andre",modern.getJSONObject("audio").getJSONObject("output").getString("voice"))
+    assertEquals("Andre",modern.getString("voice"))
+    assertFalse(modern.getJSONObject("audio").getJSONObject("output").has("voice"))
     assertEquals(2f,MimiCallControl().playbackSpeed.get())
+  }
+  @Test fun commonErrorDoesNotClaimMissingPermission(){
+    val event=JSONObject("""{"error":{"code":"COMMON_ERROR","message":"internal error"}}""")
+    val result=MimiLiveCall.providerError(event,"session.update")
+    assertTrue(result.contains("session.update"))
+    assertTrue(result.contains("COMMON_ERROR"))
+    assertFalse(result.contains("Không đủ quyền"))
   }
   @Test fun responseExtractsTranscriptOnlyFromMessageItems(){
     val response=JSONObject("""{"output":[{"type":"function_call","arguments":"ignore"},{"type":"message","content":[{"type":"audio","transcript":"Xin chào"},{"type":"text","text":"Xin chào"}]}]}""")

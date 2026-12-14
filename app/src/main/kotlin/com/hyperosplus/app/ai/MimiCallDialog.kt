@@ -17,7 +17,7 @@ import androidx.compose.ui.window.DialogProperties
 
 @Composable internal fun MimiCallDialog(status:String,user:String,assistant:String,muted:Boolean,speaker:Boolean,running:Boolean,canDelegate:Boolean,
   onMute:()->Unit,onSpeaker:()->Unit,onHangup:()->Unit,onMinimize:()->Unit,onDelegate:()->Unit,
-  speed:Float=MimiVoicePreferences.DEFAULT_SPEED,voice:String=MimiVoicePreferences.DEFAULT_VOICE,activeVoice:String=voice,actualSpeed:Float?=null,onSpeed:(Float)->Unit={},onVoice:(String)->Unit={},displayName:String="Mimi",avatar:ByteArray?=null){
+  speed:Float=MimiVoicePreferences.DEFAULT_SPEED,voice:String=MimiVoicePreferences.DEFAULT_VOICE,activeVoice:String=voice,actualSpeed:Float?=null,onSpeed:(Float)->Unit={},onVoice:(String)->Unit={},displayName:String="Mimi",avatar:ByteArray?=null,onRetry:(()->Unit)?=null){
   var settingsOpen by rememberSaveable{mutableStateOf(false)}
   val dismiss:()->Unit={if(settingsOpen)settingsOpen=false else onMinimize()}
   Dialog(onDismissRequest=dismiss,properties=DialogProperties(usePlatformDefaultWidth=false)){
@@ -31,6 +31,7 @@ import androidx.compose.ui.window.DialogProperties
           IconButton(onClick={settingsOpen=true}){Icon(Icons.Default.Settings,"Cài đặt cuộc gọi")}
         }
         Text(status,style=MaterialTheme.typography.bodyMedium)
+        if(!running&&onRetry!=null)OutlinedButton(onClick=onRetry){Icon(Icons.Default.Refresh,null);Spacer(Modifier.width(8.dp));Text("Gọi lại")}
         Box(Modifier.size(112.dp),contentAlignment=Alignment.Center){
           Surface(shape=MaterialTheme.shapes.extraLarge,color=MaterialTheme.colorScheme.primaryContainer,modifier=Modifier.fillMaxSize()){
             MimiAvatar(avatar,displayName,Modifier.fillMaxSize())
