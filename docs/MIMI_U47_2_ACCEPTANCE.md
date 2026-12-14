@@ -1,0 +1,5 @@
+# U47.2 review follow-up
+
+Derived v11 message event keys and index support keyset pagination without union/sort. v10 migration backfills from timeline_keys, keeping turns, checkpoints, vectors and UI state intact. Deletion and historical rewrites invalidate loaded pages and stale pagination callbacks. Context retrieval uses completed replies ordered by completion and model-specific approximate byte budgets; bounded retrieval (4096 candidates) and provider limits still apply. Bare web commands without a resolved parent do not dispatch a public search; named one-word topics no longer count as bare. Linked web context is scoped to the parent.
+
+Added instrumentation coverage for v10 migration, deletion and replacement, and unit coverage for >32 context turns, completion order and explicit search. Verify lintDebug testDebugUnitTest assembleDebug assembleDebugAndroidTest and v6/v7/v9/v10 migration on K40 before release. Full semantic dispatcher, durable learning, process-death recovery and UI window eviction remain incomplete. No build/device verification is claimed.

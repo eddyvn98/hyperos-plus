@@ -18,7 +18,7 @@ internal object ContextualWeb{
   fun explicit(q:String)=!prohibited(q)&&explicit.containsMatchIn(SessionRecall.normalize(q))
   fun bareSearch(q:String):Boolean{
     val keys=SessionRecall.terms(q)-routingWords
-    return explicit(q)&&keys.size<=1
+    return explicit(q)&&keys.isEmpty()
   }
   fun dependent(q:String):Boolean{
     return reference.containsMatchIn(SessionRecall.normalize(q))||bareSearch(q)

@@ -87,8 +87,9 @@ internal class AgentWebHistoryStore(context: Context) {
   companion object {
     private val mutex=Mutex()
     val timelineChanges=kotlinx.coroutines.flow.MutableStateFlow(0L)
+    val timelineInvalidations=kotlinx.coroutines.flow.MutableStateFlow(0L)
   }
-  private class Database(ctx:Context):SQLiteOpenHelper(ctx,"agent_sessions.db",null,10){
+  private class Database(ctx:Context):SQLiteOpenHelper(ctx,"agent_sessions.db",null,11){
     override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
     override fun onCreate(db:SQLiteDatabase){
       db.execSQL("CREATE TABLE sessions(id TEXT PRIMARY KEY,title TEXT NOT NULL,locked INTEGER NOT NULL,pinned INTEGER NOT NULL,updated INTEGER NOT NULL,draft TEXT NOT NULL,active_user TEXT NOT NULL,active_answer TEXT NOT NULL,digest_through INTEGER NOT NULL,digest_text TEXT NOT NULL,queued_text TEXT NOT NULL DEFAULT '[]')")
@@ -103,6 +104,7 @@ internal class AgentWebHistoryStore(context: Context) {
       createSemantic(db)
       createWorkLinks(db)
       createTimelineIndex(db)
+      createMessageEvents(db)
     }
     private fun createWorkLinks(db:SQLiteDatabase){
       db.execSQL("CREATE TABLE IF NOT EXISTS work_links(owner TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,parent TEXT NOT NULL,question TEXT NOT NULL,created INTEGER NOT NULL,mode INTEGER NOT NULL DEFAULT 0,delivered INTEGER NOT NULL DEFAULT 0)")
@@ -129,6 +131,17 @@ internal class AgentWebHistoryStore(context: Context) {
       db.execSQL("CREATE TRIGGER IF NOT EXISTS timeline_key_insert AFTER INSERT ON turns BEGIN INSERT OR REPLACE INTO timeline_keys(owner,pos,at,complete,answered) SELECT new.session_id,new.position,"+accepted+",1,s.updated FROM sessions s WHERE s.id=new.session_id; DELETE FROM timeline_keys WHERE owner=new.session_id AND complete=0 AND EXISTS(SELECT 1 FROM sessions s WHERE s.id=new.session_id AND s.active_user=new.user_text AND s.active_answer=new.assistant_text); END")
       db.execSQL("CREATE TRIGGER IF NOT EXISTS timeline_key_delete AFTER DELETE ON turns BEGIN DELETE FROM timeline_keys WHERE owner=old.session_id AND pos=old.position; DELETE FROM work_activity WHERE owner=old.session_id AND pos=old.position; END")
     }
+    /** Derived, transactionally maintained event keys; never duplicate message bodies. */
+    private fun createMessageEvents(db:SQLiteDatabase){
+      db.execSQL("CREATE TABLE IF NOT EXISTS message_events(owner TEXT NOT NULL,pos INTEGER NOT NULL,role INTEGER NOT NULL,event_at INTEGER NOT NULL,PRIMARY KEY(owner,pos,role),FOREIGN KEY(owner,pos) REFERENCES timeline_keys(owner,pos) ON DELETE CASCADE)")
+      db.execSQL("CREATE INDEX IF NOT EXISTS message_event_order ON message_events(event_at DESC,owner DESC,pos DESC,role DESC)")
+      db.execSQL("CREATE INDEX IF NOT EXISTS message_reply_order ON message_events(role,event_at DESC,owner DESC,pos DESC)")
+      db.execSQL("INSERT OR REPLACE INTO message_events SELECT owner,pos,0,at FROM timeline_keys WHERE owner NOT GLOB 'mimi_evt_*'")
+      db.execSQL("INSERT OR REPLACE INTO message_events SELECT owner,pos,1,MAX(at,answered) FROM timeline_keys")
+      val sync="INSERT OR REPLACE INTO message_events(owner,pos,role,event_at) SELECT new.owner,new.pos,0,new.at WHERE new.owner NOT GLOB 'mimi_evt_*'; INSERT OR REPLACE INTO message_events(owner,pos,role,event_at) VALUES(new.owner,new.pos,1,MAX(new.at,new.answered));"
+      db.execSQL("CREATE TRIGGER IF NOT EXISTS message_event_insert AFTER INSERT ON timeline_keys BEGIN "+sync+" END")
+      db.execSQL("CREATE TRIGGER IF NOT EXISTS message_event_update AFTER UPDATE OF at,answered ON timeline_keys BEGIN "+sync+" END")
+    }
     private fun createSemantic(db:SQLiteDatabase){
       db.execSQL("CREATE TABLE semantic_recall(session_id TEXT NOT NULL,position INTEGER NOT NULL,namespace TEXT NOT NULL,fingerprint TEXT NOT NULL,vector TEXT NOT NULL,PRIMARY KEY(session_id,position,namespace),FOREIGN KEY(session_id,position) REFERENCES turns(session_id,position) ON DELETE CASCADE)")
       db.execSQL("CREATE INDEX semantic_namespace ON semantic_recall(namespace)")
@@ -139,7 +152,7 @@ internal class AgentWebHistoryStore(context: Context) {
     private fun createResearch(db:SQLiteDatabase){db.execSQL("CREATE TABLE research_jobs(id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,question TEXT NOT NULL,model TEXT NOT NULL,stage TEXT NOT NULL,done INTEGER NOT NULL,total INTEGER NOT NULL,updated INTEGER NOT NULL,payload TEXT NOT NULL)")}
     private fun createRecall(db:SQLiteDatabase){db.execSQL("CREATE VIRTUAL TABLE recall_index USING fts4(session_id,position,terms,tokenize=unicode61)")}
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-      require(oldVersion in 1..9&&newVersion==10)
+      require(oldVersion in 1..10&&newVersion==11)
       if(oldVersion==1){createRecall(db);db.rawQuery("SELECT session_id,position,user_text,assistant_text FROM turns",null).use{c->while(c.moveToNext())index(db,c.getString(0),c.getInt(1),ChatTurn(c.getString(2),c.getString(3)))}}
       if(oldVersion<3)db.execSQL("ALTER TABLE sessions ADD COLUMN queued_text TEXT NOT NULL DEFAULT '[]'")
       if(oldVersion<4)createResearch(db)
@@ -148,11 +161,12 @@ internal class AgentWebHistoryStore(context: Context) {
       if(oldVersion<7)createUiState(db)
       if(oldVersion<8)createSemantic(db)
       if(oldVersion<9)createWorkLinks(db)
-      else{
+      else if(oldVersion==9){
         db.execSQL("ALTER TABLE work_links ADD COLUMN mode INTEGER NOT NULL DEFAULT 0")
         db.execSQL("ALTER TABLE work_links ADD COLUMN delivered INTEGER NOT NULL DEFAULT 0")
       }
-      createTimelineIndex(db)
+      if(oldVersion<10)createTimelineIndex(db)
+      createMessageEvents(db)
     }
     companion object{
       fun index(db:SQLiteDatabase,id:String,position:Int,turn:ChatTurn){
@@ -206,6 +220,7 @@ internal class AgentWebHistoryStore(context: Context) {
     }
     if(previous==null)db.insertOrThrow("sessions",null,values) else db.update("sessions",values,"id=?",arrayOf(item.id))
     if(prefix<old.size){
+      timelineInvalidations.value=timelineInvalidations.value+1
       db.delete("recall_index","session_id=? AND CAST(position AS INTEGER)>=?",arrayOf(item.id,prefix.toString()))
       db.delete("turns","session_id=? AND position>=?",arrayOf(item.id,prefix.toString()))
     }
@@ -286,21 +301,21 @@ internal class AgentWebHistoryStore(context: Context) {
   /** Keyset page of actual chat messages: a late reply is not tied to its old question page. */
   suspend fun timelineMessagesPage(before:TimelineMessage?=null,query:String="",limit:Int=ContinuousTimeline.PAGE):List<TimelineMessage> = mutex.withLock{
     val database=db()
-    val base="SELECT k.owner AS owner,k.pos AS pos,CASE WHEN k.complete=1 THEN t.user_text ELSE s.active_user END AS user,CASE WHEN k.complete=1 THEN t.assistant_text ELSE s.active_answer END AS answer,COALESCE(t.web_query,'') AS web,k.at AS at,k.complete AS complete,k.answered AS answered FROM timeline_keys k JOIN sessions s ON s.id=k.owner LEFT JOIN turns t ON t.session_id=k.owner AND t.position=k.pos"
-    val events="SELECT b.*,0 AS role,b.at AS event_at FROM ("+base+") b WHERE b.owner NOT GLOB 'mimi_evt_*' UNION ALL SELECT b.*,1 AS role,MAX(b.at,b.answered) AS event_at FROM ("+base+") b"
+    val user="CASE WHEN k.complete=1 THEN t.user_text ELSE s.active_user END"
+    val answer="CASE WHEN k.complete=1 THEN t.assistant_text ELSE s.active_answer END"
     val filters=mutableListOf<String>();val args=mutableListOf<String>()
     if(before!=null){
-      filters.add("(event_at<CAST(? AS INTEGER) OR (event_at=CAST(? AS INTEGER) AND (owner<? OR (owner=? AND (pos<CAST(? AS INTEGER) OR (pos=CAST(? AS INTEGER) AND role<CAST(? AS INTEGER)))))))")
-      args.addAll(listOf(before.at.toString(),before.at.toString(),before.row.owner,before.row.owner,before.row.position.toString(),before.row.position.toString(),if(before.assistant)"1" else "0"))
+      filters.add("(e.event_at,e.owner,e.pos,e.role)<(CAST(? AS INTEGER),?,CAST(? AS INTEGER),CAST(? AS INTEGER))")
+      args.addAll(listOf(before.at.toString(),before.row.owner,before.row.position.toString(),if(before.assistant)"1" else "0"))
     }
     if(query.isNotBlank()){
       val pattern="%"+query.replace("\\","\\\\").replace("%","\\%").replace("_","\\_")+"%"
-      filters.add("(user LIKE ? ESCAPE '\\' OR answer LIKE ? ESCAPE '\\')")
+      filters.add("("+user+" LIKE ? ESCAPE '\\' OR "+answer+" LIKE ? ESCAPE '\\')")
       args.add(pattern);args.add(pattern)
     }
     val where=if(filters.isEmpty())""else " WHERE "+filters.joinToString(" AND ")
     args.add(limit.coerceIn(1,100).toString())
-    val sql="SELECT owner,pos,user,answer,web,at,complete,answered,role,event_at FROM ("+events+")"+where+" ORDER BY event_at DESC,owner DESC,pos DESC,role DESC LIMIT ?"
+    val sql="SELECT e.owner,e.pos,"+user+","+answer+",COALESCE(t.web_query,''),k.at,k.complete,k.answered,e.role,e.event_at FROM message_events e INDEXED BY message_event_order JOIN timeline_keys k ON k.owner=e.owner AND k.pos=e.pos JOIN sessions s ON s.id=e.owner LEFT JOIN turns t ON t.session_id=e.owner AND t.position=e.pos"+where+" ORDER BY e.event_at DESC,e.owner DESC,e.pos DESC,e.role DESC LIMIT ?"
     val rows=database.rawQuery(sql,args.toTypedArray()).use{c->
       buildList{while(c.moveToNext()){
         val row=TimelineRow(c.getString(0),c.getInt(1),c.getString(2),c.getString(3),c.getString(4),c.getLong(5),c.getInt(6)!=0,c.getLong(7))
@@ -315,9 +330,26 @@ internal class AgentWebHistoryStore(context: Context) {
   suspend fun readTurn(owner:String,position:Int):ChatTurn?=mutex.withLock{
     db().rawQuery("SELECT user_text,assistant_text,web_query FROM turns WHERE session_id=? AND position=?",arrayOf(owner,position.toString())).use{c->if(c.moveToFirst())ChatTurn(c.getString(0),c.getString(1),c.getString(2))else null}
   }
-  suspend fun contextRows(owner:String,query:String,parent:String?):List<ChatTurn>{
-    // Retrieve relevant older evidence through FTS rather than only scanning a recent window.
-    val recent=timelineMessagesPage(limit=100).filter{it.assistant&&it.row.complete&&it.row.owner!=owner}.map{it.row}
+  private suspend fun recentContextRows(owner:String,budgetBytes:Int):List<TimelineRow> = mutex.withLock{
+    val result=mutableListOf<TimelineRow>()
+    var used=0L
+    val sql="SELECT e.owner,e.pos,t.user_text,t.assistant_text,t.web_query,k.at,k.answered FROM message_events e INDEXED BY message_reply_order JOIN timeline_keys k ON k.owner=e.owner AND k.pos=e.pos JOIN turns t ON t.session_id=e.owner AND t.position=e.pos WHERE e.role=1 AND k.complete=1 AND e.owner<>? ORDER BY e.event_at DESC,e.owner DESC,e.pos DESC LIMIT 4096"
+    db().rawQuery(sql,arrayOf(owner)).use{c->
+      while(c.moveToNext()){
+        val row=TimelineRow(c.getString(0),c.getInt(1),c.getString(2),c.getString(3),c.getString(4),c.getLong(5),true,c.getLong(6))
+        if(!SessionRecall.searchable(row.turn())||row.user.startsWith("[Đính kèm]"))continue
+        val cost=SessionContext.estimate(row.turn())*3
+        if(used+cost>budgetBytes&&result.isNotEmpty())break
+        result.add(row);used+=cost
+        if(used>=budgetBytes)break
+      }
+    }
+    result.asReversed()
+  }
+  suspend fun contextRows(owner:String,query:String,parent:String?,budgetBytes:Int=600_000):List<ChatTurn>{
+    val budget=budgetBytes.coerceIn(48_000,1_200_000)
+    // Retrieve recent completed replies by indexed completion order, then related evidence.
+    val recent=recentContextRows(owner,budget*3/4)
     val related=mutex.withLock{
       val keys=SessionRecall.queryTerms(query,emptyList())
       if(keys.isEmpty())return@withLock emptyList<TimelineRow>()
@@ -356,7 +388,7 @@ internal class AgentWebHistoryStore(context: Context) {
       }
       result
     }else emptyList()
-    return ContinuousTimeline.contextual(ContinuousTimeline.merge(recent,related,parentRows),query,parent,parentRows.map{it.owner}.toSet())
+    return ContinuousTimeline.contextual(ContinuousTimeline.merge(recent,related,parentRows),query,parent,parentRows.map{it.owner}.toSet(),budget)
   }
   suspend fun compactContinuous()=mutex.withLock{
     val database=db()
@@ -670,8 +702,8 @@ internal class AgentWebHistoryStore(context: Context) {
     check(db.update("sessions",values,"id=?",arrayOf(item.id))==1){"Session missing"}
     db.update("sessions",ContentValues().apply{put("title",item.title)},"id=? AND locked=0",arrayOf(item.id))
   }
-  suspend fun remove(id:String)=mutate{it.delete("recall_index","session_id=?",arrayOf(id));it.delete("sessions","id=?",arrayOf(id))}
-  suspend fun clear()=mutate{it.delete("recall_index",null,null);it.delete("sessions",null,null)}
+  suspend fun remove(id:String)=mutate{it.delete("recall_index","session_id=?",arrayOf(id));it.delete("sessions","id=?",arrayOf(id));timelineInvalidations.value=timelineInvalidations.value+1}
+  suspend fun clear()=mutate{it.delete("recall_index",null,null);it.delete("sessions",null,null);timelineInvalidations.value=timelineInvalidations.value+1}
   suspend fun rename(id:String,title:String)=mutate{db->
     val clean=title.trim().take(80)
     if(clean.isNotEmpty())db.update("sessions",ContentValues().apply{put("title",clean);put("locked",1);put("updated",System.currentTimeMillis())},"id=?",arrayOf(id))

@@ -213,7 +213,7 @@ internal object AgentBackground {
           terminal=TaskNotifications.Kind.CHAT
           continue
         }
-        run.contextHistory=withContext(Dispatchers.IO){db.contextRows(run.owner,request.user,parent)}
+        run.contextHistory=withContext(Dispatchers.IO){db.contextRows(run.owner,request.user,parent,ModelCapabilities.contextBytes(if(request.image==null)request.config.textModel else request.config.visionModel,request.image!=null,request.config.effort))}
         val route=UnifiedRouting.route(request)
         val webWork=request.plain&&request.web&&(ContextualWeb.requested(request.user)||ContextualWeb.contextual(request.user,run.modelHistory))
         val longWork=webWork||route in setOf(AgentRoute.GRAPH,AgentRoute.RESEARCH,AgentRoute.BROWSER,AgentRoute.BROWSER_AGENT,AgentRoute.SKILL,AgentRoute.VIDEO,AgentRoute.DOCUMENT,AgentRoute.IMAGE)
@@ -360,7 +360,14 @@ internal object AgentBackground {
             val canWeb=wantsWeb&&request.web&&cfg.textModel in WebResearchPolicy.supported
             val webQuery=if(canWeb){
               run.status="Đang xác định chủ đề tra cứu…";publish(run)
-              ContextualWeb.resolve(cfg,request.user,run.modelHistory)
+              when{
+                ContextualWeb.bareSearch(request.user)&&parent==null->null
+                parent!=null->{
+                  val linked=withContext(Dispatchers.IO){db.get(parent)?.turns.orEmpty().takeLast(5)}
+                  ContextualWeb.resolve(cfg,request.user,linked)
+                }
+                else->ContextualWeb.resolve(cfg,request.user,run.modelHistory)
+              }
             }else null
             val output=StringBuilder()
             if(webQuery!=null&&WebResearchPolicy.allowed(webQuery)){
@@ -404,7 +411,8 @@ internal object AgentBackground {
               run.status=when{
                 wantsWeb&&!request.web->"Web đang tắt."
                 wantsWeb&&cfg.textModel !in WebResearchPolicy.supported->"Model chưa hỗ trợ công cụ web."
-                wantsWeb&&webQuery==null->"Chưa xác định truy vấn công khai phù hợp."
+                wantsWeb&&webQuery==null&&ContextualWeb.bareSearch(request.user)&&parent==null->"Chưa xác định chủ đề; hãy nêu chủ đề hoặc trả lời trực tiếp tin nhắn liên quan."
+                 wantsWeb&&webQuery==null->"Chưa xác định truy vấn công khai phù hợp."
                 else->""
               }
               publish(run)

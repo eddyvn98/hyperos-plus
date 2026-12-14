@@ -140,6 +140,7 @@ class AssistantActivity : ComponentActivity() {
   private var history by mutableStateOf<List<ChatTurn>>(emptyList())
   private var timelineMessages by mutableStateOf<List<TimelineMessage>>(emptyList())
   private var timelineCursor:TimelineMessage?=null
+  private var timelineLoadedInvalidation=-1L
   private val timelineRows get()=ContinuousTimeline.merge(timelineMessages.map{it.row})
   private var timelineEpoch by mutableStateOf(0)
   private var timelineQuery by mutableStateOf("")
@@ -573,6 +574,8 @@ class AssistantActivity : ComponentActivity() {
       if(AppReadSession.state.value?.owner==id)AgentSession.service?.cancelRead()
       if(ComputerSession.state.value?.owner==id)check(discardComputerTask()){"Chưa xóa được checkpoint Computer Use"}
       agentWebConversations = withContext(Dispatchers.IO) { agentWebStore.remove(id) }
+      timelineMessages=timelineMessages.filterNot{it.row.owner==id};timelineCursor=null;timelineHasMore=true
+      if(replyOwner==id)replyOwner=null
       refreshResearchJobs()
       val memoryRemoved=try { MemoryEngine.removeSource(this@AssistantActivity,"chat:$id");true }
       catch (e: CancellationException) { throw e } catch (_: Exception) { false }
@@ -967,7 +970,7 @@ class AssistantActivity : ComponentActivity() {
     if(AgentBackground.unsaved.containsKey(owner)){AgentBackground.retryUnsaved();status="Cần lưu kết quả của công việc này trước.";return false}
     val original=prompt
     val active=conversationRuns.values.map{it.owner to it.user.ifBlank{it.pending.firstOrNull()?.user.orEmpty()}}
-    val recent=timelineRows.asReversed().filter{it.complete&&!ContinuousTimeline.isEvent(it.owner)}.take(12).map{it.owner to it.user}
+    val recent=timelineMessages.asReversed().filter{it.assistant&&it.row.complete&&!ContinuousTimeline.isEvent(it.row.owner)}.take(12).map{it.row.owner to it.row.user}
     val candidates=(active+recent).distinctBy{it.first}
     val parent=if(recovering||!request.plain)null else if(replyOwner!=null)replyOwner
       else if(ContextualWeb.bareSearch(request.user))candidates.singleOrNull()?.first
@@ -1366,15 +1369,19 @@ class AssistantActivity : ComponentActivity() {
     val localTools=enabled&&!chatRunning
     val chatInputEnabled=agentWebHistoryReady&&!recording&&!captureRunning&&!capturePending&&!historyChanging
     val durableTimelineChanges by AgentWebHistoryStore.timelineChanges.collectAsState()
-    LaunchedEffect(timelineEpoch,durableTimelineChanges,timelineQuery,agentWebHistoryReady){
+    val invalidation by AgentWebHistoryStore.timelineInvalidations.collectAsState()
+    LaunchedEffect(timelineEpoch,durableTimelineChanges,invalidation,timelineQuery,agentWebHistoryReady){
       if(!agentWebHistoryReady)return@LaunchedEffect
       val q=timelineQuery.trim()
-      if(timelineLoadedQuery!=q){timelineMessages=emptyList();timelineCursor=null;timelineHasMore=true;timelineLoadedQuery=q}
+      if(timelineLoadedQuery!=q||timelineLoadedInvalidation!=invalidation){
+        timelineMessages=emptyList();timelineCursor=null;timelineHasMore=true
+        timelineLoadedQuery=q;timelineLoadedInvalidation=invalidation
+      }
       timelineLoading=true
       try{
         if(q.isNotBlank())delay(180)
         val latest=withContext(Dispatchers.IO){agentWebStore.timelineMessagesPage(query=q)}
-        if(q==timelineLoadedQuery){
+        if(q==timelineLoadedQuery&&timelineLoadedInvalidation==invalidation&&AgentWebHistoryStore.timelineInvalidations.value==invalidation){
           val initial=timelineCursor==null
           timelineMessages=ContinuousTimeline.mergeMessages(timelineMessages,latest)
           if(initial){timelineCursor=latest.firstOrNull();timelineHasMore=latest.size==ContinuousTimeline.PAGE}
@@ -1500,11 +1507,12 @@ class AssistantActivity : ComponentActivity() {
               val before=timelineCursor
               if(before!=null&&!timelineLoading){
                 val q=timelineQuery.trim()
+                val generation=AgentWebHistoryStore.timelineInvalidations.value
                 timelineLoading=true
                 lifecycleScope.launch{
                   try{
                     val older=withContext(Dispatchers.IO){agentWebStore.timelineMessagesPage(before,q)}
-                    if(q==timelineQuery.trim()&&timelineCursor==before){
+                    if(q==timelineQuery.trim()&&timelineCursor==before&&AgentWebHistoryStore.timelineInvalidations.value==generation){
                       timelineMessages=ContinuousTimeline.mergeMessages(timelineMessages,older)
                       timelineCursor=older.firstOrNull()?:before
                       timelineHasMore=older.size==ContinuousTimeline.PAGE

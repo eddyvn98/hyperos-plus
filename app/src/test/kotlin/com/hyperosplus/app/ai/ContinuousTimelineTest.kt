@@ -65,6 +65,15 @@ class ContinuousTimelineTest{
     assertTrue(context.any{it.user=="Vé Vietjet Eco"})
     assertEquals("Hai người",context.last().user)
   }
+  @Test fun contextUsesBudgetRatherThanFixedTurnCount(){
+    val rows=List(120){i->TimelineRow("work-"+i,0,"question "+i,"answer "+i,at=i.toLong(),answeredAt=i.toLong())}
+    val result=ContinuousTimeline.contextual(rows,"continue",budgetBytes=48_000)
+    assertEquals(120,result.size)
+    val late=TimelineRow("late",0,"old request","late answer",at=0,answeredAt=500)
+    assertEquals("late answer",ContinuousTimeline.contextual(rows+late,"continue").last().assistant)
+    assertFalse(ContextualWeb.bareSearch("search Qwen"))
+    assertTrue(ContextualWeb.bareSearch("search web đi"))
+  }
   @Test fun workEventsAreBoundedAndDeduplicated(){
     var events=emptyList<WorkEvent>()
     events=WorkActivity.add(events,"Start",1)

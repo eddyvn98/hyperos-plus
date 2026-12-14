@@ -60,19 +60,30 @@ internal object ContinuousTimeline{
       message.copy(showReference=message.assistant&&!isEvent(message.row.owner)&&(prior==null||prior.assistant||prior.row.key!=message.row.key))
     }
   }
-  fun contextual(rows:List<TimelineRow>,query:String,parent:String?=null,linkedOwners:Set<String> = emptySet()):List<ChatTurn>{
+  fun contextual(rows:List<TimelineRow>,query:String,parent:String?=null,linkedOwners:Set<String> = emptySet(),budgetBytes:Int=600_000):List<ChatTurn>{
     val safe=rows.filter{it.complete&&it.answer.isNotBlank()&&!it.user.startsWith("[Đính kèm]")&&SessionRecall.searchable(it.turn())}
+      .sortedWith(compareBy<TimelineRow>{maxOf(it.at,it.answeredAt)}.thenBy{it.owner}.thenBy{it.position})
     val keys=SessionRecall.terms(query)
-    val recent=safe.takeLast(if(parent==null&&keys.isEmpty())32 else if(parent==null)20 else 8)
+    val budget=budgetBytes.coerceIn(48_000,1_200_000).toLong()
+    val selected=linkedMapOf<String,TimelineRow>()
+    var used=0L
+    fun add(row:TimelineRow,ceiling:Long){
+      if(row.key in selected)return
+      val cost=SessionContext.estimate(row.turn())*3
+      if(used+cost>ceiling&&selected.isNotEmpty())return
+      selected[row.key]=row;used+=cost
+    }
+    // Explicit parent and ancestors take precedence. Keep a separate relevance budget.
+    safe.asReversed().filter{it.owner==parent}.forEach{add(it,budget/3)}
+    safe.asReversed().filter{it.owner in linkedOwners&&it.owner!=parent}.forEach{add(it,budget/2)}
     val related=safe.map{row->
       val user=SessionRecall.terms(row.user).intersect(keys).size
       val answer=SessionRecall.terms(row.answer).intersect(keys).size
       row to (user*3+answer)
-    }.filter{it.second>0}.sortedWith(compareByDescending<Pair<TimelineRow,Int>>{it.second}.thenByDescending{it.first.at}).take(32).map{it.first}
-    val linked=safe.filter{it.owner in linkedOwners&&it.owner!=parent}.takeLast(24)
-    val parentTurns=safe.filter{it.owner==parent}.takeLast(6)
-    val selected=merge(related,recent,linked).filter{it.owner!=parent}
-    return (selected+parentTurns).map{it.turn()}
+    }.filter{it.second>0}.sortedWith(compareByDescending<Pair<TimelineRow,Int>>{it.second}.thenByDescending{maxOf(it.first.at,it.first.answeredAt)})
+    related.forEach{add(it,budget*2/3)}
+    safe.asReversed().forEach{add(it,budget)}
+    return (safe.filter{it.key in selected&&it.owner!=parent}+safe.filter{it.key in selected&&it.owner==parent}).map{it.turn()}
   }
   private val continuation=Regex("\\b(nho|bo sung|them|sua lai|cap nhat|tiep tuc|tra cuu lai|kiem tra lai)\\b|^(con|vay|the|search web|sao ko search|sao khong search)\\b")
   private val fragment=Regex("^(?:di |ve |ngay |thu |hai nguoi|mot nguoi|\\d+ nguoi|uu tien |ngan sach |chi phi |khong can |dung )")

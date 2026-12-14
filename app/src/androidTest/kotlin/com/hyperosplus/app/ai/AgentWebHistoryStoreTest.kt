@@ -5,6 +5,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -252,6 +253,27 @@ class AgentWebHistoryStoreTest {
       assertEquals(2,store.timelineMessagesPage(query="late result").size)
     }finally{store.close()}
   }
+  @Test fun messageIndexMigratesV10AndTracksRemoval()=runBlocking{
+    val writer=AgentWebHistoryStore(context)
+    val id=ContinuousTimeline.owner()
+    try{writer.upsert(AgentWebConversation(id=id,turns=listOf(ChatTurn("old","answer"))))}finally{writer.close()}
+    android.database.sqlite.SQLiteDatabase.openDatabase(context.getDatabasePath("agent_sessions.db").path,null,
+      android.database.sqlite.SQLiteDatabase.OPEN_READWRITE).use{db->
+      db.execSQL("DROP TRIGGER IF EXISTS message_event_insert")
+      db.execSQL("DROP TRIGGER IF EXISTS message_event_update")
+      db.execSQL("DROP TABLE message_events")
+      db.version=10
+    }
+    val reader=AgentWebHistoryStore(context)
+    try{
+      assertEquals(2,reader.timelineMessagesPage().size)
+      reader.upsert(AgentWebConversation(id=id,turns=listOf(ChatTurn("changed","new answer")),activeUser="pending"))
+      assertEquals(4,reader.timelineMessagesPage().size)
+      assertTrue(reader.timelineMessagesPage(query="old").isEmpty())
+      reader.remove(id)
+      assertTrue(reader.timelineMessagesPage().isEmpty())
+    }finally{reader.close()}
+  }
   @Test fun indexedTimelineMigratesV9AndKeepsPendingAfterTurnChanges()=runBlocking{
     val writer=AgentWebHistoryStore(context)
     val owner="old-v9"
@@ -260,6 +282,7 @@ class AgentWebHistoryStoreTest {
     android.database.sqlite.SQLiteDatabase.openDatabase(context.getDatabasePath("agent_sessions.db").path,null,
       android.database.sqlite.SQLiteDatabase.OPEN_READWRITE).use{database->
       for(trigger in listOf("timeline_session_insert","timeline_session_update","timeline_key_insert","timeline_key_delete"))database.execSQL("DROP TRIGGER IF EXISTS "+trigger)
+      database.execSQL("DROP TABLE message_events")
       database.execSQL("DROP TABLE timeline_keys")
       database.execSQL("DROP TABLE work_activity")
       database.execSQL("DROP TABLE work_links")
