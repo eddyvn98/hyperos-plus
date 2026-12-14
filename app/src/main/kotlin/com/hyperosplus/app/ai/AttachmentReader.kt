@@ -25,6 +25,24 @@ internal object AttachmentReader {
     }
     result
   }
+  /** Preserve a bounded original only when its type is understood; never execute its contents. */
+  suspend fun original(context:Context,uri:Uri):MimiMedia?=withContext(Dispatchers.IO){
+    try{
+      if(uri.scheme!="content")return@withContext null
+      val raw=context.contentResolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)?.use{c->if(c.moveToFirst())c.getString(0)else null}.orEmpty()
+      val name=raw.filterNot(Char::isISOControl).replace('/','_').replace('\\','_').take(160).ifBlank{"Tài liệu.txt"}
+      val mime=context.contentResolver.getType(uri).orEmpty()
+      val type=when{
+        mime=="application/pdf"||name.endsWith(".pdf",true)->"application/pdf"
+        mime==documentTypes[1]||name.endsWith(".docx",true)->documentTypes[1]
+        mime==documentTypes[2]||name.endsWith(".xlsx",true)->documentTypes[2]
+        mime.startsWith("text/")->"text/plain"
+        else->return@withContext null
+      }
+      val bytes=context.contentResolver.openInputStream(uri)?.use{DashScopeClient.readBounded(it,MimiMessagePolicy.ORIGINAL_MAX)}?:return@withContext null
+      if(bytes.isEmpty())null else MimiMedia("file",name,type,bytes)
+    }catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){null}
+  }
   suspend fun image(context: Context, uri: Uri): ByteArray = withContext(Dispatchers.IO) {
     require(uri.scheme == "content")
     val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->

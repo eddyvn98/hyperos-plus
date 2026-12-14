@@ -157,6 +157,8 @@ class AssistantActivity : ComponentActivity() {
   private var libraryOpen by mutableStateOf(false)
   private var mediaPreview by mutableStateOf<MimiMediaInfo?>(null)
   private var draftVoice by mutableStateOf<ByteArray?>(null)
+  private var originalMedia:MimiMedia?=null
+  private var originalAttempted=false
   private var hiddenConfirm by mutableStateOf<List<MimiMessageRef>>(emptyList())
   private var redactConfirm by mutableStateOf<List<MimiMessageRef>>(emptyList())
   private var jumpTarget by mutableStateOf<MimiMessageRef?>(null)
@@ -752,7 +754,7 @@ class AssistantActivity : ComponentActivity() {
 
   private fun clearAttachment() {
     image=null;source="";pdfUri=null;pdfPage="1";pdfTotal=null;attachmentLabel="";attachmentPreview=false
-    documents=emptyList();includedDocs=emptySet();replaceTextAllowed=false
+    documents=emptyList();includedDocs=emptySet();replaceTextAllowed=false;originalMedia=null;originalAttempted=false
   }
 
   private fun importImage(uri: Uri, deleteAfter:java.io.File?=null) {
@@ -770,6 +772,8 @@ class AssistantActivity : ComponentActivity() {
     image = null
     startWork(allowParallel=true) {
       val rendered = PdfPageReader.render(this, uri, page)
+      if(!originalAttempted){originalAttempted=true;originalMedia=AttachmentReader.original(this,uri)}
+      originalMedia?.let{attachmentLabel=it.name}
       image = rendered.jpeg
       pdfTotal = rendered.total
         status = "Trang ${rendered.page}/${rendered.total} đã chuẩn bị. Chưa gửi AI."
@@ -779,8 +783,10 @@ class AssistantActivity : ComponentActivity() {
   private fun importText(uri: Uri) {
     startWork(allowParallel=true) {
       source = AttachmentReader.documentText(this, uri)
+      originalAttempted=true;originalMedia=AttachmentReader.original(this,uri)
+      originalMedia?.let{attachmentLabel=it.name}
       proposal = null
-      status = "Đã trích xuất văn bản trên máy. Chưa gửi AI."
+      status = if(originalMedia!=null)"Đã đọc tài liệu. Bản gốc sẽ lưu cùng tin nhắn."else "Đã đọc văn bản. Chỉ lưu bản trích xuất nếu tệp gốc không khả dụng hoặc quá lớn."
     }
   }
 
@@ -873,6 +879,7 @@ class AssistantActivity : ComponentActivity() {
       val media=buildList{
         attachment?.let{add(MimiMedia("image",if(pdfUri!=null)"Trang PDF.jpg"else "Ảnh.jpg","image/jpeg",it))}
         if(selectedText.isNotBlank())add(MimiMedia("text","Văn bản trích xuất.txt","text/plain",selectedText.toByteArray(Charsets.UTF_8)))
+        originalMedia?.let{add(it)}
         draftVoice?.let{add(MimiMedia("voice","Tin nhắn thoại.wav","audio/wav",it))}
       }
       if(submitBackground(QueuedChat(java.util.UUID.randomUUID().toString(),label,cfg,false,input=combined,image=attachment,media=media))){clearAttachment();draftVoice=null}
@@ -1184,8 +1191,22 @@ class AssistantActivity : ComponentActivity() {
     lifecycleScope.launch{
       try{
         val bytes=withContext(Dispatchers.IO){agentWebStore.mediaBytes(info)}
-        if(info.kind=="voice"){draftVoice=bytes;status="Đã chọn bản ghi. Nhập nội dung rồi gửi."}
-        else{clearAttachment();attachmentLabel=info.name;if(info.kind=="image")image=bytes else source=bytes.toString(Charsets.UTF_8)}
+        when(info.kind){
+          "voice"->{draftVoice=bytes
+            val transcript=withContext(Dispatchers.IO){agentWebStore.messageQuote(MimiMessageRef(info.owner,info.position,false))?.text}
+            if(prompt.isBlank()&&!transcript.isNullOrBlank()&&!transcript.startsWith("[Đính kèm]"))prompt=transcript.take(AiPolicy.MAX_TEXT)
+            status="Đã chọn bản ghi. Kiểm tra nội dung rồi gửi."
+          }
+          "file"->{
+            val prepared=withContext(Dispatchers.IO){agentWebStore.mediaInfo(info.owner,info.position).firstOrNull{it.kind=="text"||it.kind=="image"}}
+            if(prepared==null){status="Chưa có bản đọc được của tài liệu.";return@launch}
+            val payload=withContext(Dispatchers.IO){agentWebStore.mediaBytes(prepared)}
+            clearAttachment();attachmentLabel=info.name
+            originalMedia=MimiMedia("file",info.name,info.mime,bytes);originalAttempted=true
+            if(prepared.kind=="image")image=payload else source=payload.toString(Charsets.UTF_8)
+          }
+          else->{clearAttachment();attachmentLabel=info.name;if(info.kind=="image")image=bytes else source=bytes.toString(Charsets.UTF_8)}
+        }
         mediaPreview=null;libraryOpen=false
       }catch(e:CancellationException){throw e}catch(_:Exception){status="Không đọc được tệp."}
     }
@@ -1986,7 +2007,13 @@ class AssistantActivity : ComponentActivity() {
         if(request.kind.document&&request.prompt.length+attachedText.length+100>AiPolicy.MAX_TEXT){status="Tệp quá lớn cho lượt tạo tài liệu. Nội dung đính kèm vẫn được giữ.";creativePending=null;return@TextButton}
         creativePending=null
         if(cfg!=null&&!busy){
-          if(submitBackground(QueuedChat(java.util.UUID.randomUUID().toString(),requestText,cfg,false,image=input,creative=request,documentText=attachedText)))clearAttachment()
+          val media=buildList{
+            input?.let{add(MimiMedia("image","Ảnh đầu vào.jpg","image/jpeg",it))}
+            if(attachedText.isNotBlank())add(MimiMedia("text","Văn bản trích xuất.txt","text/plain",attachedText.toByteArray(Charsets.UTF_8)))
+            originalMedia?.let{add(it)}
+            draftVoice?.let{add(MimiMedia("voice","Tin nhắn thoại.wav","audio/wav",it))}
+          }
+          if(submitBackground(QueuedChat(java.util.UUID.randomUUID().toString(),requestText,cfg,false,image=input,creative=request,documentText=attachedText,media=media))){clearAttachment();draftVoice=null}
         }
       }){Text("Tạo")}},dismissButton={TextButton(onClick={creativePending=null}){Text("Hủy")}})}
     computerGoal?.let{goal->

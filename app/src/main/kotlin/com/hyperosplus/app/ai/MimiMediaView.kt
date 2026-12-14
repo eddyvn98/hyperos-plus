@@ -53,6 +53,7 @@ import kotlinx.coroutines.delay
       else when(info.kind){
         "image"->{val image=remember(data){BitmapFactory.decodeByteArray(data,0,data.size)?.asImageBitmap()};image?.let{Image(it,info.name,Modifier.fillMaxWidth(),contentScale=ContentScale.Fit)};TextButton(onClick={fullScreen=true}){Text("Toàn màn hình")}}
         "voice"->MimiVoicePlayer(data)
+        "file"->Text("Tệp gốc · "+info.mime+" · "+(info.size/1024)+" KB. Lưu tệp để mở bằng ứng dụng phù hợp.")
         else->Text(data.toString(Charsets.UTF_8))
       }
     }
@@ -110,7 +111,7 @@ import kotlinx.coroutines.delay
   var filter by remember{mutableStateOf("")}
   AlertDialog(onDismissRequest=onClose,title={Text("Ảnh, tệp và âm thanh")},text={Column{
     Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)){listOf("" to "Tất cả","image" to "Ảnh","text" to "Tệp","voice" to "Thoại").forEach{(id,label)->FilterChip(selected=filter==id,onClick={filter=id},label={Text(label)})}}
-    LazyColumn(Modifier.heightIn(max=420.dp)){items(media.filter{filter.isEmpty()||it.kind==filter},key={it.owner+":"+it.position+":"+it.kind}){info->MimiMediaTile(info,store,onOpen={onOpen(info)});TextButton(onClick={onJump(info)}){Text("Mở tin nhắn")}}}
+    LazyColumn(Modifier.heightIn(max=420.dp)){items(media.filter{filter.isEmpty()||it.kind==filter||filter=="text"&&it.kind=="file"},key={it.owner+":"+it.position+":"+it.kind}){info->MimiMediaTile(info,store,onOpen={onOpen(info)});TextButton(onClick={onJump(info)}){Text("Mở tin nhắn")}}}
     if(media.isEmpty())Text("Chưa có tệp đã lưu.")
   }},confirmButton={TextButton(onClick=onClose){Text("Đóng")}})
 }

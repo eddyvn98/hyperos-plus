@@ -1,0 +1,3 @@
+# U48.6 original document retention
+
+For the single-file picker and PDF preview, keep supported original PDF, DOCX, XLSX or text attachments up to 8,000,000 bytes along with the prepared representation used by the model. Larger or unsupported originals retain only prepared content. Library permits export and reuse of both original and prepared attachments. Multi-document imports still retain combined extracted text only. MP4 analysis continues to use the existing exclusive MediaTasks lane, not the new attachment archive. No additional cloud upload of originals solely for retention. Media retention is private-app SQLite; OS-level storage protection, not an encrypted vault. No Android build/device verification yet.

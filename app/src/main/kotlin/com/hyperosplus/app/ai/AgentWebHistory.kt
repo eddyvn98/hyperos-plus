@@ -444,7 +444,7 @@ internal class AgentWebHistoryStore(context: Context) {
     db().rawQuery(sql,if(owner==null)null else arrayOf(owner,pos.toString())).use{c->buildList{while(c.moveToNext())add(MimiMediaInfo(c.getString(0),c.getInt(1),c.getString(2),c.getString(3),c.getString(4),c.getInt(5)))}}
   }
   suspend fun mediaBytes(info:MimiMediaInfo):ByteArray=mutex.withLock{
-    require(info.size in 1..4_000_000)
+    require(info.size in 1..(if(info.kind=="file")MimiMessagePolicy.ORIGINAL_MAX else 4_000_000))
     val out=java.io.ByteArrayOutputStream(info.size)
     db().rawQuery("SELECT data FROM message_media_chunks WHERE owner=? AND pos=? AND kind=? ORDER BY part",arrayOf(info.owner,info.position.toString(),info.kind)).use{c->
       while(c.moveToNext()){val bytes=c.getBlob(0);check(out.size()+bytes.size<=info.size);out.write(bytes)}
