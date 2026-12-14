@@ -42,7 +42,7 @@ internal object MimiProfile{
   fun identity(context:Context)="Tên hiển thị của trợ lý là "+name(context)+". "
   private fun file(context:Context)=AtomicFile(File(context.filesDir,"mimi_avatar.jpg"))
   fun avatar(context:Context):ByteArray?=runCatching{file(context).readFully().takeIf{it.size<=1_000_000}}.getOrNull()
-  suspend fun saveAvatar(context:Context,uri:Uri):ByteArray=withContext(Dispatchers.IO){
+  suspend fun prepareAvatar(context:Context,uri:Uri):ByteArray=withContext(Dispatchers.IO){
     require(uri.scheme=="content")
     val image=ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver,uri)){decoder,info,_->
       val scale=minOf(1.0,768.0/maxOf(info.size.width,info.size.height))
@@ -54,12 +54,18 @@ internal object MimiProfile{
       val square=Bitmap.createBitmap(image,(image.width-side)/2,(image.height-side)/2,side,side)
       val bytes=try{java.io.ByteArrayOutputStream().use{out->check(square.compress(Bitmap.CompressFormat.JPEG,88,out));out.toByteArray()}}finally{if(square!==image)square.recycle()}
       require(bytes.size<=1_000_000)
-      val target=file(context);val stream=target.startWrite()
-      try{stream.write(bytes);target.finishWrite(stream)}catch(e:Exception){target.failWrite(stream);throw e}
       bytes
     }finally{image.recycle()}
   }
-  fun reset(context:Context){file(context).delete()}
+  suspend fun save(context:Context,name:String,avatar:ByteArray?)=withContext(Dispatchers.IO){
+    require(avatar==null||avatar.size in 1..1_000_000)
+    val target=file(context)
+    if(avatar==null){target.delete()}else{
+      val stream=target.startWrite()
+      try{stream.write(avatar);target.finishWrite(stream)}catch(e:Exception){target.failWrite(stream);throw e}
+    }
+    check(context.getSharedPreferences("agent_web_prefs",Context.MODE_PRIVATE).edit().putString("profile_name",normalizeName(name)).commit())
+  }
   private val linkRegex=Regex("https?://[^\\s<>\\[\\]{}\"']+",RegexOption.IGNORE_CASE)
   fun links(message:TimelineMessage):List<String>{
     val body=if(message.assistant)message.row.answer else message.row.user
@@ -77,13 +83,12 @@ internal object MimiProfile{
 }
 @OptIn(ExperimentalFoundationApi::class)
 @Composable internal fun MimiProfileDialog(name:String,avatar:ByteArray?,store:AgentWebHistoryStore,revision:Long,
- onClose:()->Unit,onCall:()->Unit,onSettings:()->Unit,onArtifacts:()->Unit,onRename:(String)->Unit,onAvatar:()->Unit,onCamera:()->Unit,onResetAvatar:()->Unit,
- onOpen:(MimiMediaInfo)->Unit,onJump:(MimiMessageRef)->Unit,onLink:(String)->Unit){
+ onClose:()->Unit,onCall:()->Unit,onSettings:()->Unit,onArtifacts:()->Unit,onBeginEdit:()->Unit,onCancelEdit:()->Unit,onSaveEdit:(String)->Unit,onAvatar:()->Unit,onCamera:()->Unit,onResetAvatar:()->Unit,
+ onOpen:(MimiMediaInfo)->Unit,onJump:(MimiMessageRef)->Unit,onLink:(String)->Unit,editing:Boolean=false,editAvatar:ByteArray?=null,editBusy:Boolean=false,editError:String="",callRunning:Boolean=false){
   val context=LocalContext.current
   var artifactPreview by remember{mutableStateOf<LocalArtifact?>(null)}
   val artifacts by produceState(emptyList<LocalArtifact>(),revision){value=try{withContext(Dispatchers.IO){ArtifactLibrary.list(context,Int.MAX_VALUE)}}catch(e:CancellationException){throw e}catch(_:Exception){emptyList()}}}
-  var edit by remember{mutableStateOf(false)}
-  var draft by remember(name){mutableStateOf(name)}
+  var draft by remember(name,editing){mutableStateOf(name)}
   var tab by remember{mutableStateOf(0)}
   var media by remember(tab,revision){mutableStateOf(emptyList<MimiMediaInfo>())}
   var messages by remember(tab,revision){mutableStateOf(emptyList<TimelineMessage>())}
@@ -119,12 +124,12 @@ internal object MimiProfile{
           Column(Modifier.weight(1f)){
             if(collapsed){Text(name,style=MaterialTheme.typography.titleLarge);Text(listOf("Ảnh và video","Tệp","Liên kết","Tin nhắn thoại")[tab],style=MaterialTheme.typography.labelSmall)}
           }
-          IconButton(onClick={draft=name;edit=true}){Icon(Icons.Default.Edit,"Sửa hồ sơ")}
+          IconButton(onClick={draft=name;onBeginEdit()}){Icon(Icons.Default.Edit,"Sửa hồ sơ")}
         }
         LazyColumn(state=list,modifier=Modifier.weight(1f).fillMaxWidth()){
           item(key="profile"){
             Column(Modifier.fillMaxWidth().padding(20.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)){
-              MimiAvatar(avatar,name,Modifier.size(112.dp).clickable{draft=name;edit=true})
+              MimiAvatar(avatar,name,Modifier.size(112.dp).clickable{draft=name;onBeginEdit()})
               Text(name,style=MaterialTheme.typography.headlineMedium)
               Text("Trợ lý AI cá nhân",color=MaterialTheme.colorScheme.onSurfaceVariant)
               Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){
@@ -187,16 +192,18 @@ internal object MimiProfile{
         }
       }
     }
-    artifactPreview?.let{item->AlertDialog(onDismissRequest={artifactPreview=null},title={Text(item.kind.label+" · "+item.id.take(8))},text={Column(Modifier.heightIn(max=460.dp).verticalScroll(rememberScrollState())){ArtifactPreview(item)}},confirmButton={TextButton(onClick={artifactPreview=null}){Text("Đóng")}})}
-    if(edit)AlertDialog(onDismissRequest={edit=false},title={Text("Sửa hồ sơ")},text={
+    artifactPreview?.let{item->AlertDialog(onDismissRequest={artifactPreview=null},title={Text(item.kind.label+" · "+item.id.take(8))},text={Column(Modifier.heightIn(max=460.dp).verticalScroll(rememberScrollState())){if(callRunning&&item.kind==CreativeKind.VIDEO)Text("Kết thúc cuộc gọi trước khi phát video.")else ArtifactPreview(item)}},confirmButton={TextButton(onClick={artifactPreview=null}){Text("Đóng")}})}
+    if(editing)AlertDialog(onDismissRequest={if(!editBusy)onCancelEdit()},title={Text("Sửa hồ sơ")},text={
       Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-        MimiAvatar(avatar,name,Modifier.size(72.dp).align(Alignment.CenterHorizontally))
-        OutlinedTextField(draft,{draft=it.take(40)},label={Text("Tên trợ lý")},singleLine=true)
-        TextButton(onClick=onAvatar){Text("Chọn ảnh đại diện")}
-        TextButton(onClick=onCamera){Text("Chụp ảnh đại diện")}
-        if(avatar!=null)TextButton(onClick=onResetAvatar){Text("Đặt lại ảnh mặc định")}
+        MimiAvatar(editAvatar,name,Modifier.size(72.dp).align(Alignment.CenterHorizontally))
+        OutlinedTextField(draft,{draft=it.take(40)},label={Text("Tên trợ lý")},singleLine=true,enabled=!editBusy)
+        TextButton(onClick=onAvatar,enabled=!editBusy){Text("Chọn ảnh đại diện")}
+        TextButton(onClick=onCamera,enabled=!editBusy){Text("Chụp ảnh đại diện")}
+        if(editAvatar!=null)TextButton(onClick=onResetAvatar,enabled=!editBusy){Text("Đặt lại ảnh mặc định")}
+        if(editBusy)LinearProgressIndicator(Modifier.fillMaxWidth())
+        if(editError.isNotBlank())Text(editError,color=MaterialTheme.colorScheme.error)
       }
-    },confirmButton={TextButton(onClick={onRename(draft);edit=false}){Text("Lưu")}},dismissButton={TextButton(onClick={edit=false}){Text("Hủy")}})
+    },confirmButton={TextButton(enabled=!editBusy,onClick={onSaveEdit(draft)}){Text("Lưu")}},dismissButton={TextButton(enabled=!editBusy,onClick=onCancelEdit){Text("Hủy")}})
   }
 }
 @OptIn(ExperimentalFoundationApi::class)

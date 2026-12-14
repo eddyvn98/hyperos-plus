@@ -276,9 +276,9 @@ internal fun AgentWebComposer(
 
       }
       if(minimal){
-        val showSend=value.isNotBlank()||attachmentReady||dictating||voiceReady||onCamera==null
+        val showSend=value.isNotBlank()||attachmentReady||attachment.isNotBlank()||photoDrafts.isNotEmpty()||dictating||voiceReady||onCamera==null
         val canSend=enabled&&!dictationFinishing&&(value.isNotBlank()||attachmentReady||dictating||voiceReady)&&(!busy||queueAllowed)
-        val actionEnabled=if(showSend)canSend else cameraEnabled
+        val actionEnabled=if(showSend)canSend else cameraEnabled&&enabled
         IconButton(enabled=actionEnabled,onClick={if(showSend)onSend()else onCamera?.invoke()},modifier=Modifier.size(52.dp).testTag(if(showSend)"agent-send" else "agent-camera")){
           Surface(Modifier.size(48.dp),shape=CircleShape,color=if(actionEnabled)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant){Box(contentAlignment=Alignment.Center){Icon(if(showSend)Icons.Default.ArrowUpward else Icons.Default.CameraAlt,if(showSend)"Gửi tin nhắn" else "Chụp ảnh",tint=if(actionEnabled)MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)}}
         }

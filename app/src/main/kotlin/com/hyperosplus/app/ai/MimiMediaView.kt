@@ -42,7 +42,7 @@ import kotlinx.coroutines.delay
   }
 }
 
-@Composable internal fun MimiMediaDialog(info:MimiMediaInfo,store:AgentWebHistoryStore,onClose:()->Unit,onSave:()->Unit,onReuse:()->Unit){
+@Composable internal fun MimiMediaDialog(info:MimiMediaInfo,store:AgentWebHistoryStore,onClose:()->Unit,onSave:()->Unit,onReuse:()->Unit,playbackAllowed:Boolean=true){
   val bytes by produceState<ByteArray?>(null,info){value=try{withContext(Dispatchers.IO){store.mediaBytes(info)}}catch(e:CancellationException){throw e}catch(_:Exception){null}}
   var fullScreen by remember(info){mutableStateOf(false)}
   if(fullScreen&&bytes!=null&&MimiMessagePolicy.isImageKind(info.kind))MimiFullImage(bytes!!,info.name,{fullScreen=false})
@@ -52,7 +52,7 @@ import kotlinx.coroutines.delay
       if(data==null)Text("Đang tải hoặc tệp không còn khả dụng.")
       else when(MimiMessagePolicy.imageKindBase(info.kind)){
         "image"->{val image=remember(data){BitmapFactory.decodeByteArray(data,0,data.size)?.asImageBitmap()};image?.let{Image(it,info.name,Modifier.fillMaxWidth(),contentScale=ContentScale.Fit)};TextButton(onClick={fullScreen=true}){Text("Toàn màn hình")}}
-        "voice"->MimiVoicePlayer(data)
+        "voice"->if(playbackAllowed)MimiVoicePlayer(data)else Text("Kết thúc cuộc gọi hoặc ghi âm trước khi phát bản ghi.")
         "file"->Text("Tệp gốc · "+info.mime+" · "+(info.size/1024)+" KB. Lưu tệp để mở bằng ứng dụng phù hợp.")
         else->Text(data.toString(Charsets.UTF_8))
       }

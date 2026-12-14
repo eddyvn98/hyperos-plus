@@ -244,12 +244,37 @@ class AssistantActivity : ComponentActivity() {
   private val recentPermissions=registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()){recentPermissionRevision++}
   private var profileName by mutableStateOf("Mimi")
   private var profileAvatar by mutableStateOf<ByteArray?>(null)
+  private var profileEditing by mutableStateOf(false)
+  private var profileEditAvatar by mutableStateOf<ByteArray?>(null)
+  private var profileEditBusy by mutableStateOf(false)
+  private var profileEditError by mutableStateOf("")
+  private var profileEditGeneration=0L
   private val profileImagePicker=registerForActivityResult(ActivityResultContracts.GetContent()){uri->if(uri!=null)saveProfileAvatar(uri)}
   private val profileCameraFile get()=java.io.File(java.io.File(cacheDir,"camera").apply{mkdirs()},"avatar.jpg")
   private val profileCameraPicker=registerForActivityResult(ActivityResultContracts.TakePicture()){ok->val file=profileCameraFile;if(ok&&file.length()>0)saveProfileAvatar(androidx.core.content.FileProvider.getUriForFile(this,"$packageName.camera",file),file)else file.delete()}
-  private fun saveProfileAvatar(uri:Uri,temporary:java.io.File?=null){lifecycleScope.launch{try{profileAvatar=MimiProfile.saveAvatar(this@AssistantActivity,uri)}catch(e:CancellationException){throw e}catch(_:Exception){status="Không đọc được ảnh đại diện."}finally{temporary?.delete()}}}
-  private fun captureProfileAvatar(){try{val file=profileCameraFile;file.delete();file.createNewFile();profileCameraPicker.launch(androidx.core.content.FileProvider.getUriForFile(this,"$packageName.camera",file))}catch(_:Exception){status="Không mở được camera."}}
-  private fun renameProfile(value:String){profileName=MimiProfile.normalizeName(value);agentWebPrefs.edit().putString("profile_name",profileName).apply()}
+  private fun beginProfileEdit(){profileEditGeneration++;profileEditAvatar=profileAvatar;profileEditError="";profileEditBusy=false;profileEditing=true}
+  private fun cancelProfileEdit(){if(profileEditBusy)return;profileEditGeneration++;profileEditing=false;profileEditAvatar=null;profileEditError=""}
+  private fun saveProfileAvatar(uri:Uri,temporary:java.io.File?=null){
+    if(!profileEditing||profileEditBusy){temporary?.delete();return}
+    val generation=profileEditGeneration
+    profileEditBusy=true;profileEditError=""
+    lifecycleScope.launch{
+      try{val bytes=MimiProfile.prepareAvatar(this@AssistantActivity,uri);if(profileEditing&&profileEditGeneration==generation)profileEditAvatar=bytes}
+      catch(e:CancellationException){throw e}catch(_:Exception){if(profileEditGeneration==generation)profileEditError="Không đọc được ảnh đại diện."}
+      finally{temporary?.delete();if(profileEditGeneration==generation)profileEditBusy=false}
+    }
+  }
+  private fun captureProfileAvatar(){if(!profileEditing||profileEditBusy)return;try{val file=profileCameraFile;file.delete();file.createNewFile();profileCameraPicker.launch(androidx.core.content.FileProvider.getUriForFile(this,"$packageName.camera",file))}catch(_:Exception){profileEditError="Không mở được camera."}}
+  private fun commitProfileEdit(value:String){
+    if(!profileEditing||profileEditBusy)return
+    val name=MimiProfile.normalizeName(value);val avatar=profileEditAvatar
+    profileEditBusy=true;profileEditError=""
+    lifecycleScope.launch{
+      try{MimiProfile.save(this@AssistantActivity,name,avatar);profileName=name;profileAvatar=avatar;profileEditing=false;profileEditAvatar=null}
+      catch(e:CancellationException){throw e}catch(_:Exception){profileEditError="Chưa lưu được hồ sơ. Thử lại."}
+      finally{profileEditBusy=false}
+    }
+  }
   private var callConfirm by mutableStateOf(false)
   private var voiceDisclosureAccepted=false
   private var callStartedAt by mutableStateOf(0L)
@@ -1403,12 +1428,11 @@ class AssistantActivity : ComponentActivity() {
     }
   }
   private fun reuseMedia(info:MimiMediaInfo){
-    if(busy||recording||historyChanging){status="Đang có thao tác trên thiết bị.";return}
-    lifecycleScope.launch{
-      try{
+    if(busy||recording||historyChanging||preparingAttachment){status="Đang có thao tác trên thiết bị.";return}
+    startWork(allowParallel=true,attachmentWork=true){
         val bytes=withContext(Dispatchers.IO){agentWebStore.mediaBytes(info)}
         when(MimiMessagePolicy.imageKindBase(info.kind)){
-          "image"->{if(pdfUri!=null||!appendImage(bytes)){status="Không thể thêm ảnh: bỏ PDF hoặc giảm số ảnh/dung lượng.";return@launch}}
+          "image"->{if(pdfUri!=null||!appendImage(bytes)){status="Không thể thêm ảnh: bỏ PDF hoặc giảm số ảnh/dung lượng.";return@startWork}}
           "voice"->{draftVoice=bytes
             val transcript=withContext(Dispatchers.IO){agentWebStore.messageQuote(MimiMessageRef(info.owner,info.position,false))?.text}
             if(prompt.isBlank()&&!transcript.isNullOrBlank()&&!transcript.startsWith("[Đính kèm]"))prompt=transcript.take(AiPolicy.MAX_TEXT)
@@ -1416,17 +1440,16 @@ class AssistantActivity : ComponentActivity() {
           }
           "file"->{
             val prepared=withContext(Dispatchers.IO){agentWebStore.mediaInfo(info.owner,info.position).firstOrNull{it.kind=="text"||it.kind=="image"}}
-            if(prepared==null){status="Chưa có bản đọc được của tài liệu.";return@launch}
+            if(prepared==null){status="Chưa có bản đọc được của tài liệu.";return@startWork}
             val payload=withContext(Dispatchers.IO){agentWebStore.mediaBytes(prepared)}
-            if(hasDocumentDraft()||image!=null&&prepared.kind=="image"){status="Bỏ đính kèm xung đột trước khi dùng lại tệp.";return@launch}
+            if(hasDocumentDraft()||image!=null&&prepared.kind=="image"){status="Bỏ đính kèm xung đột trước khi dùng lại tệp.";return@startWork}
             attachmentLabel=info.name
             originalMedia=MimiMedia("file",info.name,info.mime,bytes);originalAttempted=true
             if(prepared.kind=="image")image=payload else source=payload.toString(Charsets.UTF_8)
           }
-          else->{if(hasDocumentDraft()){status="Bỏ tài liệu hiện tại trước khi dùng lại tệp.";return@launch};attachmentLabel=info.name;source=bytes.toString(Charsets.UTF_8)}
+          else->{if(hasDocumentDraft()){status="Bỏ tài liệu hiện tại trước khi dùng lại tệp.";return@startWork};attachmentLabel=info.name;source=bytes.toString(Charsets.UTF_8)}
         }
-        mediaPreview=null;libraryOpen=false
-      }catch(e:CancellationException){throw e}catch(_:Exception){status="Không đọc được tệp."}
+        mediaPreview=null;libraryOpen=false;profileOpen=false;page=Page.MAIN;focusRequest++
     }
   }
   private fun shareMessage(text:String){
@@ -2177,9 +2200,9 @@ class AssistantActivity : ComponentActivity() {
     if(callConfirm)AlertDialog(onDismissRequest={callConfirm=false},title={Text("Gọi Mimi")},text={Text("Giọng nói truyền tới DashScope Singapore bằng API key hiện tại. Khi thu gọn hoặc mở trình chọn tệp, mic vẫn hoạt động với thông báo Android. Các lượt hoàn chỉnh lưu vào chat; có thể kết thúc bất cứ lúc nào.")},confirmButton={TextButton(onClick={callConfirm=false;voiceDisclosureAccepted=true;agentWebPrefs.edit().putBoolean("voice_disclosure_accepted",true).apply();requestLiveCall()}){Text("Gọi")}},dismissButton={TextButton(onClick={callConfirm=false}){Text("Hủy")}})
     if(callOpen&&callDelegate==null)MimiCallDialog(callStatus,callUser,callAssistant,callMuted,callSpeaker,callRunning,callFinalUser.isNotBlank(),onMute={callMuted=!callMuted;callControl?.muted?.set(callMuted)},onSpeaker={callSpeaker=!callSpeaker;callControl?.speaker?.set(callSpeaker)},onHangup=::endLiveCall,onMinimize={if(callRunning)callOpen=false else endLiveCall()},onDelegate={callDelegate=callFinalUser.takeIf{it.isNotBlank()}},speed=callSpeed,voice=callVoice,activeVoice=callControl?.voice?:callVoice,actualSpeed=callActualSpeed,onSpeed=::setCallSpeed,onVoice=::setCallVoice,displayName=profileName,avatar=profileAvatar)
     callDelegate?.let{text->AlertDialog(onDismissRequest={callDelegate=null},title={Text("Giao công việc này?")},text={Text(text)},confirmButton={TextButton(onClick={callDelegate=null;delegateCall(text)}){Text("Giao việc")}},dismissButton={TextButton(onClick={callDelegate=null}){Text("Hủy")}})}
-    if(profileOpen)MimiProfileDialog(profileName,profileAvatar,agentWebStore,durableTimelineChanges,onClose={profileOpen=false},onCall={profileOpen=false;page=Page.MAIN;beginLiveCall()},onSettings={profileOpen=false;settingsSection=AgentSettingsSection.ROOT;page=Page.SETTINGS},onArtifacts={profileOpen=false;page=Page.ARTIFACTS},onRename=::renameProfile,onAvatar={profileImagePicker.launch("image/*")},onCamera=::captureProfileAvatar,onResetAvatar={MimiProfile.reset(this);profileAvatar=null},onOpen={mediaPreview=it},onJump={profileOpen=false;page=Page.MAIN;openMessageHistory(it)},onLink={openIntent(Intent(Intent.ACTION_VIEW,Uri.parse(it)))})
+    if(profileOpen)MimiProfileDialog(profileName,profileAvatar,agentWebStore,durableTimelineChanges,onClose={profileOpen=false},onCall={profileOpen=false;page=Page.MAIN;beginLiveCall()},onSettings={profileOpen=false;settingsSection=AgentSettingsSection.ROOT;page=Page.SETTINGS},onArtifacts={profileOpen=false;page=Page.ARTIFACTS},onBeginEdit=::beginProfileEdit,onCancelEdit=::cancelProfileEdit,onSaveEdit=::commitProfileEdit,onAvatar={profileImagePicker.launch("image/*")},onCamera=::captureProfileAvatar,onResetAvatar={profileEditAvatar=null},onOpen={mediaPreview=it},onJump={profileOpen=false;page=Page.MAIN;openMessageHistory(it)},onLink={openIntent(Intent(Intent.ACTION_VIEW,Uri.parse(it)))},editing=profileEditing,editAvatar=profileEditAvatar,editBusy=profileEditBusy,editError=profileEditError,callRunning=callRunning)
     if(libraryOpen&&mediaPreview==null)MimiLibraryDialog(agentWebStore,durableTimelineChanges,onClose={libraryOpen=false},onOpen={mediaPreview=it},onJump={libraryOpen=false;openMessageHistory(MimiMessageRef(it.owner,it.position,false))})
-    mediaPreview?.let{info->MimiMediaDialog(info,agentWebStore,onClose={mediaPreview=null},onSave={pendingMediaExport=info;mediaExport.launch(info.name)},onReuse={reuseMedia(info)})}
+    mediaPreview?.let{info->MimiMediaDialog(info,agentWebStore,onClose={mediaPreview=null},onSave={pendingMediaExport=info;mediaExport.launch(info.name)},onReuse={reuseMedia(info)},playbackAllowed=!callRunning&&!recording)}
     if(hiddenOpen)MimiHiddenDialog(agentWebStore,durableTimelineChanges,onClose={hiddenOpen=false})
     if(hiddenConfirm.isNotEmpty())AlertDialog(onDismissRequest={hiddenConfirm=emptyList()},title={Text("Ẩn tin nhắn?")},text={Text("Chỉ ẩn khỏi giao diện. Nội dung vẫn nằm trong lịch sử và bộ nhớ AI. Có thể hiện lại trong Tìm kiếm > Tin đã ẩn.")},confirmButton={TextButton(onClick={val refs=hiddenConfirm;hiddenConfirm=emptyList();lifecycleScope.launch{try{withContext(Dispatchers.IO){agentWebStore.setMessageFlags(refs,hidden=true)}}catch(e:CancellationException){throw e}catch(_:Exception){status="Không ẩn được tin nhắn."}}}){Text("Ẩn")}},dismissButton={TextButton(onClick={hiddenConfirm=emptyList()}){Text("Hủy")}})
     if(redactConfirm.isNotEmpty())AlertDialog(onDismissRequest={redactConfirm=emptyList()},title={Text("Xóa vĩnh viễn tin nhắn?")},text={Text("Xóa nội dung đã chọn khỏi lịch sử, tìm kiếm và ký ức liên quan trên máy. Tin nhắn còn lại, bản sao đã xuất và nội dung đã gửi tới API không bị thu hồi.")},confirmButton={TextButton(onClick={val refs=redactConfirm;redactConfirm=emptyList();redactSelected(refs)}){Text("Xóa")}},dismissButton={TextButton(onClick={redactConfirm=emptyList()}){Text("Hủy")}})
