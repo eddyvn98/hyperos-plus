@@ -126,4 +126,29 @@ class SseReaderTest {
     val values = setting.getJSONObject("parameters").getJSONObject("properties").getJSONObject("page").getJSONArray("enum")
     assertEquals(AiPolicy.settings.keys.toList(), (0 until values.length()).map { values.getString(it) })
   }
+
+  @Test fun nativeComputerToolParsesGoalAndMultipleAppTargets(){
+    val choice=org.json.JSONObject("""{"message":{"tool_calls":[{"type":"function","function":{"name":"computer_use","arguments":{"goal":"Find cats and compare results","apps":["Reader","Maps"],"query":"cats"}}}]}}""")
+    assertEquals(listOf(PhoneAction.ComputerUse("Find cats and compare results",listOf("Reader","Maps"),"cats")),
+      DashScopeClient.parsePhoneToolCalls(choice))
+  }
+  @Test fun computerToolIsAdvertisedOnlyWhenEnabled(){
+    fun names(enabled:Boolean):Set<String>{
+      val tools=DashScopeClient.phoneTools(enabled)
+      return (0 until tools.length()).map{tools.getJSONObject(it).getJSONObject("function").getString("name")}.toSet()
+    }
+    assertTrue("computer_use" in names(true))
+    assertFalse("computer_use" in names(false))
+    assertTrue("open_app" in names(false))
+  }
+  @Test fun approvedScopeResolvesActualInstalledAppsWithoutGuessing(){
+    val catalog=mapOf("com.example.reader" to "Reader","com.example.maps" to "Maps","com.other.reader" to "Reader")
+    assertEquals(listOf("com.example.maps","com.example.reader"),suggestedComputerPackages(catalog,listOf("Maps","com.example.reader")))
+    assertTrue(suggestedComputerPackages(catalog,listOf("Reader","unknown")).isEmpty())
+  }
+  @Test(expected = AiFailure::class)
+  fun rejectsComputerToolWithNoAppScope(){
+    val choice=org.json.JSONObject("""{"message":{"tool_calls":[{"type":"function","function":{"name":"computer_use","arguments":{"goal":"Find cats","apps":[]}}}]}}""")
+    DashScopeClient.parsePhoneToolCalls(choice)
+  }
 }
