@@ -47,7 +47,7 @@ import androidx.compose.ui.unit.sp
 
 @Composable
 internal fun AgentWebTopBar(
-  title: String, enabled: Boolean, onMenu: () -> Unit,onSearch:(()->Unit)?=null,onLibrary:(()->Unit)?=null,
+  title: String, enabled: Boolean, onMenu: () -> Unit,onSearch:(()->Unit)?=null,onLibrary:(()->Unit)?=null,onCall:(()->Unit)?=null,
 ) {
   Surface(color = MaterialTheme.colorScheme.background) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
@@ -59,6 +59,7 @@ internal fun AgentWebTopBar(
         overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, style = MaterialTheme.typography.titleMedium)
       else Spacer(Modifier.weight(1f))
       onLibrary?.let{IconButton(onClick=it){Icon(Icons.Default.FolderOpen,"Thư viện")}}
+      onCall?.let{IconButton(enabled=enabled,onClick=it){Icon(Icons.Default.Call,"Gọi Mimi")}}
       if(onSearch!=null)IconButton(onClick=onSearch){Icon(Icons.Default.Search,"Tìm tin nhắn")}else Spacer(Modifier.size(48.dp))
     }
   }
