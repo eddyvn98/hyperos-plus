@@ -118,7 +118,7 @@ internal object DashScopeClient {
           emit(update)
         }
         parser.completedToolChoice()?.let { choice ->
-          batch = PhoneToolBatch(choice.getJSONObject("message"), parsePhoneToolCalls(choice))
+          batch = PhoneToolBatch(choice.getJSONObject("message"), parsePhoneToolCalls(choice, recoverInvalid=true))
         }
       }
       if (!done || length == 0 && batch == null) throw AiFailure("Phản hồi streaming chưa hoàn tất; kết quả có thể thiếu.")
@@ -191,6 +191,18 @@ internal object DashScopeClient {
           .put("description","Tên hoặc package các ứng dụng cần làm việc, theo thứ tự"))
         .put("query",JSONObject().put("type","string").put("description","Chuỗi tìm kiếm cụ thể nếu cần nhập; để rỗng nếu chỉ điều hướng")))
         .put("required",JSONArray().put("goal").put("apps"))))
+    fun stringField(description:String,max:Int)=JSONObject().put("type","string").put("description",description).put("maxLength",max)
+    fun integerField(min:Int,max:Int)=JSONObject().put("type","integer").put("minimum",min).put("maximum",max)
+    put(tool("draft_email","Compose an email draft in an installed mail app. Never send. The mail app controls the sending account; the requested From account must be checked by the user.",JSONObject().put("type","object").put("properties",JSONObject()
+      .put("to",stringField("Recipient email",254)).put("from",stringField("Requested sender account, optional",254))
+      .put("subject",stringField("Email subject",250)).put("body",stringField("Complete draft body",8000)))
+      .put("required",JSONArray().put("to").put("subject").put("body"))))
+    put(tool("set_alarm","Set a real Android clock alarm at a local time of day. Use current device time for relative requests; for an exact countdown use set_timer. Not a notification reminder.",JSONObject().put("type","object").put("properties",JSONObject()
+      .put("hour",integerField(0,23)).put("minute",integerField(0,59)).put("label",stringField("Optional alarm label",160)))
+      .put("required",JSONArray().put("hour").put("minute"))))
+    put(tool("set_timer","Start an Android clock countdown for a precise relative duration in seconds, e.g. 5 minutes = 300 seconds. Not a notification reminder.",JSONObject().put("type","object").put("properties",JSONObject()
+      .put("seconds",integerField(1,86400)).put("label",stringField("Optional timer label",160)))
+      .put("required",JSONArray().put("seconds"))))
     put(tool("open_settings","Mở một trang cài đặt hệ thống.",JSONObject().put("type","object").put("properties",JSONObject().put("page",JSONObject().put("type","string").put("enum",JSONArray(AiPolicy.settings.keys.toList())))).put("required",JSONArray().put("page"))))
     put(tool("remind","Đặt nhắc việc sau N phút.",JSONObject().put("type","object").put("properties",JSONObject().apply{put("minutes",JSONObject().put("type","integer").put("minimum",1).put("maximum",1440));put("label",JSONObject().put("type","string").put("maxLength",160))}).put("required",JSONArray().apply{put("minutes");put("label")})))
     put(tool("draft_sms","Soạn bản nháp tin nhắn SMS.",JSONObject().put("type","object").put("properties",JSONObject().apply{put("number",JSONObject().put("type","string").put("description","Số điện thoại người nhận"));put("message",JSONObject().put("type","string").put("description","Nội dung tin nhắn"))}).put("required",JSONArray().apply{put("number");put("message")})))
@@ -200,15 +212,16 @@ internal object DashScopeClient {
   }
 
   /** Validate provider-authored structured calls only; text is never a device command. */
-  internal fun parsePhoneToolCalls(choice: JSONObject): List<PhoneAction> {
+  internal fun parsePhoneToolCalls(choice: JSONObject, recoverInvalid:Boolean=false): List<PhoneAction> {
     val arr = choice.getJSONObject("message").optJSONArray("tool_calls") ?: return emptyList()
     if (arr.length() > 12) throw AiFailure("Kế hoạch quá dài. Hãy chia nhỏ yêu cầu.")
-    fun invalid(): Nothing = throw AiFailure("Model trả thao tác hoặc tham số thiết bị không hợp lệ. Không thực thi.")
+    fun invalid(field:String="schema"): Nothing = throw AiFailure("Tham số công cụ không hợp lệ ("+field+"). Không thực thi.")
     fun field(args: JSONObject, key: String, max: Int): String {
-      val value = args.opt(key) as? String ?: invalid()
-      return value.trim().takeIf { it.isNotBlank() && it.length <= max && it.none { c -> c.isISOControl() && !(key == "message" && c in setOf('\n', '\t', '\r')) } } ?: invalid()
+      val value = args.opt(key) as? String ?: invalid(key)
+      return value.trim().takeIf { it.isNotBlank() && it.length <= max && it.none { c -> c.isISOControl() && !(key in setOf("message","body") && c in setOf('\n', '\t', '\r')) } } ?: invalid(key)
     }
     return (0 until arr.length()).map { i ->
+      try {
       val tc = arr.optJSONObject(i) ?: invalid()
       if (tc.optString("type", "function") != "function") invalid()
       val fn = tc.optJSONObject("function") ?: invalid()
@@ -217,8 +230,19 @@ internal object DashScopeClient {
         is String -> try { JSONObject(raw) } catch (_: Exception) { invalid() }
         else -> invalid()
       }
+      fun optional(key:String,max:Int):String = if(!args.has(key)||args.isNull(key)||args.opt(key)=="") "" else field(args,key,max)
+      fun integer(key:String,min:Int,max:Int):Int = (args.opt(key) as? Int)?.takeIf{it in min..max}?:invalid(key)
+      fun email(key:String,optionalValue:Boolean=false):String {
+        val value=if(optionalValue)optional(key,254) else field(args,key,254)
+        if(value.isEmpty()&&optionalValue)return value
+        if(!Regex("[^\\s@<>?,;]+@[^\\s@<>?,;]+\\.[^\\s@<>?,;]+").matches(value))invalid(key)
+        return value
+      }
       when (fn.optString("name")) {
         "open_app" -> PhoneAction.OpenApp(field(args, "name", 100))
+        "draft_email" -> PhoneAction.DraftEmail(email("to"),field(args,"subject",250),field(args,"body",8000),email("from",true))
+        "set_alarm" -> PhoneAction.Alarm(integer("hour",0,23),integer("minute",0,59),optional("label",160))
+        "set_timer" -> PhoneAction.Timer(integer("seconds",1,86400),optional("label",160))
         "computer_use" -> {
           val goal = field(args,"goal",com.hyperosplus.app.agent.ComputerPolicy.MAX_GOAL)
           val list = args.optJSONArray("apps") ?: invalid()
@@ -245,8 +269,9 @@ internal object DashScopeClient {
         }
         "dial" -> PhoneAction.Dial(field(args, "number", 19).takeIf(AiPolicy::validPhone) ?: invalid())
         "web_search" -> PhoneAction.WebSearch(field(args, "query", 500))
-        else -> invalid()
+        else -> invalid("unknown function")
       }
+      }catch(e:AiFailure){if(!recoverInvalid)throw e else PhoneAction.InvalidTool(e.message?:"Invalid tool schema")}
     }
   }
 
