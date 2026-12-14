@@ -22,6 +22,10 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
+import com.hyperosplus.app.agent.AgentSession
+import com.hyperosplus.app.agent.ComputerSession
+import com.hyperosplus.app.agent.ComputerPolicy
+import kotlinx.coroutines.flow.first
 
 /**
  * Process-owned runtime, main-thread confined. No Activity, view or Activity Context is retained.
@@ -31,7 +35,7 @@ internal object AgentBackground {
   val runs=mutableStateMapOf<String,ConversationRun>()
 
   /** One pending approval per running request. No Activity reference or automatic device execution. */
-  data class PhoneOutcome(val status: String, val detail: String, val cancelRemaining: Boolean = false) {
+  data class PhoneOutcome(val status: String, val detail: String, val cancelRemaining: Boolean = false, val computerTaskId:String?=null) {
     fun json() = JSONObject().put("status", status).put("detail", detail).put("cancel_remaining", cancelRemaining)
   }
   data class PhoneApproval(val id: String, val owner: String, val requestId: String, val question: String,
@@ -46,6 +50,26 @@ internal object AgentBackground {
     phoneApprovals.remove(id)
     return approval.result.complete(outcome)
   }
+  /** User approves the complete app scope once. Use this request's model, not the current settings UI. */
+  fun startComputerApproval(id:String,packages:List<String>,query:String,vision:Boolean):Boolean {
+    val ctx=app?:return false
+    val approval=phoneApproval(id)?:return false
+    val action=approval.action as? PhoneAction.ComputerUse?:return false
+    val request=runs[approval.owner]?.current?.takeIf{it.id==approval.requestId}?:return false
+    val skills=AgentSkillStore(ctx)
+    if(!skills.enabled(AgentSkill.PHONE)||!skills.enabled(AgentSkill.COMPUTER)||
+      vision&&!skills.enabled(AgentSkill.SCREEN)||!ComputerPolicy.validQuery(query)||
+      packages.isEmpty()||packages.size>ComputerPolicy.MAX_APPS||packages.distinct().size!=packages.size||
+      packages.any{it !in ComputerPolicy.catalog(ctx)})return false
+    val service=AgentSession.service?:return false
+    if(!service.startComputer(approval.owner,action.goal,packages,query,vision,request.config,scoped=true))return false
+    val task=ComputerSession.state.value?.takeIf{it.owner==approval.owner}?:return false
+    if(!resolvePhoneApproval(id,PhoneOutcome("started","Đã bắt đầu Computer Use.",computerTaskId=task.id))){
+      service.pauseComputer("Yêu cầu gốc không còn hoạt động.")
+      return false
+    }
+    return true
+  }
   fun cancelPhoneApprovals() {
     phoneApprovals.keys.toList().forEach { id ->
       resolvePhoneApproval(id, PhoneOutcome("cancelled", "Quyền thao tác điện thoại đã tắt.", true))
@@ -53,6 +77,8 @@ internal object AgentBackground {
   }
   private suspend fun awaitPhoneAction(ctx: Context, run: ConversationRun, request: QueuedChat, action: PhoneAction): PhoneOutcome {
     if (!AgentSkillStore(ctx).enabled(AgentSkill.PHONE)) return PhoneOutcome("cancelled", "Quyền thao tác điện thoại đã tắt.", true)
+    if(action is PhoneAction.ComputerUse&&!AgentSkillStore(ctx).enabled(AgentSkill.COMPUTER))
+      return PhoneOutcome("unavailable","Computer Use đang tắt. Chưa thao tác ứng dụng.",true)
     val approval = PhoneApproval(java.util.UUID.randomUUID().toString(), run.owner, request.id, request.user, action,
       SystemClock.elapsedRealtime(), CompletableDeferred())
     phoneApprovals[approval.id] = approval
@@ -61,8 +87,30 @@ internal object AgentBackground {
       run.status = "Đang chờ bạn xác nhận thao tác điện thoại."
       publish(run)
       alert(ctx, run, request.id, TaskNotifications.Kind.PLAN)
-      return withTimeoutOrNull(15 * 60_000L) { approval.result.await() }
-        ?: PhoneOutcome("cancelled", "Hết thời gian chờ xác nhận; chưa thực thi.", true)
+      val outcome=withTimeoutOrNull(15 * 60_000L) { approval.result.await() }
+        ?: return PhoneOutcome("cancelled", "Hết thời gian chờ xác nhận; chưa thực thi.", true)
+      val taskId=outcome.computerTaskId?:return outcome
+      run.mascot=MascotState.TOOL
+      run.status="Mimi đang làm việc trong phạm vi ứng dụng đã duyệt."
+      publish(run)
+      try {
+        val finished=withTimeoutOrNull(ComputerPolicy.MAX_TIME+15_000L){
+          ComputerSession.state.first{it==null||it.id!=taskId||it.phase!="running"}
+        }
+        if(finished==null||finished.id!=taskId){
+          return PhoneOutcome("partial","Computer Use đã dừng hoặc không còn kết quả xác minh.",true)
+        }
+        val report=buildString {
+          append("Computer Use: ").append(finished.status)
+          if(finished.result.isNotBlank())append("\nNhận xét của model từ màn hình (không phải xác nhận bên ngoài):\n").append(finished.result.take(6000))
+          if(finished.log.isNotEmpty())append("\nNhật ký:\n").append(finished.log.takeLast(12).joinToString("\n"))
+          if(finished.pending.isNotBlank())append("\nBước chưa xác định: ").append(finished.pending)
+        }
+        return PhoneOutcome(if(finished.phase=="done")"observed" else "partial",report,finished.phase!="done",taskId)
+      } finally {
+        if(ComputerSession.state.value?.let{it.id==taskId&&it.phase=="running"}==true)
+          AgentSession.service?.pauseComputer("Tác vụ Mimi đã dừng.")
+      }
     } finally {
       phoneApprovals.remove(approval.id)
     }
@@ -479,6 +527,7 @@ internal object AgentBackground {
                 UnifiedIntelligence.responseHint(request.user)+(if(old.isBlank())"" else "\n\nDữ liệu từ hội thoại khác (câu trả lời cũ chưa xác minh; nếu nhiều việc phù hợp không tự chọn bừa hoặc thực thi hành động):\n"+old)
               val phoneEnabled = request.plain && request.image == null && request.extraImages.isEmpty() &&
                 AgentSkillStore(ctx).enabled(AgentSkill.PHONE)
+              val computerEnabled=phoneEnabled&&AgentSkillStore(ctx).enabled(AgentSkill.COMPUTER)
               val toolHistory = mutableListOf<JSONObject>()
               val receipts = mutableListOf<String>()
               val executed = mutableSetOf<PhoneAction>()
@@ -495,7 +544,7 @@ internal object AgentBackground {
                 val callback: ((PhoneToolBatch) -> Unit)? = if (phoneEnabled) ({ batch -> proposed.set(batch) }) else null
                 try {
                   DashScopeClient.streamChat(cfg,request.input,request.image,run.modelHistory,system,SessionDigest(),
-                    request.extraImages,onPhoneTools=callback,toolHistory=toolHistory).collect { u ->
+                    request.extraImages,onPhoneTools=callback,toolHistory=toolHistory,computerTools=computerEnabled).collect { u ->
                     when(u){
                       is StreamUpdate.Delta->{output.append(u.text);run.answer=output.toString()+receiptText();run.mascot=MascotState.WRITE}
                       is StreamUpdate.Usage->{run.answer=output.toString()+receiptText();roundTokens=u.tokens;run.tokens=reportedTokens+u.tokens}
@@ -540,6 +589,11 @@ internal object AgentBackground {
                   // Checkpoint verified effects before another API call or app switch.
                   run.answer = receiptText()
                   persist(run)
+                  // Release the completed journal only after the receipt is durable.
+                  result.computerTaskId?.let{id->
+                    if(ComputerSession.state.value?.let{it.id==id&&it.phase=="done"}==true)
+                      AgentSession.service?.discardComputer()
+                  }
                 }
                 admission.acquire(ctx,longWork)
                 admitted = true
