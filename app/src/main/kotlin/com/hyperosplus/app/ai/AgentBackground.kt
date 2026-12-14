@@ -486,6 +486,8 @@ internal object AgentBackground {
               var reportedTokens = 0
               var hadUsage = false
               var rounds = 0
+              fun receiptText(): String = if(receipts.isEmpty()) "" else
+                "\n\n**Kết quả thiết bị thực tế:**\n"+receipts.joinToString("\n") { "- "+it }
               while (true) {
                 val proposed = java.util.concurrent.atomic.AtomicReference<PhoneToolBatch?>(null)
                 output.clear()
@@ -495,9 +497,9 @@ internal object AgentBackground {
                   DashScopeClient.streamChat(cfg,request.input,request.image,run.modelHistory,system,SessionDigest(),
                     request.extraImages,onPhoneTools=callback,toolHistory=toolHistory).collect { u ->
                     when(u){
-                      is StreamUpdate.Delta->{output.append(u.text);captureOutput(output);run.mascot=MascotState.WRITE}
-                      is StreamUpdate.Usage->{captureOutput(output,true);roundTokens=u.tokens;run.tokens=reportedTokens+u.tokens}
-                      StreamUpdate.Done->captureOutput(output,true)
+                      is StreamUpdate.Delta->{output.append(u.text);run.answer=output.toString()+receiptText();run.mascot=MascotState.WRITE}
+                      is StreamUpdate.Usage->{run.answer=output.toString()+receiptText();roundTokens=u.tokens;run.tokens=reportedTokens+u.tokens}
+                      StreamUpdate.Done->{run.answer=output.toString()+receiptText()}
                     };streamProgress(u !is StreamUpdate.Delta)
                   }
                 } catch(e:CancellationException) { throw e }
@@ -521,7 +523,7 @@ internal object AgentBackground {
                 batch.assistantMessage.put("content", output.toString().ifBlank { "" })
                 toolHistory.add(batch.assistantMessage)
                 output.clear()
-                run.answer = ""
+                run.answer = receiptText()
                 // Approval must not consume the shared network/concurrency admission slot.
                 admission.release(longWork)
                 admitted = false
@@ -535,6 +537,9 @@ internal object AgentBackground {
                   if (result.cancelRemaining) cancelled = true
                   receipts.add(result.detail)
                   toolHistory.add(batch.resultMessage(index,result.json()))
+                  // Checkpoint verified effects before another API call or app switch.
+                  run.answer = receiptText()
+                  persist(run)
                 }
                 admission.acquire(ctx,longWork)
                 admitted = true
@@ -542,10 +547,7 @@ internal object AgentBackground {
                 run.status = "Đang tổng hợp kết quả thao tác."
                 publish(run)
               }
-              if (receipts.isNotEmpty()) {
-                output.append("\n\n**Kết quả thiết bị thực tế:**\n")
-                receipts.forEach { output.append("- ").append(it).append('\n') }
-              }
+              output.append(receiptText())
             }
             run.answer=output.toString()
           }
