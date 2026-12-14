@@ -5,6 +5,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MimiVoiceProtocolTest{
+  @Test fun existingWorkspaceIsReusedAndBareIdIsAccepted(){
+    val host="llm-demo.ap-southeast-1.maas.aliyuncs.com"
+    assertEquals(host,MimiVoiceEngine.workspaceInput("llm-demo"))
+    assertEquals(host,MimiVoiceEngine.resolveHost("https://"+host+"/compatible-mode/v1",""))
+    assertEquals(host,MimiVoiceEngine.resolveHost(AiPolicy.DEFAULT_ENDPOINT,host))
+    assertNull(MimiVoiceEngine.workspaceInput("evil.example"))
+  }
   @Test fun workspaceValidationRejectsUntrustedHostsAndQueries(){
     val host="demo.ap-southeast-1.maas.aliyuncs.com"
     assertEquals(host,MimiVoiceEngine.host(host))

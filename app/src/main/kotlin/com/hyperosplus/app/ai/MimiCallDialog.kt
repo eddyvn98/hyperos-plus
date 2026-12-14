@@ -14,12 +14,15 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 
 @Composable internal fun MimiCallDialog(status:String,user:String,assistant:String,muted:Boolean,speaker:Boolean,running:Boolean,canDelegate:Boolean,
-  onMute:()->Unit,onSpeaker:()->Unit,onHangup:()->Unit,onDelegate:()->Unit){
-  Dialog(onDismissRequest=onHangup,properties=DialogProperties(usePlatformDefaultWidth=false)){
+  onMute:()->Unit,onSpeaker:()->Unit,onHangup:()->Unit,onMinimize:()->Unit,onDelegate:()->Unit){
+  Dialog(onDismissRequest=onMinimize,properties=DialogProperties(usePlatformDefaultWidth=false)){
     Surface(Modifier.fillMaxSize(),color=MaterialTheme.colorScheme.background){
       Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(24.dp),
         horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(16.dp)){
-        Text("Mimi",style=MaterialTheme.typography.headlineLarge)
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+          IconButton(onClick=onMinimize){Icon(Icons.Default.KeyboardArrowDown,"Thu gọn cuộc gọi")}
+          Text("Mimi",Modifier.weight(1f),style=MaterialTheme.typography.headlineLarge)
+        }
         Text(status,style=MaterialTheme.typography.bodyMedium)
         Box(Modifier.size(112.dp),contentAlignment=Alignment.Center){
           Surface(shape=MaterialTheme.shapes.extraLarge,color=MaterialTheme.colorScheme.primaryContainer,modifier=Modifier.fillMaxSize()){
@@ -50,6 +53,26 @@ import androidx.compose.ui.window.DialogProperties
           }
         }
       }
+    }
+  }
+}
+
+@Composable internal fun MimiCompactCallBar(startedAt:Long,status:String,muted:Boolean,onExpand:()->Unit,onMute:()->Unit,onHangup:()->Unit){
+  var seconds by remember(startedAt){mutableStateOf(0L)}
+  LaunchedEffect(startedAt){while(true){seconds=((android.os.SystemClock.elapsedRealtime()-startedAt)/1000).coerceAtLeast(0);kotlinx.coroutines.delay(1000)}}
+  val time=java.lang.String.format(java.util.Locale.ROOT,"%02d:%02d",seconds/60,seconds%60)
+  val micIcon=if(muted)Icons.Default.MicOff else Icons.Default.Mic
+  Surface(color=MaterialTheme.colorScheme.primaryContainer){
+    Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
+      IconButton(onClick=onExpand){Icon(Icons.Default.Call,"Mở cuộc gọi")}
+      TextButton(onClick=onExpand,modifier=Modifier.weight(1f),contentPadding=PaddingValues(0.dp)){
+        Column(Modifier.fillMaxWidth()){
+          Text("Mimi · "+time,style=MaterialTheme.typography.labelLarge)
+          Text(status,maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,style=MaterialTheme.typography.labelSmall)
+        }
+      }
+      IconButton(onClick=onMute){Icon(micIcon,"Bật/tắt mic cuộc gọi")}
+      IconButton(onClick=onHangup){Icon(Icons.Default.CallEnd,"Kết thúc cuộc gọi",tint=MaterialTheme.colorScheme.error)}
     }
   }
 }

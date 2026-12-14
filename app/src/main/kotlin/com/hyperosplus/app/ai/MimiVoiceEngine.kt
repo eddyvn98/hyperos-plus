@@ -20,8 +20,14 @@ internal object MimiVoiceEngine{
     if(uri.scheme !in setOf("wss","https")||uri.userInfo!=null||uri.port!=-1||uri.rawQuery!=null||uri.rawFragment!=null||
       uri.rawPath.trimEnd('/') !in setOf("","/api-ws/v1/realtime","/compatible-mode/v1")||!workspace.matches(h))null else h
   }catch(_:Exception){null}
+  fun resolveHost(chatEndpoint:String,workspaceOverride:String=""):String? =
+    host(chatEndpoint)?:host(workspaceOverride)
+  fun workspaceInput(value:String):String?{
+    val input=value.trim()
+    return host(input)?:if(Regex("[a-z0-9-]{1,80}").matches(input))host(input+".ap-southeast-1.maas.aliyuncs.com")else null
+  }
   fun endpoint(config:AiConfig,workspaceOverride:String,model:String):String{
-    val h=host(workspaceOverride.ifBlank{config.endpoint})?:throw AiFailure("Nhập hostname workspace Singapore cho Realtime trong Cài đặt.")
+    val h=resolveHost(config.endpoint,workspaceOverride)?:throw AiFailure("Nhập hostname workspace Singapore cho Realtime trong Cài đặt.")
     require(AiPolicy.validModel(model))
     return "wss://"+h+"/api-ws/v1/realtime?model="+model
   }
