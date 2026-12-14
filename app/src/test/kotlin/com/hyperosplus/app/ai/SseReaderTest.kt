@@ -39,4 +39,91 @@ class SseReaderTest {
   }
   @Test(expected = IllegalArgumentException::class)
   fun rejectsHugeLine() { SseReader(("data: " + "a".repeat(128_001)).byteInputStream()).next() }
+  @Test fun assemblesMultipleNativeCallsAndPreservesIds() {
+    val raw = """
+      data: {"choices":[{"delta":{"reasoning_content":"private "}}]}
+      data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_open","type":"function","function":{"name":"open_app","arguments":"{\"name\":\"Za"}}]}}]}
+      data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_remind","type":"function","function":{"name":"remind","arguments":"{\"minutes\":5,\"label\":\"water\"}"}},{"index":0,"function":{"arguments":"lo\"}"}}]}}]}
+      data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}
+      data: {"choices":[],"usage":{"total_tokens":21}}
+      data: [DONE]
+    """.trimIndent()
+    val reader = SseReader(raw.byteInputStream(), allowTools = true)
+    assertNull(reader.completedToolChoice())
+    assertEquals(StreamUpdate.Usage(21),reader.next())
+    assertEquals(StreamUpdate.Done,reader.next())
+    val choice = checkNotNull(reader.completedToolChoice())
+    val message = choice.getJSONObject("message")
+    val calls = message.getJSONArray("tool_calls")
+    assertEquals("call_open",calls.getJSONObject(0).getString("id"))
+    assertEquals("call_remind",calls.getJSONObject(1).getString("id"))
+    assertEquals("private ",message.getString("reasoning_content"))
+    val actions = DashScopeClient.parsePhoneToolCalls(choice)
+    assertEquals(listOf(PhoneAction.OpenApp("Zalo"),PhoneAction.Remind(5,"water")),actions)
+    val batch = PhoneToolBatch(message,actions)
+    val result = batch.resultMessage(1,org.json.JSONObject().put("status","ok"))
+    assertEquals("tool",result.getString("role"))
+    assertEquals("call_remind",result.getString("tool_call_id"))
+    assertEquals("ok",org.json.JSONObject(result.getString("content")).getString("status"))
+  }
+
+  @Test fun ordinaryTextCannotBecomeAnAction() {
+    val raw = """
+      data: {"choices":[{"delta":{"content":"{\"tool\":\"open_app\",\"name\":\"Zalo\"}","tool_calls":[]}}]}
+      data: {"choices":[{"delta":{},"finish_reason":"stop"}]}
+      data: [DONE]
+    """.trimIndent()
+    val reader = SseReader(raw.byteInputStream(), allowTools = true)
+    assertTrue(reader.next() is StreamUpdate.Delta)
+    assertEquals(StreamUpdate.Done,reader.next())
+    assertNull(reader.completedToolChoice())
+  }
+
+  @Test fun toleratesEmptyToolArraysInOrdinaryChat() {
+    val raw = """
+      data: {"choices":[{"delta":{"content":"hello","tool_calls":[]}}]}
+      data: [DONE]
+    """.trimIndent()
+    val reader = SseReader(raw.byteInputStream())
+    assertEquals(StreamUpdate.Delta("hello"),reader.next())
+    assertEquals(StreamUpdate.Done,reader.next())
+  }
+
+  @Test(expected = AiFailure::class)
+  fun refusesCallsWhenToolsNotGranted() {
+    val raw = """
+      data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"open_app","arguments":"{}"}}]}}]}
+      data: [DONE]
+    """.trimIndent()
+    SseReader(raw.byteInputStream()).next()
+  }
+
+  @Test fun incompleteToolStreamCannotCreateProposal() {
+    val raw = """
+      data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"open_app","arguments":"{}"}}]}}]}
+    """.trimIndent()
+    val reader = SseReader(raw.byteInputStream(), allowTools = true)
+    assertNull(reader.next())
+    assertNull(reader.completedToolChoice())
+  }
+
+  @Test(expected = AiFailure::class)
+  fun rejectsUnknownFunction() {
+    val choice = org.json.JSONObject("""{"message":{"tool_calls":[{"type":"function","function":{"name":"unknown","arguments":"{}"}}]}}""")
+    DashScopeClient.parsePhoneToolCalls(choice)
+  }
+
+  @Test(expected = AiFailure::class)
+  fun rejectsInvalidDeviceArguments() {
+    val choice = org.json.JSONObject("""{"message":{"tool_calls":[{"type":"function","function":{"name":"remind","arguments":{"minutes":0,"label":"water"}}}]}}""")
+    DashScopeClient.parsePhoneToolCalls(choice)
+  }
+
+  @Test fun settingsSchemaAdvertisesOnlySupportedKeys() {
+    val tools = DashScopeClient.phoneTools()
+    val setting = (0 until tools.length()).map { tools.getJSONObject(it).getJSONObject("function") }
+      .single { it.getString("name") == "open_settings" }
+    val values = setting.getJSONObject("parameters").getJSONObject("properties").getJSONObject("page").getJSONArray("enum")
+    assertEquals(AiPolicy.settings.keys.toList(), (0 until values.length()).map { values.getString(it) })
+  }
 }
