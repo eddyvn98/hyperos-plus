@@ -2401,7 +2401,7 @@ class AssistantActivity : ComponentActivity() {
         text={Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
           Text("Đây là nhận xét của model và nhật ký thay đổi giao diện, không chứng minh công việc bên ngoài đã hoàn tất. Kiểm tra trước khi gửi AI.")
           SelectionContainer{Text(report)}
-        }},confirmButton={TextButton(enabled=localTools&&task.owner==activeConversationId&&ComputerSession.state.value?.id==task.id,onClick={
+        }},confirmButton={TextButton(enabled=localTools&&task.owner==activeConversationId&&advancedComputer?.id==task.id,onClick={
           val h=goalHandoff?.takeIf{it.engine==GoalEngine.DEVICE}
           if(h!=null){goalHandoffResult=h to report;computerReview=null}else{
           val cfg=config()
