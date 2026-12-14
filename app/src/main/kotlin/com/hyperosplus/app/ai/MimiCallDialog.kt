@@ -17,7 +17,7 @@ import androidx.compose.ui.window.DialogProperties
 
 @Composable internal fun MimiCallDialog(status:String,user:String,assistant:String,muted:Boolean,speaker:Boolean,running:Boolean,canDelegate:Boolean,
   onMute:()->Unit,onSpeaker:()->Unit,onHangup:()->Unit,onMinimize:()->Unit,onDelegate:()->Unit,
-  speed:Float=MimiVoicePreferences.DEFAULT_SPEED,voice:String=MimiVoicePreferences.DEFAULT_VOICE,activeVoice:String=voice,actualSpeed:Float?=null,onSpeed:(Float)->Unit={},onVoice:(String)->Unit={},displayName:String="Mimi",avatar:ByteArray?=null,onRetry:(()->Unit)?=null,workStatus:String=""){
+  speed:Float=MimiVoicePreferences.DEFAULT_SPEED,voice:String=MimiVoicePreferences.DEFAULT_VOICE,activeVoice:String=voice,actualSpeed:Float?=null,onSpeed:(Float)->Unit={},onVoice:(String)->Unit={},displayName:String="Mimi",avatar:ByteArray?=null,onRetry:(()->Unit)?=null,workStatus:String="",workItems:List<MimiCallWork> = emptyList()){
   var settingsOpen by rememberSaveable{mutableStateOf(false)}
   val dismiss:()->Unit={if(settingsOpen)settingsOpen=false else onMinimize()}
   Dialog(onDismissRequest=dismiss,properties=DialogProperties(usePlatformDefaultWidth=false)){
@@ -40,6 +40,18 @@ import androidx.compose.ui.window.DialogProperties
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
           if(user.isNotBlank())Text("Bạn: "+user)
           if(assistant.isNotBlank())Text(displayName+": "+assistant)
+          workItems.takeLast(6).forEach{item->
+            Surface(shape=MaterialTheme.shapes.large,color=MaterialTheme.colorScheme.surfaceVariant.copy(alpha=.55f)){
+              Column(Modifier.fillMaxWidth().padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                  if(item.finished)Icon(Icons.Default.CheckCircle,null,Modifier.size(18.dp))else CircularProgressIndicator(Modifier.size(16.dp),strokeWidth=2.dp)
+                  Text(item.question,Modifier.weight(1f),style=MaterialTheme.typography.titleSmall,maxLines=2,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                }
+                Text(item.status,style=MaterialTheme.typography.bodySmall)
+                if(item.preview.isNotBlank())Text((if(item.finished)"Phản hồi: " else "Bản nháp: ")+item.preview,style=MaterialTheme.typography.bodySmall)
+              }
+            }
+          }
         }
         if(workStatus.isNotBlank()&&running)Surface(shape=MaterialTheme.shapes.large,color=MaterialTheme.colorScheme.surfaceVariant){
           Row(Modifier.fillMaxWidth().padding(12.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){

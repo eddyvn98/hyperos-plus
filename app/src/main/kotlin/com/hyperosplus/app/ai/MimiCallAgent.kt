@@ -47,6 +47,8 @@ internal object MimiCallAgent{
     }
   }
 }
+internal data class MimiCallProgress(val status:String,val preview:String="")
+internal data class MimiCallWork(val id:String,val question:String,val status:String,val preview:String="",val finished:Boolean=false)
 /** Only fixed progress phrases go to an installed offline Vietnamese TTS voice. */
 internal class MimiProgressSpeech(context:Context):AutoCloseable{
   private var engine:TextToSpeech?=null
@@ -66,7 +68,12 @@ internal class MimiProgressSpeech(context:Context):AutoCloseable{
       }
     }}
   }
-  fun say(text:String,speed:Float){if(ready&&!closed)runCatching{engine?.setSpeechRate(speed);engine?.speak(text,TextToSpeech.QUEUE_FLUSH,null,"mimi-progress")}}
+  fun speaking()=runCatching{engine?.isSpeaking==true}.getOrDefault(false)
+  fun say(text:String,speed:Float):Boolean{
+    if(!ready||closed)return false
+    val tts=engine?:return false
+    return runCatching{tts.setSpeechRate(speed);tts.speak(text,TextToSpeech.QUEUE_FLUSH,null,"mimi-progress")==TextToSpeech.SUCCESS}.getOrDefault(false)
+  }
   fun stop(){runCatching{engine?.stop()}}
   override fun close(){closed=true;ready=false;stop();runCatching{engine?.shutdown()};engine=null}
 }

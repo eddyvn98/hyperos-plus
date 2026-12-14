@@ -13,8 +13,8 @@ android {
     applicationId = "com.hyperosplus.ai"
     minSdk = 33
     targetSdk = 33
-    versionCode = 15
-    versionName = "0.2.0-mimi-u51.4"
+    versionCode = 16
+    versionName = "0.2.0-mimi-u51.5"
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
