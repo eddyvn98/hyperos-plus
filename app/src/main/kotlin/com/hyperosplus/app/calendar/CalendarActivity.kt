@@ -43,7 +43,6 @@ class CalendarActivity : ComponentActivity() {
   private var start by mutableStateOf("")
   private var end by mutableStateOf("")
   private var status by mutableStateOf("")
-  private var confirm by mutableStateOf(false)
   private var busy by mutableStateOf(false)
   private var saved by mutableStateOf(false)
   private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { load() }
@@ -87,7 +86,6 @@ class CalendarActivity : ComponentActivity() {
     a to b
   }.getOrNull()
   private fun save() {
-    confirm = false
     if (busy || saved || !granted()) return
     val target = selected ?: return
     val pair = dates() ?: return
@@ -149,14 +147,10 @@ class CalendarActivity : ComponentActivity() {
           SettingsDivider();AgentSettingValue("Giờ kết thúc",displayDate(end,"HH:mm XXX"),!busy&&!saved){editDate(false,false)}
         }
         if(dates()==null)Text("Giờ kết thúc phải sau giờ bắt đầu.",color=MaterialTheme.colorScheme.error)
-        Button(enabled = !busy && !saved && selected != null && dates() != null && title.isNotBlank() && granted(), onClick = { confirm = true }) { Text("Tạo sự kiện") }
+        Button(enabled = !busy && !saved && selected != null && dates() != null && title.isNotBlank() && granted(), onClick = ::save) { Text("Lưu vào lịch") }
         if (status.isNotBlank()) Text(status)
         if(saved)Button(onClick={finish()},modifier=Modifier.fillMaxWidth()){Text("Xong")}
       }
     }
-    if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text("Xác nhận tạo lịch") },
-      text = { Text("${selected?.name} · ${selected?.account}\n$title\n${displayDate(start,"dd/MM/yyyy HH:mm XXX")} – ${displayDate(end,"dd/MM/yyyy HH:mm XXX")}") },
-      confirmButton = { TextButton(onClick = ::save) { Text("Tạo") } },
-      dismissButton = { TextButton(onClick = { confirm = false }) { Text("Hủy") } })
   }
 }

@@ -196,6 +196,8 @@ class AssistantActivity : ComponentActivity() {
   private var appReadPending by mutableStateOf<Pair<String,List<String>>?>(null)
   private var reviewAppRead by mutableStateOf(false)
   private var computerGoal by mutableStateOf<String?>(null)
+  private data class PendingComputerPermission(val id:String,val packages:List<String>,val query:String,val vision:Boolean,val expiresAt:Long)
+  private var pendingComputerPermission by mutableStateOf<PendingComputerPermission?>(null)
   private var computerApprovalId by mutableStateOf<String?>(null)
   private var computerResume by mutableStateOf<ComputerTask?>(null)
   private var computerReview by mutableStateOf<ComputerTask?>(null)
@@ -1479,7 +1481,9 @@ class AssistantActivity : ComponentActivity() {
   private fun openIntent(intent: Intent): Boolean = try { startActivity(intent); true } catch (_: RuntimeException) { false }
 
   private fun describeAction(action: PhoneAction): String = when (action) {
+    PhoneAction.ReadClock -> "Đọc đồng hồ thiết bị"
     is PhoneAction.OpenApp -> "Mở ${action.name}"
+    is PhoneAction.Directions -> "Chỉ đường đến ${action.destination}"
     is PhoneAction.DraftEmail -> "Soạn email tới "+action.to+" · "+action.subject
     is PhoneAction.Alarm -> action.inMinutes?.let{"Đặt báo thức sau $it phút"}?:"Đặt báo thức %02d:%02d".format(action.hour,action.minute)
     is PhoneAction.Timer -> "Đặt hẹn giờ "+action.seconds+" giây"
@@ -1563,14 +1567,10 @@ class AssistantActivity : ComponentActivity() {
     val targetLabel = selectedApp?.label
     val ok = runCatching {
       when (action) {
-        is PhoneAction.DraftEmail -> openIntent(Intent(Intent.ACTION_SENDTO,Uri.fromParts("mailto",action.to,null))
-          .putExtra(Intent.EXTRA_EMAIL,arrayOf(action.to)).putExtra(Intent.EXTRA_SUBJECT,action.subject).putExtra(Intent.EXTRA_TEXT,action.body))
-        is PhoneAction.Alarm -> {
-          val target=action.inMinutes?.let{java.time.LocalTime.now().plusMinutes(it.toLong()).let{t->if(t.second!=0||t.nano!=0)t.plusMinutes(1) else t}}
-          openIntent(Intent(android.provider.AlarmClock.ACTION_SET_ALARM)
-            .putExtra(android.provider.AlarmClock.EXTRA_HOUR,target?.hour?:action.hour).putExtra(android.provider.AlarmClock.EXTRA_MINUTES,target?.minute?:action.minute)
-            .putExtra(android.provider.AlarmClock.EXTRA_MESSAGE,action.label).putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI,true))
-        }
+        PhoneAction.ReadClock -> false
+        is PhoneAction.DraftEmail -> openIntent(MimiPhoneIntents.emailDraft(action))
+        is PhoneAction.Directions -> openIntent(MimiPhoneIntents.directions(action))
+        is PhoneAction.Alarm -> openIntent(MimiPhoneIntents.clockAlarm(action))
         is PhoneAction.Timer -> openIntent(Intent(android.provider.AlarmClock.ACTION_SET_TIMER)
           .putExtra(android.provider.AlarmClock.EXTRA_LENGTH,action.seconds).putExtra(android.provider.AlarmClock.EXTRA_MESSAGE,action.label)
           .putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI,true))
@@ -1599,7 +1599,9 @@ class AssistantActivity : ComponentActivity() {
       }
     }.getOrDefault(false)
     val detail = if (!ok) "Không thực hiện được: "+describeAction(action) else when (action) {
-      is PhoneAction.DraftEmail -> "Đã chuyển nội dung bản nháp tới ứng dụng email; chưa gửi. "+(if(action.from.isNotBlank())"Kiểm tra tài khoản From: "+action.from else "Ứng dụng email chọn tài khoản gửi.")
+      PhoneAction.ReadClock -> ContextualWeb.clock()
+      is PhoneAction.DraftEmail -> "Đã chuyển người nhận, tiêu đề và nội dung sang ứng dụng email; chưa xác minh các ô đã điền và chưa gửi. "+(if(action.from.isNotBlank())"Kiểm tra tài khoản From: "+action.from else "Ứng dụng email chọn tài khoản gửi.")
+      is PhoneAction.Directions -> "Đã mở yêu cầu chỉ đường tới ${action.destination}; kiểm tra lộ trình trong Maps."
       is PhoneAction.Alarm -> "Đã chuyển yêu cầu đặt báo thức tới Đồng hồ Android; chưa kiểm chứng báo thức đã lưu."
       is PhoneAction.Timer -> "Đã chuyển yêu cầu hẹn giờ tới Đồng hồ Android; chưa kiểm chứng bộ đếm đang chạy."
       is PhoneAction.InvalidTool -> action.reason
@@ -1616,7 +1618,7 @@ class AssistantActivity : ComponentActivity() {
     clearPhoneDialog()
     status = detail
     if (approvalId != null) AgentBackground.resolvePhoneApproval(approvalId,
-      AgentBackground.PhoneOutcome(if(ok)"ok" else "failed", detail))
+      AgentBackground.PhoneOutcome(if(!ok)"failed" else if(action is PhoneAction.OpenApp||action is PhoneAction.Directions||action is PhoneAction.DraftEmail||action is PhoneAction.Alarm||action is PhoneAction.Timer||action is PhoneAction.CalendarDraft)"dispatched" else "ok", detail))
   }
 
   /** Launching an unambiguous app is reversible; no dialog or screen data transfer. */
@@ -1624,8 +1626,8 @@ class AssistantActivity : ComponentActivity() {
     val action=approval.action
     if(!skillEnabled(Mode.AGENT)||AgentBackground.phoneApproval(approval.id)==null||busy||
       proposal!=null||computerGoal!=null||AgentSession.running.value||!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))return
-    // Explicit user requests for drafts and clock actions are reversible; do not send mail.
-    if(action is PhoneAction.DraftEmail||action is PhoneAction.Alarm||action is PhoneAction.Timer){
+    // Opening a prepared draft does not send mail or save an event. The calendar screen owns its one save action.
+    if(action is PhoneAction.Directions||action is PhoneAction.DraftEmail||action is PhoneAction.Alarm||action is PhoneAction.Timer||action is PhoneAction.CalendarDraft){
       backgroundProposalId=approval.id;proposal=action;confirmAction();return
     }
     if(action !is PhoneAction.OpenApp)return
@@ -1633,21 +1635,32 @@ class AssistantActivity : ComponentActivity() {
       it.label.equals(action.name,true)||it.component.substringBefore('/').equals(action.name,true)
     }.singleOrNull()?:return
     val ok=AppCatalog.launch(this,match.component)
-    val detail=if(ok)"Android đã nhận lệnh mở "+match.label+". Chưa xác minh nội dung trong app." else "Android không mở được "+match.label+"."
-    AgentBackground.resolvePhoneApproval(approval.id,AgentBackground.PhoneOutcome(if(ok)"ok" else "failed",detail))
+    val detail=if(ok)"Android chỉ nhận lệnh mở "+match.label+". Chưa tới trang đích hoặc thực hiện việc trong app. Nếu yêu cầu có đích cụ thể, dùng Computer Use trong phạm vi được duyệt hoặc báo chưa xong." else "Android không mở được "+match.label+"."
+    AgentBackground.resolvePhoneApproval(approval.id,AgentBackground.PhoneOutcome(if(ok)"launched_only" else "failed",detail))
     status=detail
   }
 
   private fun startApprovedComputer(id:String,packages:List<String>,query:String,vision:Boolean) {
+    if(AgentBackground.phoneApproval(id)?.action !is PhoneAction.ComputerUse)return
     if(!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)||AgentSession.running.value||busy)return
-    if(!AgentSession.connected.value){status="Bật Mobile Agent trong Accessibility để tiếp tục.";openAccessibilitySettings();return}
-    if(!Reminders.allowed(this)){notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS);return}
+    if(!AgentSession.connected.value){
+      pendingComputerPermission=PendingComputerPermission(id,packages.toList(),query,vision,android.os.SystemClock.elapsedRealtime()+120_000L)
+      computerApprovalId=null;computerGoal=null
+      status="Chờ quyền Accessibility. Bật Mobile Agent rồi quay lại Mimi để tiếp tục phạm vi vừa duyệt."
+      openAccessibilitySettings();return
+    }
+    if(!Reminders.allowed(this)){
+      computerApprovalId=null;computerGoal=null
+      status="Cho phép thông báo để có nút dừng. Yêu cầu vẫn được giữ."
+      notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS);return
+    }
     if(AgentBackground.startComputerApproval(id,packages,query,vision)){
       computerApprovalId=null
       computerGoal=null
       status="Mimi đang thao tác trong các ứng dụng đã duyệt."
     }else{
-      status="Chưa bắt đầu được. Kiểm tra quyền hoặc tác vụ Computer Use đang lưu."
+      computerApprovalId=null;computerGoal=null
+      status="Chưa bắt đầu được. Yêu cầu vẫn được giữ; kiểm tra quyền hoặc tác vụ đang lưu."
     }
   }
 
@@ -1756,6 +1769,19 @@ class AssistantActivity : ComponentActivity() {
       }
     }
     val enabled = !busy && !recording && !captureRunning && !capturePending && !agentRunning && !historyChanging && agentWebHistoryReady
+    val computerConnected by AgentSession.connected.collectAsState()
+    LaunchedEffect(computerConnected,pendingComputerPermission){
+      val pending=pendingComputerPermission?:return@LaunchedEffect
+      if(!computerConnected)return@LaunchedEffect
+      lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED){
+        if(pendingComputerPermission==pending){
+          pendingComputerPermission=null
+          if(android.os.SystemClock.elapsedRealtime()<=pending.expiresAt)
+            startApprovedComputer(pending.id,pending.packages,pending.query,pending.vision)
+          else status="Phạm vi chờ mở quyền đã hết hạn. Duyệt lại nếu muốn tiếp tục."
+        }
+      }
+    }
     val scopedApprovalId=computerApprovalId
     val scopedApproval=scopedApprovalId?.let(AgentBackground::phoneApproval)
     LaunchedEffect(scopedApprovalId,scopedApproval){
@@ -1763,7 +1789,7 @@ class AssistantActivity : ComponentActivity() {
     }
     LaunchedEffect(phoneApproval?.id,enabled,page,proposal,computerGoal){
       val pending=phoneApproval
-      if(enabled&&page==Page.MAIN&&proposal==null&&computerGoal==null&&pending!=null&&pending.action.let{it is PhoneAction.OpenApp||it is PhoneAction.DraftEmail||it is PhoneAction.Alarm||it is PhoneAction.Timer}){
+      if(enabled&&page==Page.MAIN&&proposal==null&&computerGoal==null&&pending!=null&&pending.action.let{it is PhoneAction.OpenApp||it is PhoneAction.Directions||it is PhoneAction.DraftEmail||it is PhoneAction.Alarm||it is PhoneAction.Timer||it is PhoneAction.CalendarDraft}){
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED){tryAutomaticOpen(pending)}
       }
     }
@@ -2371,8 +2397,9 @@ class AssistantActivity : ComponentActivity() {
       val action=id?.let(AgentBackground::phoneApproval)?.action as? PhoneAction.ComputerUse
       val catalog=remember(goal,id){ComputerPolicy.catalog(this@AssistantActivity)}
       ComputerSetupDialog(goal,catalog,skillEnabled(Mode.SCREEN),suggested=action?.apps.orEmpty(),initialQuery=action?.query.orEmpty(),
-        onDismiss={
-          if(id!=null)AgentBackground.resolvePhoneApproval(id,AgentBackground.PhoneOutcome("cancelled","Bạn đã hủy phạm vi; chưa thao tác.",true))
+        onDismiss={computerApprovalId=null;computerGoal=null},
+        onCancelTask={
+          if(id!=null)AgentBackground.resolvePhoneApproval(id,AgentBackground.PhoneOutcome("cancelled","Bạn đã hủy tác vụ; chưa thao tác.",true))
           computerApprovalId=null;computerGoal=null
         },onStart={packages,query,vision->
           if(id!=null)startApprovedComputer(id,packages,query,vision)
@@ -2526,6 +2553,7 @@ class AssistantActivity : ComponentActivity() {
         text = {
           Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             when (action) {
+              PhoneAction.ReadClock -> Text("Đọc đồng hồ thiết bị")
               is PhoneAction.OpenApp -> {
                 Text("Chọn đúng ứng dụng cần mở: "+action.name)
                 if(backgroundProposalId != null && (appMatches.size != 1 || phoneAppSearch.isNotBlank())) {
@@ -2543,6 +2571,7 @@ class AssistantActivity : ComponentActivity() {
                   }
                 }
               }
+              is PhoneAction.Directions -> Text(describeAction(action))
               is PhoneAction.DraftEmail -> Text("Tới: "+action.to+"\n"+(if(action.from.isNotBlank())"Tài khoản mong muốn: "+action.from+" (kiểm tra trong app email)\n" else "")+"Chủ đề: "+action.subject+"\n\n"+action.body+"\n\nChỉ soạn, không gửi.")
               is PhoneAction.Alarm -> Text(describeAction(action)+" · "+action.label)
               is PhoneAction.Timer -> Text(describeAction(action)+" · "+action.label)

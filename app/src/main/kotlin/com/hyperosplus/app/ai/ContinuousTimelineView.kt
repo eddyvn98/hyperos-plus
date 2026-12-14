@@ -132,7 +132,7 @@ import java.time.format.DateTimeFormatter
   val bubbleLimit=maxWidth*0.88f
   LazyColumn(Modifier.fillMaxSize(),state=listState,reverseLayout=true,
     contentPadding=PaddingValues(horizontal=12.dp,vertical=12.dp),verticalArrangement=Arrangement.spacedBy(7.dp)){
-    itemsIndexed(reversed,key={_,message->message.key}){index,message->
+    itemsIndexed(reversed,key={_,message->message.key}) item@{index,message->
       val row=message.row
       val run=revision.let{runs[row.owner]}
       val working=run!=null&&!row.complete
@@ -154,7 +154,7 @@ import java.time.format.DateTimeFormatter
       val olderDay=reversed.getOrNull(index+1)?.let{Instant.ofEpochMilli(it.at.coerceAtLeast(0)).atZone(date.zone).toLocalDate()}
       val flags by produceState(MimiMessageFlags(),message.key,durableRevision){value=try{kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){store.messageFlags(message.ref)}}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){MimiMessageFlags()}}
       fun flag(pinned:Boolean?=null,reaction:String?=null){scope.launch{try{kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){store.setMessageFlags(listOf(message.ref),pinned,reaction)}}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){}}}
-      if(flags.hidden)return@items
+      if(flags.hidden)return@item
       Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(5.dp)){
         if(date.toLocalDate()!=olderDay)Surface(
           modifier=Modifier.align(Alignment.CenterHorizontally).padding(vertical=6.dp),

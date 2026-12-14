@@ -7,7 +7,8 @@ import org.json.JSONObject
 internal object MimiCallAgent{
   const val NAME="run_mimi_agent"
   const val STATUS="get_mimi_work"
-  const val INSTRUCTIONS="Với tin tức mới nhất, giá, thời tiết, web, nghiên cứu, phân tích dài hoặc yêu cầu cần bộ nhớ/công cụ, phải gọi run_mimi_agent với câu hỏi đầy đủ. Chat đơn giản trả lời trực tiếp. Không nói đang làm nếu chưa gọi công cụ. Khi nhận kết quả công cụ, tóm tắt chính xác bằng tiếng Việt, nêu rõ nếu thất bại; không gọi lại cùng việc. Ứng dụng tự báo tiến độ. Nếu người dùng hỏi đang làm tới đâu, kết quả sơ bộ, hoặc công việc đang chạy, gọi get_mimi_work để lấy trạng thái thật, không tự suy đoán. Với yêu cầu bổ sung, diễn đạt đầy đủ chủ đề liên quan khi gọi run_mimi_agent. Kết quả từng phần của nghiên cứu chỉ là sơ bộ, phải nói rõ chưa đối chiếu cuối cùng."
+  const val CLOCK="get_device_clock"
+  const val INSTRUCTIONS="Với tin tức mới nhất, giá, thời tiết, web, nghiên cứu, phân tích dài hoặc yêu cầu cần bộ nhớ/công cụ, phải gọi run_mimi_agent với câu hỏi đầy đủ. Chat đơn giản trả lời trực tiếp. Khi hỏi giờ, thứ, ngày hiện tại hoặc thời gian tương đối, gọi get_device_clock ngay; không lấy ngày giờ từ lịch sử. Múi giờ không cho biết vị trí vật lý. Nếu chưa có dữ liệu vị trí được cho phép, nói chưa biết vị trí hiện tại. Không nói đang làm nếu chưa gọi công cụ. Khi nhận kết quả công cụ, tóm tắt chính xác bằng tiếng Việt, nêu rõ nếu thất bại; không gọi lại cùng việc. Ứng dụng tự báo tiến độ. Nếu người dùng hỏi đang làm tới đâu, kết quả sơ bộ, hoặc công việc đang chạy, gọi get_mimi_work để lấy trạng thái thật, không tự suy đoán. Với yêu cầu bổ sung, diễn đạt đầy đủ chủ đề liên quan khi gọi run_mimi_agent. Kết quả từng phần của nghiên cứu chỉ là sơ bộ, phải nói rõ chưa đối chiếu cuối cùng."
   // Realtime requires a nested function object, unlike the Responses API.
   fun tools():JSONArray{
     val parameters=JSONObject().put("type","object").put("properties",JSONObject()
@@ -18,7 +19,10 @@ internal object MimiCallAgent{
       .put("parameters",parameters)
     val status=JSONObject().put("name",STATUS).put("description","Đọc tiến độ, việc đang chạy và kết quả sơ bộ đã lưu; không khởi chạy việc mới.")
       .put("parameters",JSONObject().put("type","object").put("properties",JSONObject()))
+    val clock=JSONObject().put("name",CLOCK).put("description","Đọc ngày, thứ, giờ và múi giờ hiện tại của điện thoại; không đọc vị trí.")
+      .put("parameters",JSONObject().put("type","object").put("properties",JSONObject()).put("additionalProperties",false))
     return JSONArray().put(JSONObject().put("type","function").put("function",function)).put(JSONObject().put("type","function").put("function",status))
+      .put(JSONObject().put("type","function").put("function",clock))
   }
   fun completedCalls(response:JSONObject):List<JSONObject>{
     if(response.optString("status")!="completed")return emptyList()
@@ -26,6 +30,14 @@ internal object MimiCallAgent{
     return (0 until minOf(items.length(),100)).mapNotNull{items.optJSONObject(it)}
       .filter{it.optString("type")=="function_call"&&it.optString("status")=="completed"&&it.optString("call_id").isNotBlank()}
       .distinctBy{it.optString("call_id")}
+  }
+  fun clockCall(event:JSONObject):Boolean{
+    if(event.optString("name")!=CLOCK||event.optString("call_id").isBlank())return false
+    val raw=event.optString("arguments").ifBlank{"{}"}
+    return raw.length<=64&&runCatching{
+      val tok=org.json.JSONTokener(raw)
+      (tok.nextValue() as? JSONObject)?.length()==0&&tok.nextClean()=='\u0000'
+    }.getOrDefault(false)
   }
   fun statusCall(event:JSONObject):Boolean{
     if(event.optString("name")!=STATUS||event.optString("call_id").isBlank())return false

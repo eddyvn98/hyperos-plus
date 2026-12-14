@@ -36,4 +36,22 @@ class ContextualWebTest{
     assertTrue(clock.contains("2026-12-14T07:53:00+07:00"))
     assertTrue(clock.contains("Asia/Ho_Chi_Minh"))
   }
+
+  @Test fun localClockUsesZoneAcrossMidnightWithoutInferringLocation(){
+    val zone=java.time.ZoneId.of("Asia/Ho_Chi_Minh")
+    val before=java.time.Instant.parse("2026-12-14T16:59:00Z").atZone(zone)
+    val after=before.plusMinutes(2)
+    assertTrue(ContextualWeb.clock(before).contains("2026-12-14T23:59:00+07:00"))
+    assertTrue(ContextualWeb.clock(after).contains("2026-12-15T00:01:00+07:00"))
+    assertTrue(ContextualWeb.clock(after).contains("không xác nhận vị trí vật lý"))
+  }
+
+  @Test fun realTimeClockToolDoesNotAcceptLocationArguments(){
+    val event=org.json.JSONObject().put("name",MimiCallAgent.CLOCK).put("call_id","clock-1").put("arguments","{}")
+    assertTrue(MimiCallAgent.clockCall(event))
+    event.put("arguments","{\"location\": true}")
+    assertFalse(MimiCallAgent.clockCall(event))
+    event.put("arguments","{} trailing")
+    assertFalse(MimiCallAgent.clockCall(event))
+  }
 }

@@ -357,6 +357,9 @@ internal object MimiLiveCall{
         }
         fun launchTool(event:JSONObject){
           val callId=event.optString("call_id")
+          if(MimiCallAgent.clockCall(event)){
+            results.addLast(callId to ContextualWeb.clock());return
+          }
           if(MimiCallAgent.statusCall(event)){
             results.addLast(callId to MimiCallAgent.statusOutput(work.values.toList(),onWorkSnapshot()));return
           }

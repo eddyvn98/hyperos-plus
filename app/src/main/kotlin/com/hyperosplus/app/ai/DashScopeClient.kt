@@ -182,8 +182,11 @@ internal object DashScopeClient {
   private fun message(role: String, text: String) = JSONObject().put("role", role).put("content", text)
 
   internal fun phoneTools(includeComputer:Boolean=true): JSONArray = JSONArray().apply {
+    put(JSONObject().put("type","function").put("function",JSONObject().put("name","get_device_clock")
+      .put("description","Đọc ngày, thứ, giờ và múi giờ hiện tại từ đồng hồ thiết bị; không đọc vị trí GPS. Dùng cho câu hỏi hiện tại và lịch theo ngày tương đối.")
+      .put("parameters",JSONObject().put("type","object").put("properties",JSONObject()).put("additionalProperties",false))))
     fun tool(name:String,desc:String,params:JSONObject)=JSONObject().put("type","function").put("function",JSONObject().put("name",name).put("description",desc).put("parameters",params))
-    put(tool("open_app","Chỉ khởi chạy một app Android đã cài đặt, không đọc hoặc thao tác bên trong. Nếu mục tiêu cần tìm kiếm, đọc, cuộn, điều hướng hoặc làm việc tiếp trong app, hãy dùng computer_use thay vì open_app.",JSONObject().put("type","object").put("properties",JSONObject().put("name",JSONObject().put("type","string").put("description","Tên ứng dụng cần mở"))).put("required",JSONArray().put("name"))))
+    put(tool("open_app","Chỉ khởi chạy một app Android đã cài đặt, không đọc hoặc thao tác bên trong. Nếu yêu cầu nêu một kênh, trang, video, kết quả hoặc đối tượng cụ thể bên trong ứng dụng, dùng computer_use với đích và chuỗi tìm kiếm; không dùng open_app làm kết quả cuối.",JSONObject().put("type","object").put("properties",JSONObject().put("name",JSONObject().put("type","string").put("description","Tên ứng dụng cần mở"))).put("required",JSONArray().put("name"))))
     if(includeComputer)put(tool("computer_use","Thực hiện mục tiêu trong một hoặc nhiều ứng dụng Android bằng Accessibility, tự quan sát và điều hướng nhiều bước sau khi người dùng duyệt phạm vi một lần. Trả kết quả quan sát về agent. Dùng công cụ này trực tiếp khi cần làm việc trong app, không chỉ mở app. Chỉ hỗ trợ thao tác điều hướng/đọc/tìm kiếm an toàn; không gửi, mua, xóa, đăng nhập hoặc đổi cài đặt.",
       JSONObject().put("type","object").put("properties",JSONObject()
         .put("goal",JSONObject().put("type","string").put("description","Mục tiêu cụ thể và kết quả cần xác minh, không phải chỉ tên app"))
@@ -193,20 +196,25 @@ internal object DashScopeClient {
         .put("required",JSONArray().put("goal").put("apps"))))
     fun stringField(description:String,max:Int)=JSONObject().put("type","string").put("description",description).put("maxLength",max)
     fun integerField(min:Int,max:Int)=JSONObject().put("type","integer").put("minimum",min).put("maximum",max)
+    put(tool("directions","Mở thẳng chỉ đường trong Google Maps, không dùng Accessibility. Chỉ điền điểm đến được người dùng nói hoặc đã xác định rõ; nếu chưa rõ thì hỏi. Điểm đi mặc định do Maps chọn, không đo vị trí trong Mimi.",JSONObject()
+      .put("type","object").put("properties",JSONObject().put("destination",stringField("Điểm đến",300))
+        .put("origin",stringField("Điểm đi nếu người dùng nói rõ",300)).put("mode",JSONObject().put("type","string")
+          .put("enum",JSONArray(listOf("driving","walking","bicycling","transit","two-wheeler")))))
+      .put("required",JSONArray().put("destination"))))
     put(tool("draft_email","Compose an email draft in an installed mail app. Never send. The mail app controls the sending account; the requested From account must be checked by the user.",JSONObject().put("type","object").put("properties",JSONObject()
       .put("to",stringField("Recipient email",254)).put("from",stringField("Requested sender account, optional",254))
       .put("subject",stringField("Email subject",250)).put("body",stringField("Complete draft body",8000)))
       .put("required",JSONArray().put("to").put("subject").put("body"))))
-    put(tool("set_alarm","Set a real Android clock alarm. Provide either hour and minute for local clock time, or in_minutes for a relative alarm calculated on the device at execution. For a countdown requested as a timer use set_timer.",JSONObject().put("type","object").put("properties",JSONObject()
+    put(tool("set_alarm","Set a real Android clock alarm. Provide either hour and minute for local clock time, or in_minutes for a relative alarm calculated on the device at execution. For a countdown use set_timer. A request to wake at a time or set an alarm must use set_alarm, not remind.",JSONObject().put("type","object").put("properties",JSONObject()
       .put("hour",integerField(0,23)).put("minute",integerField(0,59)).put("in_minutes",integerField(1,1439)).put("label",stringField("Optional alarm label",160)))
       .put("oneOf",JSONArray().put(JSONObject().put("required",JSONArray().put("hour").put("minute"))).put(JSONObject().put("required",JSONArray().put("in_minutes"))))))
     put(tool("set_timer","Start an Android clock countdown for a precise relative duration in seconds, e.g. 5 minutes = 300 seconds. Not a notification reminder.",JSONObject().put("type","object").put("properties",JSONObject()
       .put("seconds",integerField(1,86400)).put("label",stringField("Optional timer label",160)))
       .put("required",JSONArray().put("seconds"))))
     put(tool("open_settings","Mở một trang cài đặt hệ thống.",JSONObject().put("type","object").put("properties",JSONObject().put("page",JSONObject().put("type","string").put("enum",JSONArray(AiPolicy.settings.keys.toList())))).put("required",JSONArray().put("page"))))
-    put(tool("remind","Đặt nhắc việc sau N phút.",JSONObject().put("type","object").put("properties",JSONObject().apply{put("minutes",JSONObject().put("type","integer").put("minimum",1).put("maximum",1440));put("label",JSONObject().put("type","string").put("maxLength",160))}).put("required",JSONArray().apply{put("minutes");put("label")})))
+    put(tool("remind","Đặt thông báo nhắc việc của Mimi sau N phút; không phải báo thức Đồng hồ Android. Không dùng cho yêu cầu báo thức hoặc đánh thức.",JSONObject().put("type","object").put("properties",JSONObject().apply{put("minutes",JSONObject().put("type","integer").put("minimum",1).put("maximum",1440));put("label",JSONObject().put("type","string").put("maxLength",160))}).put("required",JSONArray().apply{put("minutes");put("label")})))
     put(tool("draft_sms","Soạn bản nháp tin nhắn SMS.",JSONObject().put("type","object").put("properties",JSONObject().apply{put("number",JSONObject().put("type","string").put("description","Số điện thoại người nhận"));put("message",JSONObject().put("type","string").put("description","Nội dung tin nhắn"))}).put("required",JSONArray().apply{put("number");put("message")})))
-    put(tool("calendar","Tạo bản nháp sự kiện lịch.",JSONObject().put("type","object").put("properties",JSONObject().apply{put("title",JSONObject().put("type","string"));put("start",JSONObject().put("type","string").put("description","ISO 8601 có offset"));put("end",JSONObject().put("type","string").put("description","ISO 8601 có offset"))}).put("required",JSONArray().apply{put("title");put("start");put("end")})))
+    put(tool("calendar","Chuẩn bị sự kiện để người dùng xem và lưu trong Mimi qua lịch đồng bộ Android. Không cần mở app lịch, không gửi lời mời.",JSONObject().put("type","object").put("properties",JSONObject().apply{put("title",JSONObject().put("type","string"));put("start",JSONObject().put("type","string").put("description","ISO 8601 có offset"));put("end",JSONObject().put("type","string").put("description","ISO 8601 có offset"))}).put("required",JSONArray().apply{put("title");put("start");put("end")})))
     put(tool("dial","Mở trình gọi điện với số điện thoại.",JSONObject().put("type","object").put("properties",JSONObject().put("number",JSONObject().put("type","string"))).put("required",JSONArray().put("number"))))
     put(tool("web_search","Mở trình duyệt tới trang kết quả tìm kiếm; không trả dữ liệu web về model.",JSONObject().put("type","object").put("properties",JSONObject().put("query",JSONObject().put("type","string"))).put("required",JSONArray().put("query"))))
   }
@@ -239,7 +247,13 @@ internal object DashScopeClient {
         return value
       }
       when (fn.optString("name")) {
+        "get_device_clock" -> { if(args.length()!=0)invalid(); PhoneAction.ReadClock }
         "open_app" -> PhoneAction.OpenApp(field(args, "name", 100))
+        "directions" -> {
+          val mode=optional("mode",20)
+          if(mode.isNotEmpty()&&mode !in setOf("driving","walking","bicycling","transit","two-wheeler"))invalid("mode")
+          PhoneAction.Directions(field(args,"destination",300),optional("origin",300),mode)
+        }
         "draft_email" -> PhoneAction.DraftEmail(email("to"),field(args,"subject",250),field(args,"body",8000),email("from",true))
         "set_alarm" -> {
           val label=optional("label",160)

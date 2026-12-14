@@ -41,7 +41,7 @@ internal object ContextualWeb{
   }
   fun clock(now:ZonedDateTime=ZonedDateTime.now()):String{
     val local=now.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
-    return "Ngày giờ hiện tại theo thiết bị: "+local+" ("+now.zone.id+"). Dùng mốc này cho hôm nay/ngày mai; nếu đồng hồ sai, nêu rõ."
+    return "Ngày giờ hiện tại theo thiết bị: "+local+" ("+now.zone.id+", "+now.dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL,java.util.Locale.forLanguageTag("vi-VN"))+"). Dùng mốc này cho hôm nay/ngày mai. Múi giờ không xác nhận vị trí vật lý; không suy ra nơi người dùng đang đứng từ múi giờ, IP hay lịch sử."
   }
   fun parse(raw:String):String?{
     require(raw.length<=4000)

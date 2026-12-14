@@ -17,7 +17,7 @@ internal fun suggestedComputerPackages(catalog:Map<String,String>,names:List<Str
   }.distinct().take(ComputerPolicy.MAX_APPS)
 
 @Composable internal fun ComputerSetupDialog(goal:String,installed:Map<String,String>,visionAllowed:Boolean,
-  suggested:List<String> = emptyList(),initialQuery:String="",onDismiss:()->Unit,onStart:(List<String>,String,Boolean)->Unit){
+  suggested:List<String> = emptyList(),initialQuery:String="",onDismiss:()->Unit,onCancelTask:()->Unit=onDismiss,onStart:(List<String>,String,Boolean)->Unit){
   var selected by remember(goal,suggested,installed){mutableStateOf(suggestedComputerPackages(installed,suggested))}
   var query by remember(goal,initialQuery){mutableStateOf(initialQuery)}
   var vision by remember(goal){mutableStateOf(false)}
@@ -48,5 +48,5 @@ internal fun suggestedComputerPackages(catalog:Map<String,String>,names:List<Str
     }},
     confirmButton={TextButton(enabled=selected.isNotEmpty()&&ComputerPolicy.validQuery(query)&&(!vision||visionAllowed),
       onClick={onStart(selected,query.trim(),vision)}){Text("Đồng ý và bắt đầu")}},
-    dismissButton={TextButton(onClick=onDismiss){Text("Hủy")}})
+    dismissButton={Column{TextButton(onClick=onDismiss){Text("Đóng")};TextButton(onClick=onCancelTask){Text("Hủy tác vụ")}}})
 }
