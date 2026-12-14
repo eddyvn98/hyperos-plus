@@ -1955,12 +1955,24 @@ class AssistantActivity : ComponentActivity() {
                 Text(if(approval.action is PhoneAction.ComputerUse)"Mimi · Phạm vi thao tác" else "Mimi cần bạn xác nhận",modifier=Modifier.padding(14.dp),style=MaterialTheme.typography.titleMedium)
                 Text(approval.question.take(180),modifier=Modifier.padding(horizontal=14.dp),style=MaterialTheme.typography.bodySmall)
                 Text(describeAction(approval.action),modifier=Modifier.padding(horizontal=14.dp,vertical=4.dp))
+                val computerAction=approval.action as? PhoneAction.ComputerUse
+                val catalog=remember(approval.id){if(computerAction!=null)ComputerPolicy.catalog(this@AssistantActivity) else emptyMap()}
+                val suggested=remember(approval.id,catalog){suggestedComputerPackages(catalog,computerAction?.apps.orEmpty())}
+                val scopeReady=computerAction!=null&&suggested.isNotEmpty()&&suggested.size==computerAction.apps.size
+                if(computerAction!=null){
+                  if(scopeReady)Text(suggested.joinToString(" → "){catalog[it]?:it},modifier=Modifier.padding(horizontal=14.dp))
+                  if(computerAction.query.isNotBlank())Text("Tìm: "+computerAction.query,modifier=Modifier.padding(horizontal=14.dp))
+                  Text("Duyệt một lần để Mimi tự điều hướng/tìm kiếm trong các app đã chọn. Cây giao diện và kết quả sẽ được gửi tới DashScope; không gửi ảnh nếu không bật Vision. Không gửi tin, mua hàng hoặc đổi cài đặt.",modifier=Modifier.padding(horizontal=14.dp),style=MaterialTheme.typography.bodySmall)
+                }
                 Row(Modifier.fillMaxWidth().padding(8.dp),horizontalArrangement=Arrangement.End){
                   TextButton(onClick={
                     if(backgroundProposalId==approval.id)cancelPlan()
                     else AgentBackground.resolvePhoneApproval(approval.id,AgentBackground.PhoneOutcome("cancelled","Bạn đã hủy thao tác; chưa thực thi.",true))
                   }){Text("Hủy")}
-                  Button(enabled=enabled&&proposal==null&&computerGoal==null,onClick={prepareBackgroundAction(approval)}){Text(if(approval.action is PhoneAction.ComputerUse)"Duyệt phạm vi" else "Duyệt thao tác")}
+                  if(scopeReady&&computerAction!=null){
+                    TextButton(enabled=enabled&&proposal==null&&computerGoal==null,onClick={prepareBackgroundAction(approval)}){Text("Sửa phạm vi")}
+                    Button(enabled=enabled&&proposal==null&&computerGoal==null,onClick={startApprovedComputer(approval.id,suggested,computerAction.query,false)}){Text("Bắt đầu")}
+                  }else Button(enabled=enabled&&proposal==null&&computerGoal==null,onClick={prepareBackgroundAction(approval)}){Text(if(computerAction!=null)"Chọn app" else "Duyệt thao tác")}
                 }
               }}
               if(replaceTextAllowed&&answer.isNotBlank())TextButton(onClick={setResult(RESULT_OK,Intent().putExtra(Intent.EXTRA_PROCESS_TEXT,answer));finish()}){Text("Thay thế văn bản đã chọn")}
