@@ -1017,7 +1017,7 @@ class AssistantActivity : ComponentActivity() {
       if(request.prompt.isBlank()){status="Mô tả ảnh hoặc video muốn tạo.";return}
       creativePending=request;return
     }
-    val currentMode=if(!hasAttachment && skillEnabled(Mode.AGENT) && ChatIntent.nativeAction(user)) Mode.AGENT else Mode.CHAT
+    val currentMode=if(!hasAttachment && skillEnabled(Mode.AGENT)) Mode.AGENT else Mode.CHAT
     if(!hasAttachment && currentMode==Mode.CHAT) MediaPolicy.fromPrompt(user)?.let { url ->
       mediaPending=url to false;mediaQuestion=user;return
     }
@@ -1069,20 +1069,24 @@ class AssistantActivity : ComponentActivity() {
       if (currentMode == Mode.AGENT) {
         mascotState=MascotState.PLAN
         planMemoryRevision = memoryRevision
-        val reply = DashScopeClient.chat(cfg, combined, system = ActionParser.SYSTEM)
+        val reply = DashScopeClient.chatWithPhoneTools(cfg, sentUser, history, ActionParser.SYSTEM)
         tokens = reply.tokens
-        val plan = ActionParser.parsePlan(reply.text)
-        val first = plan?.singleOrNull()
-        when {
-          plan == null -> status = "AI trả kế hoạch không hợp lệ. Không có thao tác nào được thực hiện."
-          first is PhoneAction.Answer -> {answer = first.text;history=(history+ChatTurn(sentUser,answer))}
-          else -> {
-            pendingPlan = plan
-            status = "Đã tạo kế hoạch ${plan.size} bước. Xem và xác nhận từng bước."
-          }
+        if (reply.toolCalls.isNotEmpty()) {
+          pendingPlan = reply.toolCalls
+          status = "Đã tạo kế hoạch ${reply.toolCalls.size} bước. Xem và xác nhận từng bước."
+          return@startWork
         }
-      } else {
-        val useHistory = !hasAttachment
+        if (reply.text.isNotBlank()) {
+          answer = reply.text
+          history = history + ChatTurn(sentUser, answer)
+          tokens = reply.tokens
+          return@startWork
+        }
+        // fall through to normal chat
+      }
+      // Normal chat flow
+      run {
+      val useHistory = !hasAttachment
         val webQuery=SessionContext.publicFollowUp(user,history)
         val wantsWeb = useHistory && !SessionRecall.explicit(user) && (WebResearchPolicy.requested(user)||webQuery!=user)
         val useWeb = wantsWeb && webEnabled && cfg.textModel in WebResearchPolicy.supported && WebResearchPolicy.allowed(webQuery)
