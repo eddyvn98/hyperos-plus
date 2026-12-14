@@ -53,7 +53,7 @@ internal object ComputerPolicy{
       val semantic=resource+" "+label
       val search=Regex("(?i)(search|find|tìm kiếm|tim kiem|tra cứu|tra cuu|query)").containsMatchIn(semantic)
       if(editable)return if(search)ComputerControl.SEARCH_INPUT else ComputerControl.OTHER
-      if(clickable&&search&&Regex("(?i)(submit|search_button|search_submit|search_go|tìm kiếm|tra cứu)").containsMatchIn(semantic))
+      if(clickable&&search&&Regex("(?i)(submit_search|search_submit|search_go|ime_action_search)").containsMatchIn(semantic))
         return ComputerControl.SEARCH_SUBMIT
       if(clickable&&label.isNotBlank()&&!sensitive(label))return ComputerControl.NAVIGATION
       if(scrollable&&(forward||backward))return ComputerControl.SCROLL
