@@ -12,7 +12,7 @@ internal object ContextualWeb{
   private val explicit=Regex("\\b(search|browse|tra cuu|tim kiem|tim tren mang|tim tren web|check web|kiem tra tren mang|google|luot web)\\b")
   private val negative=Regex("\\b(khong can|dung|khong duoc|do not|don't|without)\\s+(?:tu\\s+)?(?:search|browse|tra cuu|tim kiem|tim web|tim tren mang|tim tren web|dung web|su dung web)\\b")
   private val reference=Regex("\\b(tiep|vua roi|cai do|cai nay|cai tren|phan tren|phi do|phi nay|hang do|hang nay|them|that|those|previous|continue|it|sao ko|sao khong|the con|con phi|con gi|co vu nay|co vu do|co that khong|kiem tra lai|xem lai|tra lai)\\b")
-  private val freshness=Regex("\\b(bao luu|doi ve|huy ve|hoan ve|phi doi|phi huy|phi bao luu|gia ve|ve may bay|vietjet|vietnam airlines|hang eco|chinh sach|quy dinh|luat|lich bay|gio mo cua|gia hien tai|gia nhap|gia bao nhieu|tin moi|tin tuc|moi nhat|hom nay|phien ban moi|latest|current|price|policy|refund|cancellation|schedule)\\b")
+  private val freshness=Regex("\\b(bao luu|doi ve|huy ve|hoan ve|phi doi|phi huy|phi bao luu|gia ve|ve may bay|vietjet|vietnam airlines|hang eco|chinh sach|quy dinh|luat|lich bay|gio mo cua|gia hien tai|gia nhap|gia bao nhieu|tin moi|tin tuc|phien ban moi|latest|current|price|policy|refund|cancellation|schedule)\\b")
   private val routingWords=setOf("search","web","browse","tra","cuu","tim","kiem","tren","mang","sao","ko","khong","sao","lai","giup","toi","di","hay","thong","tin","check","online","google","them","tiep","kiem","tra","vua","roi","cai","do","nay","xem","co","gi","vu","that","please")
   fun prohibited(q:String)=negative.containsMatchIn(SessionRecall.normalize(q))
   fun explicit(q:String)=!prohibited(q)&&explicit.containsMatchIn(SessionRecall.normalize(q))

@@ -14,7 +14,7 @@ internal object MimiCallAgent{
       .put("required",JSONArray().put("question"))))
   fun question(event:JSONObject):String?{
     if(event.optString("name")!=NAME||event.optString("call_id").isBlank())return null
-    return runCatching{JSONObject(event.optString("arguments").take(16000)).optString("question").trim().takeIf{it.length in 1..6000}}.getOrNull()
+    return runCatching{val args=JSONObject(event.optString("arguments").take(16000));require(args.keys().asSequence().toSet()==setOf("question"));(args.opt("question") as? String)?.trim()?.takeIf{it.length in 1..6000}}.getOrNull()
   }
   fun output(callId:String,result:String)=MimiVoiceEngine.event("conversation.item.create").put("item",
     JSONObject().put("type","function_call_output").put("call_id",callId).put("output",result.take(18000)))
@@ -36,8 +36,9 @@ internal class MimiProgressSpeech(context:Context):AutoCloseable{
   private var engine:TextToSpeech?=null
   private var ready=false
   private var closed=false
+  private val main=android.os.Handler(android.os.Looper.getMainLooper())
   init{
-    engine=TextToSpeech(context.applicationContext){status->
+    engine=TextToSpeech(context.applicationContext){status->main.post{
       if(!closed&&status==TextToSpeech.SUCCESS){
         engine?.let{tts->
           val voice=runCatching{tts.voices?.filter{it.locale.language=="vi"&&!it.isNetworkConnectionRequired}?.maxByOrNull{it.quality}}.getOrNull()
@@ -47,7 +48,7 @@ internal class MimiProgressSpeech(context:Context):AutoCloseable{
           }.getOrDefault(false)
         }
       }
-    }
+    }}
   }
   fun say(text:String,speed:Float){if(ready&&!closed)runCatching{engine?.setSpeechRate(speed);engine?.speak(text,TextToSpeech.QUEUE_FLUSH,null,"mimi-progress")}}
   fun stop(){runCatching{engine?.stop()}}

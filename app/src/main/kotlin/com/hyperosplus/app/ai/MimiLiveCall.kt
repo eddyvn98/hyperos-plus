@@ -258,6 +258,7 @@ internal object MimiLiveCall{
         val pendingCalls=linkedMapOf<String,MutableList<JSONObject>>()
         val results=ArrayDeque<Pair<String,String>>()
         val runningTools=linkedSetOf<String>()
+        val activeQuestions=linkedMapOf<String,String>()
         val toolJobs=mutableListOf<Job>()
         fun publishProgress(message:String){
           onWorkStatus(message)
@@ -281,7 +282,9 @@ internal object MimiLiveCall{
             results.addLast(callId to if(question==null)"Yêu cầu công cụ không hợp lệ." else "Đang có nhiều công việc.")
             return
           }
-          runningTools.add(callId)
+          val normalized=SessionRecall.normalize(question)
+          if(normalized in activeQuestions.values){results.addLast(callId to "Câu hỏi này đã có agent đang xử lý; không khởi chạy lại.");return}
+          runningTools.add(callId);activeQuestions[callId]=normalized
           toolJobs.removeAll{it.isCompleted}
           toolJobs.add(launch{
             val result=try{onAgentTask(question){publishProgress(it)}}
@@ -351,9 +354,9 @@ internal object MimiLiveCall{
                 }
               }
               "mimi.agent.result"->{
-                val callId=event.optString("call_id");runningTools.remove(callId)
+                val callId=event.optString("call_id");runningTools.remove(callId);activeQuestions.remove(callId)
                 results.addLast(callId to event.optString("result"))
-                onWorkStatus(if(runningTools.isEmpty())"Đã có kết quả agent." else "Còn "+runningTools.size+" công việc đang xử lý.")
+                onWorkStatus(if(runningTools.isEmpty())"Agent đã phản hồi." else "Còn "+runningTools.size+" công việc đang xử lý.")
                 flushResults()
               }
               "response.audio.delta"->if(id==activeResponse&&id !in interrupted){
