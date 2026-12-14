@@ -657,7 +657,11 @@ class AssistantActivity : ComponentActivity() {
     lifecycleScope.launch {
       try{historyMutex.withLock{block()};historyError=""}
       catch(e:CancellationException){throw e}
-      catch(_:Exception){historyError="Không hoàn thành thao tác lịch sử. Kiểm tra bộ nhớ máy.";status=historyError}
+      catch(e:Exception){historyError=when(e){
+        is android.database.sqlite.SQLiteFullException->"Bộ nhớ lưu trữ đã đầy. Lịch sử chưa thay đổi."
+        is android.database.sqlite.SQLiteException->"Không cập nhật được cơ sở dữ liệu lịch sử ("+e.javaClass.simpleName+")."
+        else->if(e.message=="Pending work")"Dừng công việc liên quan trước khi xóa." else "Không hoàn thành thao tác lịch sử ("+e.javaClass.simpleName+")."
+      };status=historyError}
       finally{historyChanging=false;pendingShare?.let{pendingShare=null;handleShare(it)}}
     }
   }
@@ -1368,7 +1372,7 @@ class AssistantActivity : ComponentActivity() {
       for(owner in owners){try{MemoryEngine.removeSource(this@AssistantActivity,"chat:$owner")}catch(e:CancellationException){throw e}catch(_:Exception){allMemoryRemoved=false}}
       if(activeConversationId in owners)withContext(Dispatchers.IO){agentWebStore.get(activeConversationId)}?.let{saved->history=saved.turns;lastUser=saved.activeUser;answer=saved.activeAnswer;sessionDigest=saved.digest;lastSavedSession=saved}
       if(refs.any{it==replyQuote?.ref})clearReply()
-      resetTimelineWindow();refreshResearchJobs()
+      resetTimelineWindow();refreshResearchJobs();refreshTaskJournal()
       status=if(allMemoryRemoved)
         "Đã xóa tin đã chọn."
       else
@@ -1476,6 +1480,10 @@ class AssistantActivity : ComponentActivity() {
 
   private fun describeAction(action: PhoneAction): String = when (action) {
     is PhoneAction.OpenApp -> "Mở ${action.name}"
+    is PhoneAction.DraftEmail -> "Soạn email tới "+action.to+" · "+action.subject
+    is PhoneAction.Alarm -> "Đặt báo thức %02d:%02d".format(action.hour,action.minute)
+    is PhoneAction.Timer -> "Đặt hẹn giờ "+action.seconds+" giây"
+    is PhoneAction.InvalidTool -> action.reason
     is PhoneAction.ComputerUse -> action.goal+" · "+action.apps.joinToString(" → ")
     is PhoneAction.OpenSettings -> "Mở cài đặt ${action.page}"
     is PhoneAction.Remind -> "Nhắc sau ${action.minutes} phút: ${action.label}" +
@@ -1555,6 +1563,15 @@ class AssistantActivity : ComponentActivity() {
     val targetLabel = selectedApp?.label
     val ok = runCatching {
       when (action) {
+        is PhoneAction.DraftEmail -> openIntent(Intent(Intent.ACTION_SENDTO,Uri.fromParts("mailto",action.to,null))
+          .putExtra(Intent.EXTRA_EMAIL,arrayOf(action.to)).putExtra(Intent.EXTRA_SUBJECT,action.subject).putExtra(Intent.EXTRA_TEXT,action.body))
+        is PhoneAction.Alarm -> openIntent(Intent(android.provider.AlarmClock.ACTION_SET_ALARM)
+          .putExtra(android.provider.AlarmClock.EXTRA_HOUR,action.hour).putExtra(android.provider.AlarmClock.EXTRA_MINUTES,action.minute)
+          .putExtra(android.provider.AlarmClock.EXTRA_MESSAGE,action.label).putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI,true))
+        is PhoneAction.Timer -> openIntent(Intent(android.provider.AlarmClock.ACTION_SET_TIMER)
+          .putExtra(android.provider.AlarmClock.EXTRA_LENGTH,action.seconds).putExtra(android.provider.AlarmClock.EXTRA_MESSAGE,action.label)
+          .putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI,true))
+        is PhoneAction.InvalidTool -> false
         is PhoneAction.ComputerUse -> false // executed only through scope approval
         is PhoneAction.OpenApp -> {
           val target = selectedApp ?: return
@@ -1579,6 +1596,10 @@ class AssistantActivity : ComponentActivity() {
       }
     }.getOrDefault(false)
     val detail = if (!ok) "Không thực hiện được: "+describeAction(action) else when (action) {
+      is PhoneAction.DraftEmail -> "Đã chuyển nội dung bản nháp tới ứng dụng email; chưa gửi. "+(if(action.from.isNotBlank())"Kiểm tra tài khoản From: "+action.from else "Ứng dụng email chọn tài khoản gửi.")
+      is PhoneAction.Alarm -> "Đã chuyển yêu cầu đặt báo thức tới Đồng hồ Android; chưa kiểm chứng báo thức đã lưu."
+      is PhoneAction.Timer -> "Đã chuyển yêu cầu hẹn giờ tới Đồng hồ Android; chưa kiểm chứng bộ đếm đang chạy."
+      is PhoneAction.InvalidTool -> action.reason
       is PhoneAction.ComputerUse -> "Chưa chạy Computer Use."
       is PhoneAction.OpenApp -> "Android đã mở ứng dụng "+(targetLabel ?: action.name)+"."
       is PhoneAction.OpenSettings -> "Android đã mở trang cài đặt "+action.page+"; chưa thay đổi cài đặt."
@@ -1597,9 +1618,14 @@ class AssistantActivity : ComponentActivity() {
 
   /** Launching an unambiguous app is reversible; no dialog or screen data transfer. */
   private fun tryAutomaticOpen(approval:AgentBackground.PhoneApproval) {
-    val action=approval.action as? PhoneAction.OpenApp?:return
+    val action=approval.action
     if(!skillEnabled(Mode.AGENT)||AgentBackground.phoneApproval(approval.id)==null||busy||
       proposal!=null||computerGoal!=null||AgentSession.running.value||!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))return
+    // Explicit user requests for drafts and clock actions are reversible; do not send mail.
+    if(action is PhoneAction.DraftEmail||action is PhoneAction.Alarm||action is PhoneAction.Timer){
+      backgroundProposalId=approval.id;proposal=action;confirmAction();return
+    }
+    if(action !is PhoneAction.OpenApp)return
     val match=runCatching{AppCatalog.list(this)}.getOrDefault(emptyList()).filter{
       it.label.equals(action.name,true)||it.component.substringBefore('/').equals(action.name,true)
     }.singleOrNull()?:return
@@ -1734,7 +1760,7 @@ class AssistantActivity : ComponentActivity() {
     }
     LaunchedEffect(phoneApproval?.id,enabled,page,proposal,computerGoal){
       val pending=phoneApproval
-      if(enabled&&page==Page.MAIN&&proposal==null&&computerGoal==null&&pending?.action is PhoneAction.OpenApp){
+      if(enabled&&page==Page.MAIN&&proposal==null&&computerGoal==null&&pending!=null&&pending.action.let{it is PhoneAction.OpenApp||it is PhoneAction.DraftEmail||it is PhoneAction.Alarm||it is PhoneAction.Timer}){
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED){tryAutomaticOpen(pending)}
       }
     }
@@ -2514,6 +2540,10 @@ class AssistantActivity : ComponentActivity() {
                   }
                 }
               }
+              is PhoneAction.DraftEmail -> Text("Tới: "+action.to+"\n"+(if(action.from.isNotBlank())"Tài khoản mong muốn: "+action.from+" (kiểm tra trong app email)\n" else "")+"Chủ đề: "+action.subject+"\n\n"+action.body+"\n\nChỉ soạn, không gửi.")
+              is PhoneAction.Alarm -> Text(describeAction(action)+" · "+action.label)
+              is PhoneAction.Timer -> Text(describeAction(action)+" · "+action.label)
+              is PhoneAction.InvalidTool -> Text(action.reason)
               is PhoneAction.ComputerUse -> Text(action.goal)
               is PhoneAction.OpenSettings -> Text("Mở trang cài đặt: ${action.page}. Không tự thay đổi thiết lập.")
               is PhoneAction.Remind -> Text("Nhắc sau khoảng ${action.minutes} phút: ${action.label}." +
