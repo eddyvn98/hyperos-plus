@@ -8,7 +8,7 @@ import java.util.concurrent.TimeUnit
 
 /** WorkManager owns scheduled work; no Activity, foreground service launch or boot receiver required. */
 class ProactiveWorker(context:Context,parameters:WorkerParameters):CoroutineWorker(context,parameters){
-  override suspend fun doWork():Result=withContext(Dispatchers.IO){
+  override suspend fun doWork():Result=withContext(Dispatchers.IO+ProviderLane(true)){
     ProactiveStore(applicationContext).use{store->
       try{
         flushAlerts(store)

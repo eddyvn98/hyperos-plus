@@ -88,7 +88,7 @@ internal class AgentWebHistoryStore(context: Context) {
     private val mutex=Mutex()
     val timelineChanges=kotlinx.coroutines.flow.MutableStateFlow(0L)
   }
-  private class Database(ctx:Context):SQLiteOpenHelper(ctx,"agent_sessions.db",null,9){
+  private class Database(ctx:Context):SQLiteOpenHelper(ctx,"agent_sessions.db",null,10){
     override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
     override fun onCreate(db:SQLiteDatabase){
       db.execSQL("CREATE TABLE sessions(id TEXT PRIMARY KEY,title TEXT NOT NULL,locked INTEGER NOT NULL,pinned INTEGER NOT NULL,updated INTEGER NOT NULL,draft TEXT NOT NULL,active_user TEXT NOT NULL,active_answer TEXT NOT NULL,digest_through INTEGER NOT NULL,digest_text TEXT NOT NULL,queued_text TEXT NOT NULL DEFAULT '[]')")
@@ -102,15 +102,32 @@ internal class AgentWebHistoryStore(context: Context) {
       createUiState(db)
       createSemantic(db)
       createWorkLinks(db)
+      createTimelineIndex(db)
     }
     private fun createWorkLinks(db:SQLiteDatabase){
-      db.execSQL("CREATE TABLE IF NOT EXISTS work_links(owner TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,parent TEXT NOT NULL,question TEXT NOT NULL,created INTEGER NOT NULL)")
+      db.execSQL("CREATE TABLE IF NOT EXISTS work_links(owner TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,parent TEXT NOT NULL,question TEXT NOT NULL,created INTEGER NOT NULL,mode INTEGER NOT NULL DEFAULT 0,delivered INTEGER NOT NULL DEFAULT 0)")
       db.execSQL("CREATE INDEX IF NOT EXISTS work_links_parent ON work_links(parent,created)")
       db.execSQL("CREATE TABLE IF NOT EXISTS timeline_receipts(event_id TEXT PRIMARY KEY,owner TEXT NOT NULL)")
       db.execSQL("CREATE TABLE IF NOT EXISTS timeline_commits(seq INTEGER PRIMARY KEY AUTOINCREMENT,owner TEXT NOT NULL,position INTEGER NOT NULL,UNIQUE(owner,position),FOREIGN KEY(owner,position) REFERENCES turns(session_id,position) ON DELETE CASCADE)")
       db.execSQL("INSERT OR IGNORE INTO timeline_commits(owner,position) SELECT t.session_id,t.position FROM turns t JOIN sessions s ON s.id=t.session_id ORDER BY s.updated,t.session_id,t.position")
       db.execSQL("CREATE TRIGGER IF NOT EXISTS timeline_turn_insert AFTER INSERT ON turns BEGIN INSERT OR IGNORE INTO timeline_commits(owner,position) VALUES(new.session_id,new.position); END")
       db.execSQL("CREATE TRIGGER IF NOT EXISTS timeline_turn_delete AFTER DELETE ON turns BEGIN DELETE FROM meta WHERE name IN ('timeline_digest','timeline_through'); END")
+    }
+    private fun createTimelineIndex(db:SQLiteDatabase){
+      db.execSQL("CREATE TABLE IF NOT EXISTS timeline_keys(owner TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,pos INTEGER NOT NULL,at INTEGER NOT NULL,complete INTEGER NOT NULL,answered INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(owner,pos))")
+      db.execSQL("CREATE INDEX IF NOT EXISTS timeline_order ON timeline_keys(at DESC,owner DESC,pos DESC)")
+      db.execSQL("CREATE INDEX IF NOT EXISTS timeline_pending ON timeline_keys(complete,at)")
+      db.execSQL("CREATE TABLE IF NOT EXISTS work_activity(owner TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,pos INTEGER NOT NULL,events TEXT NOT NULL,PRIMARY KEY(owner,pos))")
+      val at="CASE WHEN s.id GLOB 'mimi_run_[0-9]*' OR s.id GLOB 'mimi_evt_[0-9]*' THEN CAST(substr(s.id,10,13) AS INTEGER) ELSE s.updated END"
+      db.execSQL("INSERT OR IGNORE INTO timeline_keys(owner,pos,at,complete,answered) SELECT t.session_id,t.position,"+at+",1,s.updated FROM turns t JOIN sessions s ON s.id=t.session_id")
+      db.execSQL("INSERT OR IGNORE INTO timeline_keys(owner,pos,at,complete) SELECT s.id,COALESCE((SELECT MAX(position)+1 FROM turns WHERE session_id=s.id),0),"+at+",0 FROM sessions s WHERE s.active_user<>'' AND NOT EXISTS(SELECT 1 FROM turns t WHERE t.session_id=s.id AND t.position=(SELECT MAX(position) FROM turns WHERE session_id=s.id) AND t.user_text=s.active_user AND t.assistant_text=s.active_answer)")
+      val stamp="CASE WHEN new.id GLOB 'mimi_run_[0-9]*' OR new.id GLOB 'mimi_evt_[0-9]*' THEN CAST(substr(new.id,10,13) AS INTEGER) ELSE new.updated END"
+      val pending="DELETE FROM timeline_keys WHERE owner=new.id AND complete=0; INSERT OR IGNORE INTO timeline_keys(owner,pos,at,complete) SELECT new.id,COALESCE((SELECT MAX(position)+1 FROM turns WHERE session_id=new.id),0),"+stamp+",0 WHERE new.active_user<>'' AND NOT EXISTS(SELECT 1 FROM turns t WHERE t.session_id=new.id AND t.position=(SELECT MAX(position) FROM turns WHERE session_id=new.id) AND t.user_text=new.active_user AND t.assistant_text=new.active_answer);"
+      db.execSQL("CREATE TRIGGER IF NOT EXISTS timeline_session_insert AFTER INSERT ON sessions BEGIN "+pending+" END")
+      db.execSQL("CREATE TRIGGER IF NOT EXISTS timeline_session_update AFTER UPDATE OF active_user,active_answer ON sessions BEGIN "+pending+" END")
+      val accepted="CASE WHEN s.id GLOB 'mimi_run_[0-9]*' OR s.id GLOB 'mimi_evt_[0-9]*' THEN CAST(substr(s.id,10,13) AS INTEGER) ELSE s.updated END"
+      db.execSQL("CREATE TRIGGER IF NOT EXISTS timeline_key_insert AFTER INSERT ON turns BEGIN INSERT OR REPLACE INTO timeline_keys(owner,pos,at,complete,answered) SELECT new.session_id,new.position,"+accepted+",1,s.updated FROM sessions s WHERE s.id=new.session_id; DELETE FROM timeline_keys WHERE owner=new.session_id AND complete=0 AND EXISTS(SELECT 1 FROM sessions s WHERE s.id=new.session_id AND s.active_user=new.user_text AND s.active_answer=new.assistant_text); END")
+      db.execSQL("CREATE TRIGGER IF NOT EXISTS timeline_key_delete AFTER DELETE ON turns BEGIN DELETE FROM timeline_keys WHERE owner=old.session_id AND pos=old.position; DELETE FROM work_activity WHERE owner=old.session_id AND pos=old.position; END")
     }
     private fun createSemantic(db:SQLiteDatabase){
       db.execSQL("CREATE TABLE semantic_recall(session_id TEXT NOT NULL,position INTEGER NOT NULL,namespace TEXT NOT NULL,fingerprint TEXT NOT NULL,vector TEXT NOT NULL,PRIMARY KEY(session_id,position,namespace),FOREIGN KEY(session_id,position) REFERENCES turns(session_id,position) ON DELETE CASCADE)")
@@ -122,7 +139,7 @@ internal class AgentWebHistoryStore(context: Context) {
     private fun createResearch(db:SQLiteDatabase){db.execSQL("CREATE TABLE research_jobs(id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,question TEXT NOT NULL,model TEXT NOT NULL,stage TEXT NOT NULL,done INTEGER NOT NULL,total INTEGER NOT NULL,updated INTEGER NOT NULL,payload TEXT NOT NULL)")}
     private fun createRecall(db:SQLiteDatabase){db.execSQL("CREATE VIRTUAL TABLE recall_index USING fts4(session_id,position,terms,tokenize=unicode61)")}
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-      require(oldVersion in 1..8&&newVersion==9)
+      require(oldVersion in 1..9&&newVersion==10)
       if(oldVersion==1){createRecall(db);db.rawQuery("SELECT session_id,position,user_text,assistant_text FROM turns",null).use{c->while(c.moveToNext())index(db,c.getString(0),c.getInt(1),ChatTurn(c.getString(2),c.getString(3)))}}
       if(oldVersion<3)db.execSQL("ALTER TABLE sessions ADD COLUMN queued_text TEXT NOT NULL DEFAULT '[]'")
       if(oldVersion<4)createResearch(db)
@@ -130,7 +147,12 @@ internal class AgentWebHistoryStore(context: Context) {
       if(oldVersion<6)createTaskJournal(db)
       if(oldVersion<7)createUiState(db)
       if(oldVersion<8)createSemantic(db)
-      createWorkLinks(db)
+      if(oldVersion<9)createWorkLinks(db)
+      else{
+        db.execSQL("ALTER TABLE work_links ADD COLUMN mode INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE work_links ADD COLUMN delivered INTEGER NOT NULL DEFAULT 0")
+      }
+      createTimelineIndex(db)
     }
     companion object{
       fun index(db:SQLiteDatabase,id:String,position:Int,turn:ChatTurn){
@@ -194,6 +216,12 @@ internal class AgentWebHistoryStore(context: Context) {
       })
       Database.index(db,item.id,index,turn)
     }
+    refreshPending(db,item.id)
+  }
+  private fun refreshPending(db:SQLiteDatabase,owner:String){
+    db.delete("timeline_keys","owner=? AND complete=0",arrayOf(owner))
+    val at="CASE WHEN s.id GLOB 'mimi_run_[0-9]*' OR s.id GLOB 'mimi_evt_[0-9]*' THEN CAST(substr(s.id,10,13) AS INTEGER) ELSE s.updated END"
+    db.execSQL("INSERT OR IGNORE INTO timeline_keys(owner,pos,at,complete) SELECT s.id,COALESCE((SELECT MAX(position)+1 FROM turns WHERE session_id=s.id),0),"+at+",0 FROM sessions s WHERE s.id=? AND s.active_user<>'' AND NOT EXISTS(SELECT 1 FROM turns t WHERE t.session_id=s.id AND t.position=(SELECT MAX(position) FROM turns WHERE session_id=s.id) AND t.user_text=s.active_user AND t.assistant_text=s.active_answer)",arrayOf(owner))
   }
   suspend fun uiState(owner:String,position:Int,blockKey:String):Map<String,String> = mutex.withLock{
     require(position>=0&&InteractiveStateCodec.validKey(blockKey))
@@ -237,8 +265,7 @@ internal class AgentWebHistoryStore(context: Context) {
   /** Legacy turns lack timestamps; their old session update time is the ordering hint. */
   suspend fun timelinePage(before:TimelineRow?=null,query:String="",limit:Int=ContinuousTimeline.PAGE):List<TimelineRow> = mutex.withLock{
     val database=db()
-    val at="CASE WHEN s.id GLOB 'mimi_run_[0-9]*' OR s.id GLOB 'mimi_evt_[0-9]*' THEN CAST(substr(s.id,10,13) AS INTEGER) ELSE s.updated END"
-    val union="SELECT t.session_id AS owner,t.position AS pos,t.user_text AS user,t.assistant_text AS answer,t.web_query AS web,"+at+" AS at,1 AS complete FROM turns t JOIN sessions s ON s.id=t.session_id UNION ALL SELECT s.id,COALESCE((SELECT MAX(t.position)+1 FROM turns t WHERE t.session_id=s.id),0),s.active_user,s.active_answer,'',"+at+",0 FROM sessions s WHERE s.active_user<>'' AND NOT EXISTS(SELECT 1 FROM turns t WHERE t.session_id=s.id AND t.position=(SELECT MAX(p.position) FROM turns p WHERE p.session_id=s.id) AND t.user_text=s.active_user AND t.assistant_text=s.active_answer)"
+    val union="SELECT k.owner AS owner,k.pos AS pos,CASE WHEN k.complete=1 THEN t.user_text ELSE s.active_user END AS user,CASE WHEN k.complete=1 THEN t.assistant_text ELSE s.active_answer END AS answer,COALESCE(t.web_query,'') AS web,k.at AS at,k.complete AS complete,k.answered AS answered FROM timeline_keys k JOIN sessions s ON s.id=k.owner LEFT JOIN turns t ON t.session_id=k.owner AND t.position=k.pos"
     val filters=mutableListOf<String>();val args=mutableListOf<String>()
     if(before!=null){
       filters.add("(at<CAST(? AS INTEGER) OR (at=CAST(? AS INTEGER) AND (owner<? OR (owner=? AND pos<CAST(? AS INTEGER)))))")
@@ -251,19 +278,59 @@ internal class AgentWebHistoryStore(context: Context) {
     }
     val where=if(filters.isEmpty())""else " WHERE "+filters.joinToString(" AND ")
     args.add(limit.coerceIn(1,100).toString())
-    val sql="SELECT owner,pos,user,answer,web,at,complete FROM ("+union+")"+where+" ORDER BY at DESC,owner DESC,pos DESC LIMIT ?"
+    val sql="SELECT owner,pos,user,answer,web,at,complete,answered FROM ("+union+")"+where+" ORDER BY at DESC,owner DESC,pos DESC LIMIT ?"
     database.rawQuery(sql,args.toTypedArray()).use{c->
-      buildList{while(c.moveToNext())add(TimelineRow(c.getString(0),c.getInt(1),c.getString(2),c.getString(3),c.getString(4),c.getLong(5),c.getInt(6)!=0))}
+      buildList{while(c.moveToNext())add(TimelineRow(c.getString(0),c.getInt(1),c.getString(2),c.getString(3),c.getString(4),c.getLong(5),c.getInt(6)!=0,c.getLong(7)))}
     }.asReversed()
   }
+  suspend fun workActivity(owner:String,position:Int):List<WorkEvent> = mutex.withLock{
+    db().rawQuery("SELECT events FROM work_activity WHERE owner=? AND pos=?",arrayOf(owner,position.toString())).use{c->if(c.moveToFirst())WorkActivity.decode(c.getString(0))else emptyList()}
+  }
+  suspend fun readTurn(owner:String,position:Int):ChatTurn?=mutex.withLock{
+    db().rawQuery("SELECT user_text,assistant_text,web_query FROM turns WHERE session_id=? AND position=?",arrayOf(owner,position.toString())).use{c->if(c.moveToFirst())ChatTurn(c.getString(0),c.getString(1),c.getString(2))else null}
+  }
   suspend fun contextRows(owner:String,query:String,parent:String?):List<ChatTurn>{
-    val recent=timelinePage(limit=80).filter{it.owner!=owner}
-    val parentRows=if(parent!=null&&parent!=owner){
-      val p=get(parent)
-      val turns=p?.turns.orEmpty()
-      turns.takeLast(4).mapIndexed{i,t->TimelineRow(parent,(turns.size-4).coerceAtLeast(0)+i,t.user,t.assistant,t.webQuery,ContinuousTimeline.time(parent,p?.updatedAt?:0))}
+    // Retrieve relevant older evidence through FTS rather than only scanning a recent window.
+    val recent=timelinePage(limit=40).filter{it.owner!=owner}
+    val related=mutex.withLock{
+      val keys=SessionRecall.queryTerms(query,emptyList())
+      if(keys.isEmpty())return@withLock emptyList<TimelineRow>()
+      val database=db()
+      val found=linkedMapOf<String,TimelineRow>()
+      fun collect(match:String,limit:Int){
+        val sql="SELECT k.owner,k.pos,t.user_text,t.assistant_text,t.web_query,k.at,k.answered FROM recall_index JOIN timeline_keys k ON k.owner=recall_index.session_id AND k.pos=CAST(recall_index.position AS INTEGER) JOIN turns t ON t.session_id=k.owner AND t.position=k.pos WHERE recall_index.terms MATCH ? AND k.owner<>? AND k.complete=1 ORDER BY k.at DESC LIMIT ?"
+        database.rawQuery(sql,arrayOf(match,owner,limit.toString())).use{c->
+          while(c.moveToNext()){
+            val row=TimelineRow(c.getString(0),c.getInt(1),c.getString(2),c.getString(3),c.getString(4),c.getLong(5),true,c.getLong(6))
+            found[row.key]=row
+          }
+        }
+      }
+      val quoted=keys.map(SessionRecall::ftsTerm)
+      if(quoted.size>1)collect(quoted.joinToString(" AND "),32)
+      for(term in quoted)collect(term,12)
+      val words=keys.toSet()
+      found.values.sortedWith(compareByDescending<TimelineRow>{SessionRecall.terms(it.user).intersect(words).size*3+SessionRecall.terms(it.answer).intersect(words).size}.thenByDescending{it.at}).take(36)
+    }
+    val parentRows=if(parent!=null&&parent!=owner)mutex.withLock{
+      val database=db()
+      val chain=linkedSetOf<String>()
+      var cursor:String?=parent
+      repeat(8){
+        val current=cursor
+        if(current!=null&&current!=owner&&chain.add(current)){
+          cursor=database.rawQuery("SELECT parent FROM work_links WHERE owner=?",arrayOf(current)).use{c->if(c.moveToFirst())c.getString(0)else null}
+        }
+      }
+      val result=mutableListOf<TimelineRow>()
+      for(id in chain){
+        database.rawQuery("SELECT k.owner,k.pos,t.user_text,t.assistant_text,t.web_query,k.at,k.answered FROM timeline_keys k JOIN turns t ON t.session_id=k.owner AND t.position=k.pos WHERE k.owner=? AND k.complete=1 ORDER BY k.pos DESC LIMIT 4",arrayOf(id)).use{c->
+          while(c.moveToNext())result.add(TimelineRow(c.getString(0),c.getInt(1),c.getString(2),c.getString(3),c.getString(4),c.getLong(5),true,c.getLong(6)))
+        }
+      }
+      result
     }else emptyList()
-    return ContinuousTimeline.contextual(ContinuousTimeline.merge(recent,parentRows),query,parent)
+    return ContinuousTimeline.contextual(ContinuousTimeline.merge(recent,related,parentRows),query,parent,parentRows.map{it.owner}.toSet())
   }
   suspend fun compactContinuous()=mutex.withLock{
     val database=db()
@@ -304,6 +371,23 @@ internal class AgentWebHistoryStore(context: Context) {
   }
   suspend fun parentFor(owner:String):String?=mutex.withLock{
     db().rawQuery("SELECT parent FROM work_links WHERE owner=?",arrayOf(owner)).use{c->if(c.moveToFirst())c.getString(0).takeIf{it.isNotBlank()}else null}
+  }
+  suspend fun steeringInputs(owner:String):List<SteeringInput> = mutex.withLock{
+    db().rawQuery("SELECT w.owner,w.question FROM work_links w JOIN task_journal j ON j.owner=w.owner WHERE w.parent=? AND w.mode=1 AND w.delivered=0 AND j.stage IN ('queued','running') ORDER BY w.created DESC LIMIT 12",arrayOf(owner)).use{c->
+      val result=mutableListOf<SteeringInput>()
+      var size=0
+      while(c.moveToNext()){
+        val q=c.getString(1)
+        if(com.hyperosplus.app.memory.MemoryPolicy.safe(q)&&q.length<=1500&&size+q.length<=6000){
+          result.add(SteeringInput(c.getString(0),q))
+          size+=q.length
+        }
+      }
+      result.asReversed()
+    }
+  }
+  suspend fun steeringDelivered(owner:String):Boolean=mutex.withLock{
+    db().rawQuery("SELECT delivered FROM work_links WHERE owner=? AND mode=1",arrayOf(owner)).use{c->c.moveToFirst()&&c.getInt(0)==1}
   }
   suspend fun additions(owner:String):String=mutex.withLock{
     db().rawQuery("SELECT w.question FROM work_links w JOIN task_journal j ON j.owner=w.owner WHERE w.parent=? AND j.stage IN ('queued','running') ORDER BY w.created DESC LIMIT 12",arrayOf(owner)).use{c->
@@ -493,12 +577,12 @@ internal class AgentWebHistoryStore(context: Context) {
   }
   suspend fun upsert(item:AgentWebConversation)=mutate{put(it,item)}
   /** Atomic commit of conversation, pending requests and completed request retirement. */
-  suspend fun saveRuntime(item:AgentWebConversation,workingOnly:Boolean,tasks:List<TaskCheckpoint>,finishedId:String?,parent:String?=null)=mutate{db->
+  suspend fun saveRuntime(item:AgentWebConversation,workingOnly:Boolean,tasks:List<TaskCheckpoint>,finishedId:String?,parent:String?=null,steer:Boolean=false,deliveredInputs:List<String> = emptyList(),activityPosition:Int=-1,events:List<WorkEvent> = emptyList())=mutate{db->
     if(workingOnly)working(db,item) else put(db,item)
     if(parent!=null&&parent!=item.id){
       val question=tasks.firstOrNull()?.question.orEmpty()
       if(question.isNotBlank())db.insertWithOnConflict("work_links",null,ContentValues().apply{
-        put("owner",item.id);put("parent",parent);put("question",question);put("created",ContinuousTimeline.time(item.id,item.updatedAt))
+        put("owner",item.id);put("parent",parent);put("question",question);put("created",ContinuousTimeline.time(item.id,item.updatedAt));put("mode",if(steer)1 else 0)
       },SQLiteDatabase.CONFLICT_IGNORE)
     }
     for(task in tasks){
@@ -512,7 +596,13 @@ internal class AgentWebHistoryStore(context: Context) {
         values.put("id",task.id);db.insertOrThrow("task_journal",null,values)
       }
     }
-    finishedId?.let{db.delete("task_journal","id=? AND owner=?",arrayOf(it,item.id))}
+    if(activityPosition>=0&&events.isNotEmpty())db.insertWithOnConflict("work_activity",null,ContentValues().apply{
+      put("owner",item.id);put("pos",activityPosition);put("events",WorkActivity.encode(events))
+    },SQLiteDatabase.CONFLICT_REPLACE)
+    finishedId?.let{
+      db.delete("task_journal","id=? AND owner=?",arrayOf(it,item.id))
+      for(child in deliveredInputs.distinct())db.execSQL("UPDATE work_links SET delivered=1 WHERE owner=? AND parent=? AND mode=1",arrayOf(child,item.id))
+    }
   }
   suspend fun taskJournal():List<TaskCheckpoint> = mutex.withLock{
     db().rawQuery("SELECT id,owner,question,kind,stage,model,endpoint,web,notified FROM task_journal ORDER BY updated",null).use{c->

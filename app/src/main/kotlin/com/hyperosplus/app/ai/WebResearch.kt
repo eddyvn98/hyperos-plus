@@ -151,6 +151,8 @@ internal class WebEventReader(private val input:InputStream) {
 }
 internal object WebResearch {
   fun stream(config:AiConfig,query:String,forceSearch:Boolean=false):Flow<WebUpdate> = flow {
+    val lease=ProviderGate.acquire()
+    try{
     val chat=AiPolicy.endpoint(config.endpoint) ?: throw AiFailure("Endpoint Singapore không hợp lệ.")
     require(AiPolicy.validKey(config.key))
     val bytes=WebResearchPolicy.request(config,query,forceSearch).toString().toByteArray(Charsets.UTF_8)
@@ -164,7 +166,9 @@ internal object WebResearch {
       conn.setRequestProperty("Accept","text/event-stream")
       conn.setFixedLengthStreamingMode(bytes.size)
       conn.outputStream.use { it.write(bytes) }
-      if(conn.responseCode !in 200..299)throw AiFailure("DashScope Web HTTP ${conn.responseCode}. Kiểm tra workspace, model và quota.")
+      val status=conn.responseCode
+      ProviderGate.httpStatus(status)
+      if(status !in 200..299)throw AiFailure("DashScope Web HTTP "+status+". Kiểm tra workspace, model và quota.")
       var done=false;var length=0
       conn.inputStream.buffered().use { input ->
         val reader=WebEventReader(input);val parser=WebResponseParser()
@@ -180,5 +184,6 @@ internal object WebResearch {
       }
       if(!done||length==0)throw AiFailure("Nghiên cứu web chưa hoàn tất; nội dung có thể thiếu.")
     }finally{meter?.finish(usage);conn.disconnect()}
+    }finally{lease.close()}
   }.flowOn(Dispatchers.IO)
 }

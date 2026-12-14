@@ -38,7 +38,9 @@ internal object AgentBackground {
   private var store:AgentWebHistoryStore?=null
   private var service:AgentBackgroundService?=null
   private var starting:CompletableDeferred<Unit>?=null
-  private val memoryJobs=mutableSetOf<Job>()
+  private data class LearningWork(val owner:String,val position:Int,val cfg:AiConfig,val revision:Long,val at:Long,val useAnswer:Boolean)
+  private val memoryQueue=ArrayDeque<LearningWork>()
+  private var memoryWorker:Job?=null
   private val listeners=linkedSetOf<Observer>()
   interface Observer{
     fun changed(run:ConversationRun,items:List<AgentWebConversation>?,finished:Boolean)
@@ -52,6 +54,11 @@ internal object AgentBackground {
   }
   fun detach(observer:Observer){listeners.remove(observer)}
   private fun publish(run:ConversationRun,items:List<AgentWebConversation>?=null,finished:Boolean=false){
+    if(run.answer.isNotBlank()&&run.replyAt==0L)run.replyAt=System.currentTimeMillis()
+    if(!finished){
+      val label=run.status.ifBlank{run.mascot.label}
+      run.events=WorkActivity.add(run.events,label,System.currentTimeMillis())
+    }
     revision++
     service?.pulse()
     listeners.toList().forEach{listener->runCatching{listener.changed(run,items,finished)}}
@@ -73,7 +80,23 @@ internal object AgentBackground {
     run.status="Đã lưu lại kết quả.";publish(run,items,true)
     return items
   }
-  fun cancelMemory(){memoryJobs.toList().forEach{it.cancel()}}
+  fun cancelMemory(){memoryQueue.clear();memoryWorker?.cancel();memoryWorker=null}
+  private fun enqueueLearning(ctx:Context,db:AgentWebHistoryStore,work:LearningWork){
+    // Queue references, not copies of large transcripts or one coroutine per completed reply.
+    memoryQueue.addLast(work)
+    if(memoryWorker?.isActive==true)return
+    val job=scope.launch(start=CoroutineStart.LAZY){
+      while(memoryQueue.isNotEmpty()){
+        val next=memoryQueue.removeFirst()
+        try{
+          val turn=withContext(Dispatchers.IO){db.readTurn(next.owner,next.position)}
+          if(turn!=null)MemoryEngine.learn(ctx,next.cfg,turn.user,"chat:"+next.owner,next.revision,
+            if(next.useAnswer)turn.assistant else "",next.at)
+        }catch(e:CancellationException){throw e}catch(_:Exception){/* transcript remains queryable */}
+      }
+    }
+    memoryWorker=job;job.start()
+  }
   fun stop(owner:String){
     val run=runs[owner]?:return
     if(run.finishing)return
@@ -113,13 +136,17 @@ internal object AgentBackground {
     if(app==null){app=ctx.applicationContext;store=AgentWebHistoryStore(app!!)}
     if(unsaved.containsKey(initial.id))return false
     if(runs.values.any{it.current?.id==request.id||it.pending.any{q->q.id==request.id}})return false
+    if(request.creative?.kind==CreativeKind.VIDEO&&runs.values.any{run->
+      (listOfNotNull(run.current)+run.pending).any{it.creative?.kind==CreativeKind.VIDEO&&it.user.trim()==request.user.trim()}
+    })return false
+    if(request.researchRecovery!=null&&runs.values.any{run->(listOfNotNull(run.current)+run.pending).any{it.researchRecovery==request.researchRecovery}})return false
     if(request.recovery!=null&&runs.values.any{run->run.current?.recovery?.id==request.recovery.id||run.pending.any{it.recovery?.id==request.recovery.id}})return false
     val old=runs[initial.id]
     if(old?.let{it.stopped||it.finishing}==true)return false
     val gate=foreground(app!!)?:return false
     val run=old?:ConversationRun(initial.id,initial).also{runs[initial.id]=it}
     run.pending.addLast(request);run.draft=initial.draft
-    if(run.parentOwner==null)run.parentOwner=request.parentOwner
+    if(run.parentOwner==null){run.parentOwner=request.parentOwner;run.steer=request.steer}
     publish(run)
     if(old!=null){scope.launch{try{persist(run)}catch(_:Exception){run.status="Chưa lưu được yêu cầu chờ.";publish(run)}};return true}
     run.job=scope.launch(start=CoroutineStart.UNDISPATCHED){execute(run,gate)}
@@ -135,9 +162,10 @@ internal object AgentBackground {
       listOfNotNull(run.current?.let{TaskCheckpoint.of(run.owner,it,"running")})
     val finished=run.finishedRequestId
     val items=withContext(Dispatchers.IO){
-      db.saveRuntime(snap,previous!=null&&previous.turns===snap.turns&&previous.digest==snap.digest,tasks,finished,run.parentOwner)
+      db.saveRuntime(snap,previous!=null&&previous.turns===snap.turns&&previous.digest==snap.digest,tasks,finished,run.parentOwner,run.steer,run.deliveredInputs,run.activityPosition,run.events)
     }
     run.finishedRequestId=null
+    if(finished!=null)run.deliveredInputs=emptyList()
     run.interrupted=emptyList()
     run.lastSaved=snap
     return items
@@ -168,11 +196,22 @@ internal object AgentBackground {
         terminal=null
         val request=run.pending.removeFirst();run.current=request;requestId=request.id
         run.user=request.user;run.answer="";run.tokens=null;run.graphTrace=null;run.mascot=MascotState.RECEIVE;run.status="Đang chờ lượt xử lý"
+        run.replyAt=0L;run.activityPosition=run.history.size;run.events=emptyList();run.deliveredInputs=emptyList()
         publish(run);persist(run)
         val parent=request.parentOwner?:withContext(Dispatchers.IO){db.parentFor(run.owner)}
         if(parent!=null&&parent!=run.owner){
           run.status="Đang chờ kết quả liên quan";publish(run)
           while(runs.containsKey(parent)){delay(250);currentCoroutineContext().ensureActive()}
+        }
+        if(parent!=null&&withContext(Dispatchers.IO){db.steeringDelivered(run.owner)}){
+          run.answer="Tôi đã đưa yêu cầu bổ sung này vào lần tổng hợp cuối của công việc liên quan. Xem phản hồi của công việc đó để biết nội dung đã xử lý và phần còn thiếu."
+          run.history=run.history+ChatTurn(request.user,run.answer)
+          run.finishedRequestId=request.id;run.current=null;run.status="";run.mascot=MascotState.DONE
+          run.replyAt=System.currentTimeMillis();run.activityPosition=run.history.lastIndex
+          run.events=WorkActivity.add(run.events,"Đã tiếp nhận chỉ thị",run.replyAt)
+          persist(run)
+          terminal=TaskNotifications.Kind.CHAT
+          continue
         }
         run.contextHistory=withContext(Dispatchers.IO){db.contextRows(run.owner,request.user,parent)}
         val route=UnifiedRouting.route(request)
@@ -183,7 +222,7 @@ internal object AgentBackground {
         var meterBase=meter.snapshot();var effectiveRoute=route
         val started=SystemClock.elapsedRealtime();var firstText:Long?=null;var outcome="FAILED"
         run.routeLabel=route.label+" · "+request.config.textModel
-        try{withContext(meter){
+        try{withContext(meter+ProviderLane(longWork)){
           currentCoroutineContext().ensureActive()
           var completedVideo:LocalArtifact?=null
           var completedResearch:ResearchJob?=null
@@ -309,7 +348,12 @@ internal object AgentBackground {
                 {state,message->run.mascot=state;run.status=message;publish(run)},
                 {text->run.answer=text;run.mascot=MascotState.WRITE;streamProgress()},
                 {count->run.tokens=count;streamProgress(true)},
-                onTrace={trace->run.graphTrace=trace;publish(run)},catalog=catalog,onLearning={skillOutcomes=it},steering={withContext(Dispatchers.IO){db.additions(run.owner)}})
+                onTrace={trace->run.graphTrace=trace;publish(run)},catalog=catalog,onLearning={skillOutcomes=it},steering={withContext(Dispatchers.IO){db.steeringInputs(run.owner).joinToString("\n"){it.question}}},
+                finalSteering={
+                  val inputs=withContext(Dispatchers.IO){db.steeringInputs(run.owner)}
+                  run.deliveredInputs=inputs.map{it.owner}
+                  inputs.joinToString("\n"){it.question}
+                })
             }
           }else{
             val wantsWeb=request.plain&&(ContextualWeb.requested(request.user)||ContextualWeb.contextual(request.user,run.modelHistory))
@@ -402,6 +446,9 @@ internal object AgentBackground {
           run.finishedRequestId=request.id
           run.current=null;run.mascot=MascotState.DONE
           run.status=""
+          run.replyAt=System.currentTimeMillis();run.activityPosition=run.history.lastIndex
+          val doneLabel="Hoàn thành · "+run.routeLabel+(run.tokens?.let{" · "+it+" token"}?:"")
+          run.events=WorkActivity.add(run.events,doneLabel,run.replyAt)
           persist(run)
           outcome="OK"
           if(skillOutcomes.isNotEmpty())withContext(Dispatchers.IO){
@@ -416,11 +463,7 @@ internal object AgentBackground {
           completedResearch?.let{job->withContext(Dispatchers.IO){try{db.finishResearch(job)}catch(e:CancellationException){throw e}catch(_:Exception){/* completed checkpoint retained */}}}
           terminal=TaskNotifications.Kind.CHAT
           if(request.plain&&memoryRevision>=0){
-            val learned=if(usedWeb)"" else run.answer
-            val job=scope.launch(start=CoroutineStart.LAZY){MemoryEngine.learn(ctx,cfg,request.user,"chat:"+run.owner,memoryRevision,learned)}
-            memoryJobs.add(job)
-            job.invokeOnCompletion{scope.launch{memoryJobs.remove(job)}}
-            job.start()
+            if(run.history.isNotEmpty())enqueueLearning(ctx,db,LearningWork(run.owner,run.history.lastIndex,cfg,memoryRevision,request.acceptedAt,!usedWeb))
           }
           alert(ctx,run,request.id,TaskNotifications.Kind.CHAT)
         }}catch(e:CancellationException){if(outcome!="OK")outcome="STOPPED";throw e}

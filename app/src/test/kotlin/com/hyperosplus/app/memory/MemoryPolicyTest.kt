@@ -72,4 +72,22 @@ class MemoryPolicyTest {
     assertEquals(state,MemoryCodec.decode(MemoryCodec.encode(state)))
   }
 
+  @Test fun olderExtractionCannotReplaceNewerAndTopicsDoNotCollapse(){
+    val recent=entry("Project A","Morphe",time=200)
+    val older=entry("Project A","Morphe",time=100)
+    val other=entry("Project B","Morphe",time=300)
+    val merged=MemoryPolicy.merge(listOf(recent),listOf(older,other))
+    assertEquals(2,merged.size)
+    assertEquals(200L,merged.single{it.topic=="Project A"}.updatedAt)
+  }
+  @Test fun indexedLexicalCandidatesMatchFullRanking(){
+    val notes=(1..200).map{entry("Topic "+it,"Morphe setting "+it,time=it.toLong())}+
+      entry("Unrelated","Hà Nội",MemoryKind.PERSONAL)
+    val state=MemoryState(enabled=true,entries=notes)
+    val index=MemorySearchIndex(state)
+    val q="Morphe setting 123"
+    assertEquals(MemoryPolicy.retrieve(notes,q),MemoryPolicy.retrieve(index.candidates(q,null),q))
+    assertTrue(index.candidates("kháng sinh",null).isEmpty())
+    assertFalse(MemoryPolicy.retrieve(notes,"kháng sinh").any{it.kind==MemoryKind.PERSONAL})
+  }
 }

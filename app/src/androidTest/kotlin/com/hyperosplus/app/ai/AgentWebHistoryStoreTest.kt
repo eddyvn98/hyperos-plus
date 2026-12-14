@@ -137,7 +137,7 @@ class AgentWebHistoryStoreTest {
       val vector="01".repeat(128)
       reader.saveSemantic(ns,listOf(candidate to vector)){true}
       assertTrue(reader.hasSemantic(ns,"current"))
-      assertFalse(reader.hasSemantic(ns,owner))
+      assertTrue(reader.hasSemantic(ns,owner))
       assertTrue(reader.semanticContext(ns,"current",vector,"cycle").contains("bicycle"))
       reader.upsert(original.copy(turns=listOf(ChatTurn("New question","New answer"))))
       assertFalse(reader.hasSemantic(ns,"current"))
@@ -194,5 +194,64 @@ class AgentWebHistoryStoreTest {
       store.remove("long-history")
       assertTrue(store.continuousDigest("Morphe").isBlank())
     }finally{store.close()}
+  }
+  @Test fun steeringReceiptOnlyCommitsWithParentAnswerAndPreservesOrdinaryFollowup()=runBlocking{
+    val store=AgentWebHistoryStore(context)
+    try{
+      val root=ContinuousTimeline.owner()
+      val parent=AgentWebConversation(id=root,activeUser="U46")
+      val task=TaskCheckpoint("parent-task",root,"U46","graph","running","qwen4-max",AiPolicy.DEFAULT_ENDPOINT,false)
+      store.saveRuntime(parent,false,listOf(task),null)
+      val child=ContinuousTimeline.owner()
+      val childTask=TaskCheckpoint("steer-task",child,"Nhớ bộ nhớ","chat","queued","qwen4-max",AiPolicy.DEFAULT_ENDPOINT,false)
+      store.saveRuntime(AgentWebConversation(id=child,activeUser=childTask.question),false,listOf(childTask),null,root,steer=true)
+      val follow=ContinuousTimeline.owner()
+      val followTask=childTask.copy(id="follow-task",owner=follow,question="Chi phí bao nhiêu?")
+      store.saveRuntime(AgentWebConversation(id=follow,activeUser=followTask.question),false,listOf(followTask),null,root)
+      assertEquals(listOf(child),store.steeringInputs(root).map{it.owner})
+      store.saveRuntime(parent,true,listOf(task),null,deliveredInputs=listOf(child))
+      assertFalse(store.steeringDelivered(child))
+      val finished=parent.copy(activeAnswer="Kết quả",turns=listOf(ChatTurn("U46","Kết quả")))
+      val events=listOf(WorkEvent(1,"Done"))
+      store.saveRuntime(finished,false,emptyList(),task.id,deliveredInputs=listOf(child,follow),activityPosition=0,events=events)
+      assertTrue(store.steeringDelivered(child))
+      assertFalse(store.steeringDelivered(follow))
+      assertEquals(events,store.workActivity(root,0))
+      assertTrue(store.steeringInputs(root).isEmpty())
+      assertTrue(store.taskJournal().any{it.id==childTask.id})
+      store.remove(root)
+      assertTrue(store.workActivity(root,0).isEmpty())
+    }finally{store.close()}
+  }
+  @Test fun indexedTimelineMigratesV9AndKeepsPendingAfterTurnChanges()=runBlocking{
+    val writer=AgentWebHistoryStore(context)
+    val owner="old-v9"
+    val original=AgentWebConversation(id=owner,updatedAt=100,turns=listOf(ChatTurn("A","B")),activeUser="C",activeAnswer="")
+    try{writer.upsert(original)}finally{writer.close()}
+    android.database.sqlite.SQLiteDatabase.openDatabase(context.getDatabasePath("agent_sessions.db").path,null,
+      android.database.sqlite.SQLiteDatabase.OPEN_READWRITE).use{database->
+      for(trigger in listOf("timeline_session_insert","timeline_session_update","timeline_key_insert","timeline_key_delete"))database.execSQL("DROP TRIGGER IF EXISTS "+trigger)
+      database.execSQL("DROP TABLE timeline_keys")
+      database.execSQL("DROP TABLE work_activity")
+      database.execSQL("DROP TABLE work_links")
+      database.execSQL("CREATE TABLE work_links(owner TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,parent TEXT NOT NULL,question TEXT NOT NULL,created INTEGER NOT NULL)")
+      database.execSQL("CREATE INDEX work_links_parent ON work_links(parent,created)")
+      database.version=9
+    }
+    val reader=AgentWebHistoryStore(context)
+    try{
+      val rows=reader.timelinePage()
+      assertEquals(2,rows.size)
+      assertEquals("C",rows.last().user)
+      assertFalse(rows.last().complete)
+      reader.upsert(original.copy(turns=listOf(ChatTurn("A2","B2"),ChatTurn("X","Y"))))
+      val updated=reader.timelinePage()
+      assertEquals(3,updated.size)
+      assertEquals("C",updated.last().user)
+      assertEquals(2,updated.last().position)
+      assertFalse(updated.last().complete)
+      reader.remove(owner)
+      assertTrue(reader.timelinePage().isEmpty())
+    }finally{reader.close()}
   }
 }

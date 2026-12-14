@@ -55,6 +55,8 @@ internal object DashScopeClient {
 
   /** SSE response, no automatic retry (avoids duplicate billing). */
   fun streamChat(config: AiConfig, prompt: String, image: ByteArray?, history: List<ChatTurn>, system: String,digest:SessionDigest=SessionDigest()): Flow<StreamUpdate> = flow {
+    val lease=ProviderGate.acquire()
+    try{
     val endpoint = AiPolicy.endpoint(config.endpoint) ?: throw AiFailure("Endpoint không hợp lệ.")
     val model = if (image == null) config.textModel else config.visionModel
     require(AiPolicy.validKey(config.key) && AiPolicy.validModel(model))
@@ -76,6 +78,7 @@ internal object DashScopeClient {
       connection.setFixedLengthStreamingMode(bytes.size)
       connection.outputStream.use { it.write(bytes) }
       val status = connection.responseCode
+      ProviderGate.httpStatus(status)
       if (status !in 200..299) throw AiFailure("DashScope HTTP $status. Kiểm tra model, key hoặc quota.")
       var done = false
       var length = 0
@@ -94,16 +97,17 @@ internal object DashScopeClient {
       }
       if (!done || length == 0) throw AiFailure("Phản hồi streaming chưa hoàn tất; kết quả có thể thiếu.")
     } finally { meter?.finish(usage);connection.disconnect() }
+    }finally{lease.close()}
   }.flowOn(Dispatchers.IO)
 
   /** Dedicated extraction request, non-thinking and no previous chat or memory. */
   suspend fun memoryExtract(config: AiConfig,prompt:String,system:String):AiReply =
     request(config,"qwen-plus",chatMessages(prompt,null,emptyList(),system),
-      JSONObject().put("max_tokens",1800).put("enable_thinking",false))
+      JSONObject().put("max_tokens",1800).put("enable_thinking",false),auxiliary=true)
 
   /** Official Singapore embedding endpoint. No arbitrary destination, no redirect, no retry. */
   suspend fun memoryEmbeddings(config: AiConfig, inputs:List<String>): List<String> =
-    GraphMeter.track({result:Pair<List<String>,Int?>->result.second}) { runInterruptible(Dispatchers.IO) {
+    ProviderGate.call(auxiliary=true){GraphMeter.track({result:Pair<List<String>,Int?>->result.second}) { runInterruptible(Dispatchers.IO) {
       require(inputs.size in 1..10 && inputs.all { it.length in 1..6000 })
       val chatUrl=AiPolicy.endpoint(config.endpoint) ?: throw AiFailure("Endpoint không hợp lệ.")
       require(AiPolicy.validKey(config.key))
@@ -120,7 +124,9 @@ internal object DashScopeClient {
         connection.setRequestProperty("Content-Type","application/json")
         connection.setFixedLengthStreamingMode(bytes.size)
         connection.outputStream.use { it.write(bytes) }
-        if(connection.responseCode !in 200..299) throw AiFailure("Embedding không khả dụng.")
+        val status=connection.responseCode
+        ProviderGate.httpStatus(status)
+        if(status !in 200..299) throw AiFailure("Embedding không khả dụng.")
         val result=connection.inputStream.use { readBounded(it,256_000) }
         val json=JSONObject(result.toString(Charsets.UTF_8))
         val data=json.getJSONArray("data")
@@ -135,7 +141,7 @@ internal object DashScopeClient {
         }
         inputs.indices.map { output.getValue(it) } to json.optJSONObject("usage")?.optInt("total_tokens",-1)?.takeIf{it>=0}
       } finally { connection.disconnect() }
-    } }.first
+    } }.first}
 
   suspend fun transcribe(config: AiConfig, wav: ByteArray): AiReply {
     require(wav.size in 45..1_000_000)
@@ -148,8 +154,8 @@ internal object DashScopeClient {
 
   private fun message(role: String, text: String) = JSONObject().put("role", role).put("content", text)
 
-  private suspend fun request(config: AiConfig, model: String, messages: JSONArray, extra: JSONObject): AiReply =
-    GraphMeter.track({reply:AiReply->reply.tokens}) { runInterruptible(Dispatchers.IO) {
+  private suspend fun request(config: AiConfig, model: String, messages: JSONArray, extra: JSONObject,auxiliary:Boolean=false): AiReply =
+    ProviderGate.call(auxiliary){GraphMeter.track({reply:AiReply->reply.tokens}) { runInterruptible(Dispatchers.IO) {
       val endpoint = AiPolicy.endpoint(config.endpoint) ?: throw AiFailure("Endpoint Singapore không hợp lệ.")
       if (!AiPolicy.validKey(config.key) || !AiPolicy.validModel(model)) throw AiFailure("Kiểm tra API key và model.")
       val body = JSONObject().put("model", model).put("messages", messages).put("stream", false)
@@ -167,6 +173,7 @@ internal object DashScopeClient {
         connection.setFixedLengthStreamingMode(bytes.size)
         connection.outputStream.use { it.write(bytes) }
         val status = connection.responseCode
+        ProviderGate.httpStatus(status)
         if (status !in 200..299) throw AiFailure(when (status) {
           401, 403 -> "DashScope từ chối API key/quyền model. Kiểm tra region."
           429 -> "Giới hạn tốc độ hoặc quota DashScope."
@@ -186,7 +193,7 @@ internal object DashScopeClient {
       } finally {
         connection.disconnect()
       }
-    } }
+    } }}
 
   fun readBounded(input: InputStream, limit: Int): ByteArray {
     val out = ByteArrayOutputStream()

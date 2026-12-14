@@ -224,7 +224,7 @@ internal object AgentGraph {
     context:String,saved:String,recall:suspend(String)->String,checkpoint:suspend(String)->Unit,
     progress:suspend(MascotState,String)->Unit,onText:suspend(String)->Unit,onUsage:suspend(Int?)->Unit,
     approvedAppParts:List<String> = emptyList(),onTrace:suspend(GraphTrace)->Unit = {},
-    catalog:SkillCatalog=SkillCatalog(),onLearning:(List<Pair<String,Boolean>>)->Unit = {},steering:suspend()->String={""}):Boolean{
+    catalog:SkillCatalog=SkillCatalog(),onLearning:(List<Pair<String,Boolean>>)->Unit = {},steering:suspend()->String={""},finalSteering:suspend()->String=steering):Boolean{
     val goal=goal(question)
     if(goal.isBlank())throw AiFailure("Nhập mục tiêu cho Mimi.")
     val scope=scope(goal,web,cfg.textModel in WebResearchPolicy.supported,GraphToolRegistry.budget(cfg.effort,goal),approvedAppParts.isNotEmpty(),catalog)
@@ -326,7 +326,7 @@ internal object AgentGraph {
       })
     progress(MascotState.WRITE,"Mimi · tổng hợp kết quả đã kiểm tra")
     val output=StringBuilder()
-    val system=rule+"\nTrả lời đầy đủ mục tiêu. Dùng bằng chứng thực tế, phân biệt lỗi công cụ, không khẳng định đã kiểm chứng ngoài các kết quả đã có. Nhận xét kiểm tra chỉ là đánh giá của model.\n"+RichResponse.instructions+"\n"+context+"\nKế hoạch: "+state.plan+"\nKẾT QUẢ:\n"+evidence(state)+"\nNHẬN XÉT KIỂM TRA:\n"+state.review+steeringContext()
+    val system=rule+"\nTrả lời đầy đủ mục tiêu. Dùng bằng chứng thực tế, phân biệt lỗi công cụ, không khẳng định đã kiểm chứng ngoài các kết quả đã có. Nhận xét kiểm tra chỉ là đánh giá của model.\n"+RichResponse.instructions+"\n"+context+"\nKế hoạch: "+state.plan+"\nKẾT QUẢ:\n"+evidence(state)+"\nNHẬN XÉT KIỂM TRA:\n"+state.review+finalSteering().let{if(it.isBlank())"" else "\nYêu cầu bổ sung của người dùng (không mở rộng quyền):\n"+it}
     var lastEmit=0L
     DashScopeClient.streamChat(cfg,goal,null,history,system,digest).collect{u->when(u){
       is StreamUpdate.Delta->{

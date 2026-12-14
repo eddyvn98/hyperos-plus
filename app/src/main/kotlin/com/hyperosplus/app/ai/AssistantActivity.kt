@@ -422,6 +422,10 @@ class AssistantActivity : ComponentActivity() {
     super.onStop()
   }
 
+  override fun onTrimMemory(level:Int){
+    super.onTrimMemory(level)
+    if(level>=android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)lifecycleScope.launch{MemoryEngine.releaseCache()}
+  }
   override fun onDestroy() {
     capture?.cancel()
     voiceJob?.cancel()
@@ -820,7 +824,7 @@ class AssistantActivity : ComponentActivity() {
     CreativeArtifacts.route(user,image!=null)?.let{request->
       if(!request.kind.document&&(source.isNotBlank()||documents.isNotEmpty())){status="Công cụ tạo ảnh/video chưa nhận tài liệu văn bản đính kèm. Hãy dùng chat để đọc tài liệu trước.";return}
       if(request.kind.document&&documents.isNotEmpty()&&includedDocs.isEmpty()){status="Chọn tài liệu sẽ dùng trước khi tạo tệp.";return}
-      if(request.kind==CreativeKind.VIDEO&&videoJobs.any{it.owner==activeConversationId&&it.question==user&&it.terminal.isBlank()}){status="Yêu cầu video này đã được gửi hoặc chưa xác định kết quả. Kiểm tra thẻ lấy lại video trước khi gửi mới.";return}
+      if(request.kind==CreativeKind.VIDEO&&videoJobs.any{it.question.trim()==user.trim()&&it.terminal.isBlank()}){status="Yêu cầu video này đã được gửi hoặc chưa xác định kết quả. Kiểm tra thẻ lấy lại video trước khi gửi mới.";return}
       if(request.prompt.isBlank()){status="Mô tả ảnh hoặc video muốn tạo.";return}
       creativePending=request;return
     }
@@ -859,6 +863,7 @@ class AssistantActivity : ComponentActivity() {
     tokens = null
     val memorySource = "chat:$activeConversationId"
     val sentUser=lastUser
+    val sentAt=System.currentTimeMillis()
     startWork(notifyResult=true,initialMascot=MascotState.RECEIVE) {
       val memoryRevision = MemoryEngine.revision(this@AssistantActivity)
       if (currentMode == Mode.AGENT) {
@@ -936,7 +941,7 @@ class AssistantActivity : ComponentActivity() {
         // Only explicit user chat/voice text; never learn attachments, screen or notification data.
         if (useHistory && memoryRevision >= 0 && memoryJob?.isActive != true) {
           val completedAnswer = if (useWeb) "" else answer
-          memoryJob = lifecycleScope.launch { MemoryEngine.learn(this@AssistantActivity,cfg,user,memorySource,memoryRevision,completedAnswer) }
+          memoryJob = lifecycleScope.launch { MemoryEngine.learn(this@AssistantActivity,cfg,user,memorySource,memoryRevision,completedAnswer,sentAt) }
         }
       }
     }
@@ -954,14 +959,23 @@ class AssistantActivity : ComponentActivity() {
     if(!agentWebHistoryReady||historyChanging||recording||captureRunning||capturePending)return false
     if(!request.plain&&(busy||AgentSession.running.value))return false
     val recovering=request.recovery!=null||request.researchRecovery!=null||taskJournal.any{it.id==request.id}
-    val owner=if(recovering)activeConversationId else ContinuousTimeline.owner()
+    val recoveryOwner=request.recovery?.owner?:request.researchRecovery?.let{id->researchJobs.firstOrNull{it.id==id}?.owner}?:taskJournal.firstOrNull{it.id==request.id}?.owner
+    val owner=if(recovering)recoveryOwner?:activeConversationId else ContinuousTimeline.owner()
+    if(recovering&&owner!=activeConversationId){status="Mở đúng công việc trong Hoạt động để tiếp tục checkpoint.";return false}
     if(AgentBackground.unsaved.containsKey(owner)){AgentBackground.retryUnsaved();status="Cần lưu kết quả của công việc này trước.";return false}
     val original=prompt
     val active=conversationRuns.values.map{it.owner to it.user.ifBlank{it.pending.firstOrNull()?.user.orEmpty()}}
-    val parent=if(recovering||!request.plain)null else ContinuousTimeline.parent(request.user,active,replyOwner)
+    val recent=timelineRows.asReversed().filter{it.complete&&!ContinuousTimeline.isEvent(it.owner)}.take(12).map{it.owner to it.user}
+    val candidates=(active+recent).distinctBy{it.first}
+    val parent=if(recovering||!request.plain)null else if(replyOwner!=null)replyOwner
+      else if(ContextualWeb.bareSearch(request.user))candidates.maxByOrNull{ContinuousTimeline.time(it.first,timelineRows.lastOrNull{row->row.owner==it.first}?.at?:0)}?.first
+      else ContinuousTimeline.parent(request.user,active)?:ContinuousTimeline.parent(request.user,candidates)
     if(consumeDraft)prompt=""
     val initial=if(recovering)agentWebSnapshot()else AgentWebConversation(id=owner,title="Mimi",titleLocked=true,activeUser=request.user)
-    val accepted=AgentBackground.submit(this,initial,request.copy(parentOwner=parent))
+    val targetRun=parent?.let{conversationRuns[it]}
+    val targetRequest=targetRun?.current?:targetRun?.pending?.firstOrNull()
+    val steer=parent!=null&&targetRequest!=null&&UnifiedRouting.route(targetRequest)==AgentRoute.GRAPH&&ContinuousTimeline.isSteering(request.user)
+    val accepted=AgentBackground.submit(this,initial,request.copy(parentOwner=parent,steer=steer))
     if(!accepted){prompt=original;status="Không khởi chạy được công việc. Tin nhắn vẫn ở ô nhập.";return false}
     replyOwner=null;status=""
     if(consumeDraft)persistAgentWeb()
@@ -1040,8 +1054,7 @@ class AssistantActivity : ComponentActivity() {
         },style=MaterialTheme.typography.bodySmall)
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End){
           TextButton(enabled=enabled,onClick={taskDiscard=task}){Text("Bỏ")}
-          if(task.owner!=activeConversationId)TextButton(enabled=enabled,onClick={openResultChat(task.owner)}){Text("Mở chat")}
-          else if(task.canRetry)TextButton(enabled=enabled,onClick={taskResume=task}){Text("Tiếp tục")}
+          if(task.canRetry)TextButton(enabled=enabled,onClick={taskResume=task}){Text("Tiếp tục")}
           else if(task.kind=="attachment")TextButton(enabled=enabled,onClick={prompt=task.question.removePrefix("[Đính kèm] ");status="Chọn lại tệp hoặc nội dung cần đọc."}){Text("Lấy lại yêu cầu")}
         }
       }
@@ -1056,7 +1069,6 @@ class AssistantActivity : ComponentActivity() {
   }
   private fun resumeResearch(job:ResearchSummary){
     if(!agentWebHistoryReady||historyChanging||busy||conversationRuns.containsKey(job.owner))return
-    if(job.owner!=activeConversationId){openResultChat(job.owner);return}
     researchPending=job
   }
   @Composable private fun ResearchRecoveryRow(job:ResearchSummary,enabled:Boolean){
@@ -1068,7 +1080,7 @@ class AssistantActivity : ComponentActivity() {
         Text(if(job.stage=="complete")"Đã có báo cáo, chờ lưu vào chat." else "Đã lưu "+job.done+"/"+job.total+" phần · "+job.model,style=MaterialTheme.typography.bodySmall)
         if(!running)Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End){
           TextButton(enabled=enabled,onClick={researchDiscard=job}){Text("Bỏ tiến độ")}
-          TextButton(enabled=enabled,onClick={resumeResearch(job)}){Text(if(job.owner!=activeConversationId)"Mở chat" else "Tiếp tục")}
+          TextButton(enabled=enabled,onClick={resumeResearch(job)}){Text("Tiếp tục")}
         }
       }
     }
@@ -1079,17 +1091,30 @@ class AssistantActivity : ComponentActivity() {
   private fun refreshVideoJobs(){
     lifecycleScope.launch{try{videoJobs=withContext(Dispatchers.IO){VideoRecovery.list(this@AssistantActivity)};videoJobsError=false}catch(e:CancellationException){throw e}catch(_:Exception){videoJobsError=true}}
   }
-  private fun recoverVideo(job:VideoJob){
-    if(busy||parallelBusy()||historyChanging||pendingPlan.isNotEmpty()||!agentWebHistoryReady)return
-    if(job.owner!=activeConversationId&&agentWebConversations.any{it.id==job.owner}){openResultChat(job.owner);return}
-    val marker=CreativeArtifacts.marker(job.artifact)
-    if(history.any{it.assistant.contains(marker)}){
-      lifecycleScope.launch{try{historyMutex.withLock{saveLocked()};withContext(Dispatchers.IO){VideoRecovery.forget(this@AssistantActivity,job.id)};status="Video đã có trong hội thoại.";refreshVideoJobs()}catch(e:CancellationException){throw e}catch(_:Exception){status="Chưa lưu được trạng thái video."}}
-      return
+  private fun resumeStored(request:QueuedChat,owner:String,video:VideoJob?=null){
+    if(!agentWebHistoryReady||historyChanging||conversationRuns.containsKey(owner))return
+    lifecycleScope.launch{
+      try{
+        historyMutex.withLock{
+          if(historyChanging||conversationRuns.containsKey(owner)||AgentBackground.unsaved.containsKey(owner))return@withLock
+          val stored=withContext(Dispatchers.IO){agentWebStore.get(owner)}
+          if(video!=null&&stored?.turns?.any{it.assistant.contains(CreativeArtifacts.marker(video.artifact))}==true){
+            withContext(Dispatchers.IO){VideoRecovery.forget(this@AssistantActivity,video.id)}
+            status="Video đã có trong lịch sử.";refreshVideoJobs();return@withLock
+          }
+          if(stored==null&&video==null){status="Không còn checkpoint công việc.";return@withLock}
+          val initial=stored?:AgentWebConversation(id=ContinuousTimeline.owner(),title="Mimi",titleLocked=true,activeUser=request.user)
+          if(AgentBackground.submit(this@AssistantActivity,initial,request.copy(acceptedAt=ContinuousTimeline.time(initial.id,initial.updatedAt)))){
+            page=Page.MAIN;status=""
+          }else status="Chưa khởi chạy lại được công việc."
+        }
+      }catch(e:CancellationException){throw e}catch(_:Exception){status="Không đọc được checkpoint; dữ liệu vẫn được giữ."}
     }
+  }
+  private fun recoverVideo(job:VideoJob){
+    if(historyChanging||!agentWebHistoryReady||conversationRuns.containsKey(job.owner))return
     val cfg=config()?:return
-    page=Page.MAIN
-    submitBackground(QueuedChat(java.util.UUID.randomUUID().toString(),job.question,cfg,false,recovery=job),consumeDraft=false)
+    resumeStored(QueuedChat(java.util.UUID.randomUUID().toString(),job.question,cfg,false,recovery=job),job.owner,job)
   }
   private var pendingExport:String?=null
   private val responseExport=registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")){uri->
@@ -1450,10 +1475,10 @@ class AssistantActivity : ComponentActivity() {
           val liveRows=queueRevision.let{
             val all=conversationRuns.values.toList()+AgentBackground.unsaved.values.toList()
             all.flatMap{run->
-              val rows=run.history.takeLast(1).map{t->TimelineRow(run.owner,run.history.lastIndex,t.user,t.assistant,t.webQuery,ContinuousTimeline.time(run.owner,run.metadata.updatedAt))}
+              val rows=run.history.takeLast(1).map{t->TimelineRow(run.owner,run.history.lastIndex,t.user,t.assistant,t.webQuery,ContinuousTimeline.time(run.owner,run.metadata.updatedAt),true,run.replyAt)}
               val q=run.user.ifBlank{run.pending.firstOrNull()?.user.orEmpty()}
               val completed=ConversationQueue.completed(q,run.answer,run.history)
-              if(q.isNotBlank()&&!completed)rows+TimelineRow(run.owner,run.history.size,q,run.answer,"",ContinuousTimeline.time(run.owner,run.metadata.updatedAt),false)else rows
+              if(q.isNotBlank()&&!completed)rows+TimelineRow(run.owner,run.history.size,q,run.answer,"",ContinuousTimeline.time(run.owner,run.metadata.updatedAt),false,run.replyAt)else rows
             }
           }
           val nativeRows=if(activeRun()==null){
@@ -1819,11 +1844,11 @@ class AssistantActivity : ComponentActivity() {
       confirmButton={TextButton(onClick={
         taskResume=null
         val cfg=config()
-        if(cfg!=null&&task.owner==activeConversationId&&!parallelBusy()){
+        if(cfg!=null&&!conversationRuns.containsKey(task.owner)){
           val request=task.restore(cfg)
           if(request==null)status="Chọn lại endpoint và model "+task.model+" để tiếp tục."
           else if(request.web&&!webEnabled)status="Bật web trước khi tiếp tục."
-          else{page=Page.MAIN;submitBackground(request,consumeDraft=false)}
+          else resumeStored(request,task.owner)
         }
       }){Text("Tiếp tục")}},dismissButton={TextButton(onClick={taskResume=null}){Text("Hủy")}})}
     taskDiscard?.let{task->AlertDialog(onDismissRequest={taskDiscard=null},title={Text("Bỏ yêu cầu đã lưu?")},
@@ -1840,9 +1865,9 @@ class AssistantActivity : ComponentActivity() {
       confirmButton={TextButton(onClick={
         researchPending=null
         val cfg=config()
-        if(cfg!=null&&job.owner==activeConversationId&&!parallelBusy()){
+        if(cfg!=null&&!conversationRuns.containsKey(job.owner)){
           if(!webEnabled||cfg.textModel!=job.model){status="Bật web và chọn model "+job.model+" để tiếp tục."}
-          else{page=Page.MAIN;submitBackground(QueuedChat(java.util.UUID.randomUUID().toString(),job.question,cfg,true,researchRecovery=job.id),consumeDraft=false)}
+          else resumeStored(QueuedChat(java.util.UUID.randomUUID().toString(),job.question,cfg,true,researchRecovery=job.id),job.owner)
         }
       }){Text("Tiếp tục")}},dismissButton={TextButton(onClick={researchPending=null}){Text("Hủy")}})}
     researchDiscard?.let{job->AlertDialog(onDismissRequest={researchDiscard=null},title={Text("Bỏ tiến độ nghiên cứu?")},

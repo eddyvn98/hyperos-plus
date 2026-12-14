@@ -24,31 +24,58 @@ internal object ContinuousTimeline{
   fun matches(row:TimelineRow,query:String)=query.isBlank()||row.user.contains(query,true)||row.answer.contains(query,true)
   fun merge(vararg groups:List<TimelineRow>):List<TimelineRow>{
     val items=linkedMapOf<String,TimelineRow>()
-    for(group in groups)for(row in group)items[row.key]=row
+    for(group in groups)for(row in group){
+      val old=items[row.key]
+      if(old==null||!old.complete||row.complete){
+        items[row.key]=if(old?.complete==true&&row.complete)row.copy(answeredAt=maxOf(old.answeredAt,row.answeredAt))else row
+      }
+    }
     return items.values.sortedWith(compareBy<TimelineRow>{it.at}.thenBy{it.owner}.thenBy{it.position})
   }
-  fun contextual(rows:List<TimelineRow>,query:String,parent:String?=null):List<ChatTurn>{
+  fun messages(rows:List<TimelineRow>):List<TimelineMessage>{
+    val result=mutableListOf<TimelineMessage>()
+    for(row in rows){
+      if(!isEvent(row.owner))result.add(TimelineMessage(row,false,row.at))
+      result.add(TimelineMessage(row,true,maxOf(row.at,row.answeredAt)))
+    }
+    val ordered=result.sortedWith(compareBy<TimelineMessage>{it.at}.thenBy{it.row.owner}.thenBy{it.row.position}.thenBy{it.assistant})
+    return ordered.mapIndexed{i,message->
+      val prior=ordered.getOrNull(i-1)
+      message.copy(showReference=message.assistant&&!isEvent(message.row.owner)&&(prior==null||prior.assistant||prior.row.key!=message.row.key))
+    }
+  }
+  fun contextual(rows:List<TimelineRow>,query:String,parent:String?=null,linkedOwners:Set<String> = emptySet()):List<ChatTurn>{
     val safe=rows.filter{it.complete&&it.answer.isNotBlank()&&!it.user.startsWith("[Đính kèm]")&&SessionRecall.searchable(it.turn())}
     val keys=SessionRecall.terms(query)
-    val recent=safe.takeLast(if(parent==null)12 else 3)
-    val related=safe.filter{row->
-      val words=SessionRecall.terms(row.user)
-      words.intersect(keys).size>=minOf(2,keys.size).coerceAtLeast(1)||row.owner==parent
-    }.takeLast(32)
+    val recent=safe.takeLast(if(parent==null&&keys.isEmpty())12 else if(parent==null)6 else 3)
+    val related=safe.map{row->
+      val user=SessionRecall.terms(row.user).intersect(keys).size
+      val answer=SessionRecall.terms(row.answer).intersect(keys).size
+      row to (user*3+answer)
+    }.filter{it.second>0}.sortedWith(compareByDescending<Pair<TimelineRow,Int>>{it.second}.thenByDescending{it.first.at}).take(32).map{it.first}
+    val linked=safe.filter{it.owner in linkedOwners&&it.owner!=parent}.takeLast(24)
     val parentTurns=safe.filter{it.owner==parent}.takeLast(6)
-    val selected=merge(related,recent).filter{it.owner!=parent}
+    val selected=merge(related,recent,linked).filter{it.owner!=parent}
     return (selected+parentTurns).map{it.turn()}
   }
   private val continuation=Regex("\\b(nho|bo sung|them|sua lai|cap nhat|tiep tuc|tra cuu lai|kiem tra lai)\\b|^(con|vay|the|search web|sao ko search|sao khong search)\\b")
   private val fragment=Regex("^(?:di |ve |ngay |thu |hai nguoi|mot nguoi|\\d+ nguoi|uu tien |ngan sach |chi phi |khong can |dung )")
   private val travel=Regex("\\b(ve may bay|chuyen bay|du lich|khach san|vietjet|vietnam airlines|ha noi)\\b")
   private val namedWork=Regex("^(?:u\\d{1,5}|[a-z][a-z0-9_-]*\\d[a-z0-9_-]*)$")
+  private val modifier=Regex("\\b(nho|bo sung|them|sua lai|cap nhat|uu tien|giu nguyen|khong can|dung)\\b")
+  fun isSteering(query:String):Boolean{
+    val q=SessionRecall.normalize(query).trim()
+    return query.length<=1500&&!q.endsWith("?")&&modifier.containsMatchIn(q)&&
+      !ContextualWeb.explicit(query)&&!Regex("^(hoi|tim|nghien cuu|so sanh|phan tich|kiem tra)\\b").containsMatchIn(q)&&
+      com.hyperosplus.app.memory.MemoryPolicy.safe(query)
+  }
   fun parent(query:String,active:List<Pair<String,String>>,explicit:String?=null):String?{
     explicit?.let{return it}
     val normalized=SessionRecall.normalize(query).trim()
     val keys=SessionRecall.terms(query)
-    if(active.size==1&&fragment.containsMatchIn(normalized)&&query.length<=100){
-      val candidate=active.single()
+    val travelRuns=active.filter{travel.containsMatchIn(SessionRecall.normalize(it.second))}
+    if(travelRuns.size==1&&fragment.containsMatchIn(normalized)&&query.length<=100){
+      val candidate=travelRuns.single()
       val created=time(candidate.first,0)
       if(created>0&&System.currentTimeMillis()-created in 0L..60_000L&&travel.containsMatchIn(SessionRecall.normalize(candidate.second)))return candidate.first
     }
@@ -61,11 +88,16 @@ internal object ContinuousTimeline{
     val first=ranked.firstOrNull()?:return null
     if(first.second>=2&&first.second>(ranked.getOrNull(1)?.second?:0))return first.first
     if(active.size==1&&ContextualWeb.bareSearch(query))return first.first
+    if(active.size==1&&isSteering(query)&&normalized.startsWith("nho ")&&keys.intersect(SessionRecall.terms(active.single().second)).isNotEmpty())return first.first
     return null
   }
 }
 internal data class TimelineRow(val owner:String,val position:Int,val user:String,val answer:String,
-  val webQuery:String="",val at:Long=0,val complete:Boolean=true){
+  val webQuery:String="",val at:Long=0,val complete:Boolean=true,val answeredAt:Long=at){
   val key get()=owner+":"+position
   fun turn()=ChatTurn(user,answer,webQuery)
+}
+
+internal data class TimelineMessage(val row:TimelineRow,val assistant:Boolean,val at:Long,val showReference:Boolean=false){
+  val key get()=row.key+(if(assistant)":reply" else ":user")
 }

@@ -32,7 +32,7 @@ internal object MemoryPolicy {
   fun normalize(value: String): String = Normalizer.normalize(value.lowercase(Locale.ROOT), Normalizer.Form.NFD)
     .replace(Regex("\\p{M}+"), "").replace('đ','d').replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
   private val stop = setOf("toi","ban","cua","cho","mot","nhung","cac","voi","nay","la","va","the","how","the","and","for","that","this","what","can","you")
-  private fun words(value: String) = normalize(value).split(' ').filter { it.length >= 2 && it !in stop }.toSet()
+  internal fun words(value: String) = normalize(value).split(' ').filter { it.length >= 2 && it !in stop }.toSet()
   fun valid(entry: MemoryEntry): Boolean =
     entry.id.length in 1..64 && entry.topic.length in 1..80 && entry.text.length in 1..600 &&
       entry.evidence.length <= 600 && entry.source.length in 1..100 &&
@@ -70,16 +70,16 @@ internal object MemoryPolicy {
   fun merge(old: List<MemoryEntry>, incoming: List<MemoryEntry>): List<MemoryEntry> {
     // Preserve distinct statements, including older versions, rather than overwriting a whole topic.
     val result=old.associateByTo(linkedMapOf()){it.id}
-    val exact=old.associateByTo(mutableMapOf()){it.kind to normalize(it.text)}
+    val exact=old.associateByTo(mutableMapOf()){Triple(it.kind,normalize(it.topic),normalize(it.text))}
     val trustedByTopic=old.filter{it.manual||!it.source.startsWith("ai:")}.groupBy{it.kind to normalize(it.topic)}
     for(item in incoming.filter(::valid)){
-      val key=item.kind to normalize(item.text)
+      val key=Triple(item.kind,normalize(item.topic),normalize(item.text))
       val topic=item.kind to normalize(item.topic)
       val same=exact[key]
       val existing=trustedByTopic[topic].orEmpty()
       if(same!=null){
         if((!same.manual||item.manual)&&(!item.source.startsWith("ai:")||same.source.startsWith("ai:"))&&item.updatedAt>=same.updatedAt){
-          val replacement=item.copy(id=same.id)
+          val replacement=item.copy(id=same.id,vector=item.vector?:same.vector)
           result[same.id]=replacement
           exact[key]=replacement
         }
@@ -93,20 +93,22 @@ internal object MemoryPolicy {
     return result.values.sortedWith(compareByDescending<MemoryEntry>{it.manual}.thenByDescending{it.updatedAt})
   }
 
+  internal fun taskQuery(query:String)=Regex("(?i)(việc|công việc|tiến độ|deadline|task|pending|lịch|nhắc|kế hoạch)").containsMatchIn(query)
+  internal fun profileQuery(query:String)=Regex("(?i)(sở thích|thói quen|về tôi|about me|preference|thiết bị của tôi|nhớ gì về tôi)").containsMatchIn(query)
   fun retrieve(entries: List<MemoryEntry>, query: String, vector: String? = null): List<MemoryEntry> {
-    val terms = words(query.take(MAX_INPUT))
-    val tasks = Regex("(?i)(việc|công việc|tiến độ|deadline|task|pending|lịch|nhắc|kế hoạch)").containsMatchIn(query)
-    val profile = Regex("(?i)(nhớ|biết|sở thích|thói quen|về tôi|about me|remember|preference)").containsMatchIn(query)
+    val terms=words(query.take(MAX_INPUT))
+    val tasks=taskQuery(query)
+    val profile=profileQuery(query)
     return entries.filter(::valid).map { entry ->
       val topicHits = words(entry.topic).intersect(terms).size
       val hits = words(entry.text).intersect(terms).size
-      val score = 4 * topicHits + 2 * hits + (if (entry.kind == MemoryKind.PERSONAL || entry.kind == MemoryKind.DEVICE) 1 else 0) +
-        (if (profile && entry.kind == MemoryKind.PERSONAL) 4 else 0) +
+      val score = 4 * topicHits + 2 * hits +
+        (if (profile && entry.kind in setOf(MemoryKind.PERSONAL,MemoryKind.DEVICE)) 4 else 0) +
         (if (tasks && entry.kind in setOf(MemoryKind.TASK,MemoryKind.EPISODE)) 3 else 0)
       val similarity = if (vector != null && entry.vector != null) MemoryVectors.cosine(vector,entry.vector) else 0.0
       entry to (score.toDouble() + if (similarity >= 0.42) 8.0 * similarity else 0.0)
     }.filter { it.second > 0 }
-      .sortedWith(compareByDescending<Pair<MemoryEntry,Double>> { it.second }.thenByDescending { it.first.updatedAt })
+      .sortedWith(compareByDescending<Pair<MemoryEntry,Double>> { it.second }.thenByDescending { it.first.manual }.thenByDescending { it.first.updatedAt })
       .take(RETRIEVAL_LIMIT).map { it.first }
   }
 

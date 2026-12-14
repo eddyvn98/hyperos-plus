@@ -7,7 +7,7 @@ import java.util.concurrent.TimeUnit
 
 /** Orchestrates existing engines, never grants additional tool permissions. */
 class GoalWorker(context:Context,parameters:WorkerParameters):CoroutineWorker(context,parameters){
-  override suspend fun doWork():Result=withContext(Dispatchers.IO){
+  override suspend fun doWork():Result=withContext(Dispatchers.IO+ProviderLane(true)){
     GoalStore(applicationContext).use{store->
       try{
         alerts(store)

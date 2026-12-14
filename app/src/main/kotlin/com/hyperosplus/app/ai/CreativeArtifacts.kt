@@ -40,7 +40,7 @@ internal object CreativeArtifacts {
     require(AiPolicy.validKey(cfg.key))
     return endpoint.substringBefore("/compatible-mode/")
   }
-  private suspend fun json(cfg:AiConfig,path:String,body:JSONObject?,async:Boolean=false):JSONObject = runInterruptible(Dispatchers.IO){
+  private suspend fun json(cfg:AiConfig,path:String,body:JSONObject?,async:Boolean=false):JSONObject = ProviderGate.call{runInterruptible(Dispatchers.IO){
     val conn=URL(origin(cfg)+path).openConnection() as HttpsURLConnection
     try{
       conn.instanceFollowRedirects=false;conn.connectTimeout=15000;conn.readTimeout=180000
@@ -52,12 +52,14 @@ internal object CreativeArtifacts {
         conn.doOutput=true;conn.setRequestProperty("Content-Type","application/json");conn.setFixedLengthStreamingMode(bytes.size)
         conn.outputStream.use{it.write(bytes)}
       }
-      if(conn.responseCode !in 200..299)throw AiFailure("DashScope tạo sản phẩm HTTP "+conn.responseCode+". Kiểm tra quyền model, workspace và quota.")
+      val status=conn.responseCode
+      ProviderGate.httpStatus(status)
+      if(status !in 200..299)throw AiFailure("DashScope tạo sản phẩm HTTP "+status+". Kiểm tra quyền model, workspace và quota.")
       val result=JSONObject(conn.inputStream.use{DashScopeClient.readBounded(it,32_000_000)}.toString(Charsets.UTF_8))
       if(result.optString("code").let{it.isNotBlank()&&it!="null"})throw AiFailure("DashScope không chấp nhận tác vụ tạo sinh.")
       result
     }finally{conn.disconnect()}
-  }
+  }}
   internal fun resultUrl(raw:String):Boolean=try{
     val u=URI(raw);val host=u.host.orEmpty().lowercase()
     u.scheme=="https"&&u.userInfo==null&&u.port in setOf(-1,443)&&host.startsWith("dashscope-result")&&host.endsWith(".aliyuncs.com")
@@ -123,7 +125,7 @@ internal object CreativeArtifacts {
         require(request.prompt.length<=5000&&owner.isNotBlank())
         val initial=VideoJob(artifact.id,owner,question,origin(cfg),System.currentTimeMillis())
         withContext(Dispatchers.IO){
-          if(VideoRecovery.list(ctx).any{it.owner==owner&&it.question==question&&it.terminal.isBlank()})throw AiFailure("Yêu cầu video giống nhau đang chờ lấy kết quả; kiểm tra Tác vụ trước khi gửi mới.")
+          if(VideoRecovery.list(ctx).any{it.origin==origin(cfg)&&it.question.trim()==question.trim()&&it.terminal.isBlank()})throw AiFailure("Yêu cầu video giống nhau đang chờ lấy kết quả; kiểm tra Tác vụ trước khi gửi mới.")
           VideoRecovery.save(ctx,initial)
         }
         progress("Đang gửi yêu cầu tạo video Wan…")

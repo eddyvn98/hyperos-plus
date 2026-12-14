@@ -38,4 +38,41 @@ class ContinuousTimelineTest{
     assertEquals(4,AdaptiveAdmission.capacity(250L*1024*1024,false,8))
     assertEquals(3,AdaptiveAdmission.longCapacity(4))
   }
+  @Test fun completionOrderAndStableReplyReference(){
+    val slow=TimelineRow("slow",0,"A","A result",at=100,answeredAt=500)
+    val fast=TimelineRow("fast",0,"B","B result",at=200,answeredAt=300)
+    val messages=ContinuousTimeline.messages(listOf(slow,fast))
+    assertEquals(listOf("slow:0:user","fast:0:user","fast:0:reply","slow:0:reply"),messages.map{it.key})
+    assertFalse(messages[2].showReference)
+    assertTrue(messages[3].showReference)
+    val stale=slow.copy(answer="",complete=false,answeredAt=0)
+    assertEquals(slow,ContinuousTimeline.merge(listOf(slow),listOf(stale)).single())
+  }
+  @Test fun onlyModifiersAreSteeringAndFragmentsFindTravelAmongOtherJobs(){
+    val android=ContinuousTimeline.owner()
+    val travel=ContinuousTimeline.owner()
+    val candidates=listOf(android to "Triển khai U46 Android",travel to "Tìm vé máy bay Hà Nội")
+    assertTrue(ContinuousTimeline.isSteering("U46 nhớ bổ sung bộ nhớ"))
+    assertFalse(ContinuousTimeline.isSteering("Tìm thêm thông tin Qwen"))
+    assertFalse(ContinuousTimeline.isSteering("Bổ sung cái gì?"))
+    assertEquals(travel,ContinuousTimeline.parent("Hai người",candidates))
+  }
+  @Test fun explicitAncestorIsRetainedEvenWithoutMatchingTerms(){
+    val rows=listOf(TimelineRow("root",0,"Vé Vietjet Eco","Bảo lưu",at=1),
+      TimelineRow("parent",0,"Hai người","Đã hiểu",at=2),
+      TimelineRow("other",0,"Android","Code",at=3))
+    val context=ContinuousTimeline.contextual(rows,"Ưu tiên chuyến sáng","parent",setOf("root","parent"))
+    assertTrue(context.any{it.user=="Vé Vietjet Eco"})
+    assertEquals("Hai người",context.last().user)
+  }
+  @Test fun workEventsAreBoundedAndDeduplicated(){
+    var events=emptyList<WorkEvent>()
+    events=WorkActivity.add(events,"Start",1)
+    events=WorkActivity.add(events,"Start",2)
+    assertEquals(1,events.size)
+    for(i in 1..60)events=WorkActivity.add(events,"Step "+i,i.toLong()+2)
+    assertEquals(WorkActivity.LIMIT,events.size)
+    assertEquals("Start",events.first().label)
+    assertEquals(events,WorkActivity.decode(WorkActivity.encode(events)))
+  }
 }
