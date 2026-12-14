@@ -1229,7 +1229,7 @@ class AssistantActivity : ComponentActivity() {
             }catch(e:CancellationException){throw e}catch(_:Exception){callStatus="Chưa lưu được một lượt cuộc gọi."}
           })
         callStatus="Cuộc gọi đã kết thúc."
-      }catch(e:kotlinx.coroutines.TimeoutCancellationException){callStatus="Omni chưa xác nhận phiên âm thanh. Kiểm tra kết nối và quyền model, rồi gọi lại."}
+      }catch(e:kotlinx.coroutines.TimeoutCancellationException){callStatus="Khởi tạo dịch vụ cuộc gọi quá thời gian. Hãy gọi lại."}
       catch(e:CancellationException){throw e}
       catch(e:AiFailure){callStatus=e.message?:"Cuộc gọi thất bại."}
       catch(_:Exception){callStatus="Không mở được cuộc gọi Omni realtime."}

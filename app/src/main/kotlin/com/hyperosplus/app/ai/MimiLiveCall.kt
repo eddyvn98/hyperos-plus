@@ -191,7 +191,7 @@ internal object MimiLiveCall{
           override fun onFailure(ws:WebSocket,t:Throwable,response:Response?){
             response?.code?.let(MimiVoiceEngine::status)
             val http=response?.code
-            val message=when(http){401,403->"API key chưa được cấp quyền Omni Realtime (HTTP "+http+").";429->"Omni đang giới hạn API (HTTP 429).";null->"Mất kết nối cuộc gọi.";else->"Kết nối Omni thất bại (HTTP "+http+")."}
+            val message=when(http){401,403->"Omni từ chối xác thực hoặc quyền truy cập (HTTP "+http+").";429->"Omni đang giới hạn API (HTTP 429).";null->"Mất kết nối cuộc gọi.";else->"Kết nối Omni thất bại (HTTP "+http+")."}
             failure.complete(AiFailure(message));control.stop()
           }
           override fun onClosed(ws:WebSocket,code:Int,reason:String){
@@ -206,7 +206,7 @@ internal object MimiLiveCall{
           }}finally{pcm.close()}
         }
         val sendJob=launch{
-          withTimeout(12_000){ready.await()}
+          if(withTimeoutOrNull(12_000){ready.await();true}!=true)throw AiFailure("Omni quá thời gian tại "+phase.get()+". Chưa xác nhận phiên âm thanh.")
           onStatus("Đã kết nối · Bạn nói đi…")
           for(bytes in pcm){
             if(control.muted.get())continue
