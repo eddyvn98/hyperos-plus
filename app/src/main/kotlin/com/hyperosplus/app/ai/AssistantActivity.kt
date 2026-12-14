@@ -206,6 +206,7 @@ class AssistantActivity : ComponentActivity() {
   private var proposal by mutableStateOf<PhoneAction?>(null)
   private var backgroundProposalId by mutableStateOf<String?>(null)
   private var appMatches by mutableStateOf<List<AppEntry>>(emptyList())
+  private var phoneAppSearch by mutableStateOf("")
   private var selectedApp by mutableStateOf<AppEntry?>(null)
   private var searchQuery by mutableStateOf("")
   private var apps by mutableStateOf<List<AppEntry>>(emptyList())
@@ -1489,6 +1490,7 @@ class AssistantActivity : ComponentActivity() {
     proposal = null
     selectedApp = null
     appMatches = emptyList()
+    phoneAppSearch = ""
   }
 
   private fun cancelPlan() {
@@ -1511,11 +1513,12 @@ class AssistantActivity : ComponentActivity() {
       apps = runCatching { AppCatalog.list(this) }.getOrDefault(emptyList())
       appMatches = apps.filter { it.label.equals(action.name, true) || it.component.substringBefore('/').equals(action.name, true) }
         .ifEmpty { apps.filter { it.label.contains(action.name, true) }.take(12) }
-      if (appMatches.isEmpty()) {
-        AgentBackground.resolvePhoneApproval(approval.id, AgentBackground.PhoneOutcome("failed", "Không tìm thấy ứng dụng: "+action.name))
+      if (appMatches.isEmpty() && apps.isEmpty()) {
+        AgentBackground.resolvePhoneApproval(approval.id, AgentBackground.PhoneOutcome("failed", "Android không trả danh sách ứng dụng có thể mở."))
         return
       }
       selectedApp = appMatches.singleOrNull()
+      phoneAppSearch = ""
     }
     backgroundProposalId = approval.id
     proposal = action
@@ -2426,9 +2429,16 @@ class AssistantActivity : ComponentActivity() {
           Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             when (action) {
               is PhoneAction.OpenApp -> {
-                Text("Chọn đúng ứng dụng cần mở:")
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                  appMatches.forEach { app ->
+                Text("Chọn đúng ứng dụng cần mở: "+action.name)
+                if(backgroundProposalId != null && (appMatches.size != 1 || phoneAppSearch.isNotBlank())) {
+                  OutlinedTextField(value=phoneAppSearch,onValueChange={phoneAppSearch=it;selectedApp=null},
+                    label={Text("Tìm ứng dụng đã cài đặt")},singleLine=true,modifier=Modifier.fillMaxWidth())
+                }
+                val candidates=if(phoneAppSearch.isNotBlank())apps.filter{
+                  it.label.contains(phoneAppSearch,true)||it.component.contains(phoneAppSearch,true)
+                } else appMatches.ifEmpty{apps}
+                Column(Modifier.heightIn(max=360.dp).verticalScroll(rememberScrollState())) {
+                  candidates.forEach { app ->
                     OutlinedButton(onClick = { selectedApp = app }, modifier = Modifier.fillMaxWidth()) {
                       Text((if (selectedApp == app) "✓ " else "") + app.label + "\n" + app.component.substringBefore('/'))
                     }
