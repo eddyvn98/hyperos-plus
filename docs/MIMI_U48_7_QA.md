@@ -1,0 +1,3 @@
+# U48.7 chat QA checklist
+
+Added Android Compose tests for independent microphone/send targets and dismissible exact reply preview. Added database instrumented tests for role-based search, persistent flags, redaction, media roundtrip and cascades; local unit test for the UI window. Desktop SQLite simulation: 2,000 unique events, keyset pagination, role-specific search, anchor jump, pins, hide/restore, 2.51 MB chunk roundtrip, single-role redaction and cascade. Isolated Kotlin UI-window algorithm check passed. No Gradle/Android SDK in the editing environment; Android build, lint, instrumentation, actual IME, gestures, performance and media playback require runner/device verification. No claim of complete Telegram parity.
