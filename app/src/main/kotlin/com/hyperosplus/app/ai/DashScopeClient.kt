@@ -80,7 +80,7 @@ internal object DashScopeClient {
       body.put("tools", phoneTools())
       // GLM's documented transport switch, not intent or model selection.
       if (model.startsWith("glm-")) body.put("tool_stream", true)
-      if (toolHistory.isEmpty()) body.put("tool_choice", "auto")
+      // Omitted tool_choice uses the provider default (auto); the model is never forced to invoke a tool.
     }
     require(toolHistory.isEmpty() || onPhoneTools != null)
     val messages = body.getJSONArray("messages")
@@ -199,7 +199,7 @@ internal object DashScopeClient {
     fun invalid(): Nothing = throw AiFailure("Model trả thao tác hoặc tham số thiết bị không hợp lệ. Không thực thi.")
     fun field(args: JSONObject, key: String, max: Int): String {
       val value = args.opt(key) as? String ?: invalid()
-      return value.trim().takeIf { it.isNotBlank() && it.length <= max } ?: invalid()
+      return value.trim().takeIf { it.isNotBlank() && it.length <= max && it.none { c -> c.isISOControl() && !(key == "message" && c in setOf('\n', '\t', '\r')) } } ?: invalid()
     }
     return (0 until arr.length()).map { i ->
       val tc = arr.optJSONObject(i) ?: invalid()
