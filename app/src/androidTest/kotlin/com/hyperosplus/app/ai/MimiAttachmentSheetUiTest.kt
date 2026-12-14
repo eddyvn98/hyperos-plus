@@ -13,13 +13,15 @@ class MimiAttachmentSheetUiTest{
   @get:Rule val compose=createComposeRule()
   @Test fun footerVisibleAtBothHeights(){
     compose.setContent{MaterialTheme{
-      MimiAttachmentSheet(true,true,true,0,onPermission={},onCamera={},onSystemGallery={},onSystemFiles={},onMultiDocuments={},onSelect={},onDismiss={})
+      MimiAttachmentSheet(true,true,true,0,onPermission={},onCamera={},onSystemGallery={},onSystemFiles={},onSelect={},onDismiss={},liveCamera=false)
     }}
     compose.onNodeWithTag("attachment-tabs").assertIsDisplayed()
     compose.onNodeWithContentDescription("Mở toàn màn hình").performClick()
     compose.onNodeWithTag("attachment-tabs").assertIsDisplayed()
     compose.onNodeWithText("Files").performClick()
     compose.onNodeWithText("Bộ nhớ trong").assertIsDisplayed()
+    compose.onNodeWithText("Nhiều tài liệu").assertDoesNotExist()
+    compose.onNodeWithContentDescription("Mở bộ chọn hệ thống").assertDoesNotExist()
     compose.onNodeWithContentDescription("Thu gọn").performClick()
     compose.onNodeWithTag("attachment-tabs").assertIsDisplayed()
   }

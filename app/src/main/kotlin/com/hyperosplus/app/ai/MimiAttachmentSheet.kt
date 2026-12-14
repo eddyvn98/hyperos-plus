@@ -26,9 +26,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -66,7 +67,7 @@ internal object MimiRecents{
 }
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun MimiAttachmentSheet(canMedia:Boolean,canFiles:Boolean,canDocuments:Boolean,permissionRevision:Int,onPermission:()->Unit,onCamera:()->Unit,
-  onSystemGallery:()->Unit,onSystemFiles:()->Unit,onMultiDocuments:()->Unit,onSelect:(List<MimiRecentItem>)->Unit,onDismiss:()->Unit){
+  onSystemGallery:()->Unit,onSystemFiles:()->Unit,onSelect:(List<MimiRecentItem>)->Unit,onDismiss:()->Unit,liveCamera:Boolean=true){
   val context=LocalContext.current
   var files by remember{mutableStateOf(!canMedia&&canFiles)}
   var selected by remember{mutableStateOf(emptyList<MimiRecentItem>())}
@@ -74,14 +75,43 @@ internal object MimiRecents{
   var offset by remember(files,permissionRevision){mutableStateOf(0)}
   var more by remember(files,permissionRevision){mutableStateOf(true)}
   var loading by remember(files,permissionRevision){mutableStateOf(false)}
-  var expanded by remember{mutableStateOf(false)}
-  val heightFraction by animateFloatAsState(if(expanded).96f else .53f,label="attachment-sheet")
+  // All vertical gestures resize the same panel. A full panel scrolls its list first on downward drag.
+  var heightFraction by remember{mutableFloatStateOf(.53f)}
+  val expanded=heightFraction>=.9f
   val density=LocalDensity.current
-  val threshold=with(density){40.dp.toPx()}
-  val nested=remember(expanded){object:NestedScrollConnection{
+  val availableHeight=androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp
+  val heightPx=with(density){availableHeight.toPx()}.coerceAtLeast(1f)
+  fun resize(delta:Float):Float{
+    val old=heightFraction
+    heightFraction=(old-delta/heightPx).coerceIn(.30f,.96f)
+    return (old-heightFraction)*heightPx
+  }
+  fun settle(velocity:Float){
+    heightFraction=when{
+      heightFraction<.40f->.53f
+      velocity< -650f->.96f
+      velocity>650f->.53f
+      heightFraction>.745f->.96f
+      else->.53f
+    }
+  }
+  val drag=rememberDraggableState{delta->resize(delta)}
+  val nested=remember(heightPx){object:NestedScrollConnection{
     override fun onPreScroll(available:Offset,source:NestedScrollSource):Offset{
-      if(!expanded&&available.y<0&&source==NestedScrollSource.UserInput){expanded=true;return Offset(0f,available.y)}
+      if(source==NestedScrollSource.UserInput&&available.y<0&&heightFraction<.96f)return Offset(0f,resize(available.y))
       return Offset.Zero
+    }
+    override fun onPostScroll(consumed:Offset,available:Offset,source:NestedScrollSource):Offset{
+      if(source==NestedScrollSource.UserInput&&available.y>0)return Offset(0f,resize(available.y))
+      return Offset.Zero
+    }
+    override suspend fun onPreFling(available:Velocity):Velocity{
+      if(heightFraction!=.53f&&heightFraction!=.96f){settle(available.y);return Velocity(0f,available.y)}
+      return Velocity.Zero
+    }
+    override suspend fun onPostFling(consumed:Velocity,available:Velocity):Velocity{
+      if(heightFraction!=.53f&&heightFraction!=.96f){settle(available.y);return Velocity(0f,available.y)}
+      return Velocity.Zero
     }
   }}
   LaunchedEffect(files,permissionRevision,offset){
@@ -105,23 +135,20 @@ internal object MimiRecents{
       else if(item.video||item.mime=="application/pdf")listOf(item)
       else selected.filter{!it.video&&it.mime!="application/pdf"&&it.mime.startsWith("image/")==item.mime.startsWith("image/")}+item
   }
-  Dialog(onDismissRequest={if(expanded)expanded=false else onDismiss()},properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)){
+  Dialog(onDismissRequest={if(expanded)heightFraction=.53f else onDismiss()},properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)){
     Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black.copy(alpha=.32f)).statusBarsPadding().navigationBarsPadding()){
       Box(Modifier.fillMaxSize().clickable(onClick=onDismiss))
-      Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(heightFraction).testTag("attachment-sheet"),shape=androidx.compose.foundation.shape.RoundedCornerShape(topStart=24.dp,topEnd=24.dp)){
+      Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(heightFraction).testTag("attachment-sheet").nestedScroll(nested).draggable(drag,Orientation.Vertical,onDragStopped={velocity->settle(velocity)}),shape=androidx.compose.foundation.shape.RoundedCornerShape(topStart=24.dp,topEnd=24.dp)){
         Column(Modifier.fillMaxSize().padding(bottom=8.dp)){
-          Box(Modifier.fillMaxWidth().height(28.dp).pointerInput(expanded,threshold){
-            var total=0f
-            detectVerticalDragGestures(onDragStart={total=0f},onDragEnd={if(total< -threshold)expanded=true else if(total>threshold){if(expanded)expanded=false else onDismiss()}}){change,drag->change.consume();total+=drag}
-          },contentAlignment=Alignment.Center){Box(Modifier.width(36.dp).height(4.dp).background(MaterialTheme.colorScheme.outlineVariant,androidx.compose.foundation.shape.CircleShape))}
+          Box(Modifier.fillMaxWidth().height(28.dp),contentAlignment=Alignment.Center){Box(Modifier.width(36.dp).height(4.dp).background(MaterialTheme.colorScheme.outlineVariant,androidx.compose.foundation.shape.CircleShape))}
       Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
         Text(if(files)"Chọn file" else "Bộ sưu tập",Modifier.weight(1f),style=MaterialTheme.typography.titleLarge)
-        IconButton(onClick={expanded=!expanded}){Icon(if(expanded)Icons.Default.ExpandMore else Icons.Default.ExpandLess,if(expanded)"Thu gọn" else "Mở toàn màn hình")}
+        if(!files)IconButton(enabled=canMedia,onClick=onSystemGallery){Icon(Icons.Default.PhotoLibrary,"Mở bộ sưu tập hệ thống")}
+        IconButton(onClick={heightFraction=if(expanded).53f else .96f}){Icon(if(expanded)Icons.Default.ExpandMore else Icons.Default.ExpandLess,if(expanded)"Thu gọn" else "Mở toàn màn hình")}
       }
       if(files){
-        LazyColumn(Modifier.weight(1f).nestedScroll(nested),state=list){
-          item{ListItem(headlineContent={Text("Bộ nhớ trong")},supportingContent={Text("Chọn tệp qua Android")},leadingContent={Icon(Icons.Default.Folder,null)},modifier=Modifier.clickable(enabled=canFiles,onClick=onSystemFiles))}
-          item{ListItem(headlineContent={Text("Nhiều tài liệu")},supportingContent={Text("Chọn nhiều Word, Excel hoặc văn bản")},leadingContent={Icon(Icons.Default.Description,null)},modifier=Modifier.clickable(enabled=canDocuments,onClick=onMultiDocuments))}
+        LazyColumn(Modifier.weight(1f).testTag("attachment-file-list"),state=list){
+          item{ListItem(headlineContent={Text("Bộ nhớ trong")},supportingContent={Text("Chọn một hoặc nhiều tệp")},leadingContent={Icon(Icons.Default.FolderOpen,null)},modifier=Modifier.clickable(enabled=canFiles,onClick=onSystemFiles))}
           item{Text("File gần đây",Modifier.padding(12.dp),style=MaterialTheme.typography.titleSmall)}
           items(data,key={it.uri.toString()}){item->
             ListItem(headlineContent={Text(item.name,maxLines=1,overflow=TextOverflow.Ellipsis)},supportingContent={Text((item.size/1024).coerceAtLeast(1).toString()+" KB")},leadingContent={Icon(Icons.Default.InsertDriveFile,null)},trailingContent={Checkbox(checked=selected.any{it.uri==item.uri},onCheckedChange={toggle(item)})},modifier=Modifier.clickable{toggle(item)})
@@ -130,8 +157,8 @@ internal object MimiRecents{
           if(loading)item{LinearProgressIndicator(Modifier.fillMaxWidth())}
         }
       }else{
-        LazyVerticalGrid(columns=GridCells.Fixed(3),state=grid,modifier=Modifier.weight(1f).nestedScroll(nested),horizontalArrangement=Arrangement.spacedBy(2.dp),verticalArrangement=Arrangement.spacedBy(2.dp)){
-          item{Box(Modifier.aspectRatio(1f).background(MaterialTheme.colorScheme.surfaceVariant).clickable(enabled=canMedia,onClick=onCamera),contentAlignment=Alignment.Center){Column(horizontalAlignment=Alignment.CenterHorizontally){Icon(Icons.Default.CameraAlt,"Chụp ảnh",Modifier.size(36.dp));Text("Camera")}}}
+        LazyVerticalGrid(columns=GridCells.Fixed(3),state=grid,modifier=Modifier.weight(1f).testTag("attachment-gallery-grid"),horizontalArrangement=Arrangement.spacedBy(2.dp),verticalArrangement=Arrangement.spacedBy(2.dp)){
+          item{MimiCameraTile(canMedia,liveCamera,onCamera)}
           items(data,key={it.uri.toString()}){item->MimiRecentPhoto(item,selected.indexOfFirst{it.uri==item.uri}+1){toggle(item)}}
           if(data.isEmpty()&&!loading)item(span={GridItemSpan(maxLineSpan)}){Column(Modifier.padding(12.dp)){Text("Cho phép xem ảnh gần đây hoặc chọn trực tiếp từ bộ sưu tập.");TextButton(onClick=onPermission,enabled=canMedia){Text("Cho phép xem ảnh")};TextButton(onClick=onSystemGallery,enabled=canMedia){Text("Mở bộ sưu tập")}}}
           if(loading)item(span={GridItemSpan(maxLineSpan)}){LinearProgressIndicator(Modifier.fillMaxWidth())}
@@ -141,7 +168,7 @@ internal object MimiRecents{
       Row(Modifier.fillMaxWidth().padding(horizontal=12.dp).testTag("attachment-tabs"),horizontalArrangement=Arrangement.SpaceEvenly,verticalAlignment=Alignment.CenterVertically){
         FilterChip(selected=!files,onClick={files=false},enabled=canMedia,label={Text("Bộ sưu tập")},leadingIcon={Icon(Icons.Default.Image,null,Modifier.size(18.dp))})
         FilterChip(selected=files,onClick={files=true},enabled=canFiles,label={Text("Files")},leadingIcon={Icon(Icons.Default.Folder,null,Modifier.size(18.dp))})
-        IconButton(onClick=if(files)onSystemFiles else onSystemGallery){Icon(Icons.Default.FolderOpen,"Mở bộ chọn hệ thống")}
+
       }
         }
       }

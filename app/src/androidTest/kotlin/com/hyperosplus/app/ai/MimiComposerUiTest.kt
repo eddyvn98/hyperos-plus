@@ -29,11 +29,11 @@ class MimiComposerUiTest {
       MaterialTheme{AgentWebComposer(draft,"qwen-plus","medium",true,true,false,"",null,
         onValueChange={draft=it},onModel={},onEffort={},onTools={},onMic={},onSend={send++;draft=""},onStop={},minimal=true,onCamera={camera++})}
     }
-    compose.onNodeWithTag("agent-camera").assertIsEnabled().performClick()
+    compose.onNodeWithTag("agent-camera").assert(hasAnyAncestor(hasTestTag("agent-input-shell"))).assertIsEnabled().performClick()
     compose.onNodeWithTag("agent-send").assertDoesNotExist()
     compose.onNodeWithTag("agent-input").performTextInput("xin chao")
     compose.onNodeWithTag("agent-camera").assertDoesNotExist()
-    compose.onNodeWithTag("agent-send").assertIsEnabled().performClick()
+    compose.onNodeWithTag("agent-send").assert(hasAnyAncestor(hasTestTag("agent-input-shell"))).assertIsEnabled().performClick()
     compose.onNodeWithTag("agent-camera").assertExists()
     compose.runOnIdle{assertEquals(1,camera);assertEquals(1,send)}
   }
