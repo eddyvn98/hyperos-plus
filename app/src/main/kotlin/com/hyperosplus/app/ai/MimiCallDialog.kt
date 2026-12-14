@@ -19,6 +19,8 @@ import androidx.compose.ui.window.DialogProperties
   onMute:()->Unit,onSpeaker:()->Unit,onHangup:()->Unit,onMinimize:()->Unit,onDelegate:()->Unit,
   speed:Float=MimiVoicePreferences.DEFAULT_SPEED,voice:String=MimiVoicePreferences.DEFAULT_VOICE,activeVoice:String=voice,actualSpeed:Float?=null,onSpeed:(Float)->Unit={},onVoice:(String)->Unit={},displayName:String="Mimi",avatar:ByteArray?=null,onRetry:(()->Unit)?=null,workStatus:String="",workItems:List<MimiCallWork> = emptyList(),omniProgress:Boolean=true,onOmniProgress:(Boolean)->Unit={}){
   var settingsOpen by rememberSaveable{mutableStateOf(false)}
+  var showTranscript by rememberSaveable{mutableStateOf(false)}
+  val transcriptScroll=rememberScrollState()
   val dismiss:()->Unit={if(settingsOpen)settingsOpen=false else onMinimize()}
   Dialog(onDismissRequest=dismiss,properties=DialogProperties(usePlatformDefaultWidth=false)){
     BackHandler(enabled=settingsOpen){settingsOpen=false}
@@ -37,9 +39,22 @@ import androidx.compose.ui.window.DialogProperties
             MimiAvatar(avatar,displayName,Modifier.fillMaxSize())
           }
         }
-        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
-          if(user.isNotBlank())Text("Bạn: "+user)
-          if(assistant.isNotBlank())Text(displayName+": "+assistant)
+        LaunchedEffect(assistant.length,user.length,showTranscript){if(showTranscript)transcriptScroll.scrollTo(transcriptScroll.maxValue)}
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(transcriptScroll),verticalArrangement=Arrangement.spacedBy(12.dp)){
+          if(user.isNotBlank()||assistant.isNotBlank()){
+            TextButton(onClick={showTranscript=!showTranscript}){Text(if(showTranscript)"Ẩn bản chép lời" else "Xem bản chép lời")}
+            if(showTranscript){
+              if(user.isNotBlank()){
+                Text("Bản chép lời tự động (có thể sai)",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(user)
+              }
+              if(assistant.isNotBlank()){
+                Text(displayName,style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(assistant.replace("**","").replace("__",""))
+              }
+            }else if(assistant.isNotBlank())Text(assistant.replace("**","").replace("__","").takeLast(220),
+              style=MaterialTheme.typography.bodyMedium,maxLines=4,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+          }
           workItems.takeLast(6).forEach{item->
             Surface(shape=MaterialTheme.shapes.large,color=MaterialTheme.colorScheme.surfaceVariant.copy(alpha=.55f)){
               Column(Modifier.fillMaxWidth().padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
