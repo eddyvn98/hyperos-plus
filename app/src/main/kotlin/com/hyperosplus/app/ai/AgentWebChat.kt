@@ -167,6 +167,7 @@ internal fun AgentWebComposer(
   queueAllowed:Boolean=false,toolsEnabled:Boolean=enabled,queued:Int=0,minimal:Boolean=false,
   replyQuote:MimiMessageQuote?=null,onCancelReply:()->Unit={},onJumpReply:()->Unit={},focusRequest:Int=0,voiceReady:Boolean=false,onRemoveVoice:()->Unit={},
   photoDrafts:List<ByteArray> = emptyList(),onRemovePhoto:(Int)->Unit={},
+  dictating:Boolean=false,dictationFinishing:Boolean=false,
 ) {
   val focus = LocalFocusManager.current
   val keyboard = LocalSoftwareKeyboardController.current
@@ -200,19 +201,19 @@ internal fun AgentWebComposer(
             IconButton(enabled=enabled,onClick=onRemoveAttachment){Icon(Icons.Default.Close,"Bỏ đính kèm")}
           }
           if(minimal){
-            BasicTextField(value,onValueChange,enabled=enabled,minLines=1,maxLines=5,
+            BasicTextField(value,onValueChange,enabled=enabled,readOnly=dictating,minLines=1,maxLines=5,
               textStyle=TextStyle(color=MaterialTheme.colorScheme.onSurface,fontSize=16.sp,lineHeight=23.sp),
               cursorBrush=SolidColor(MaterialTheme.colorScheme.primary),modifier=Modifier.fillMaxWidth().heightIn(min=44.dp).focusRequester(requester).testTag("agent-input"),
               decorationBox={inner->Box(Modifier.padding(horizontal=12.dp,vertical=10.dp)){if(value.isEmpty())Text("Nhắn tin cho Mimi...",color=MaterialTheme.colorScheme.onSurfaceVariant);inner()}})
             Row(Modifier.fillMaxWidth().testTag("agent-actions"),verticalAlignment=Alignment.CenterVertically){
               IconButton(enabled=toolsEnabled,onClick=onTools,modifier=Modifier.size(48.dp).testTag("agent-add")){Icon(Icons.Default.Add,"Thêm đính kèm")}
               Spacer(Modifier.weight(1f))
-              IconButton(enabled=micEnabled&&!busy&&(enabled||recording),onClick=onMic,modifier=Modifier.size(48.dp).testTag("agent-mic")){
+              IconButton(enabled=micEnabled&&!busy&&!dictationFinishing&&(enabled||recording),onClick=onMic,modifier=Modifier.size(48.dp).testTag("agent-mic")){
                 val micIcon=if(recording)Icons.Default.Stop else Icons.Default.Mic
                 val micDesc=if(recording)"Dừng ghi âm" else "Ghi âm"
                 Icon(micIcon,micDesc)
               }
-              val canSend=enabled&&(value.isNotBlank()||attachmentReady)&&(!busy||queueAllowed)
+              val canSend=enabled&&!dictationFinishing&&(value.isNotBlank()||attachmentReady||dictating)&&(!busy||queueAllowed)
               val sendColor=if(canSend)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
               val sendTint=if(canSend)MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
               IconButton(enabled=canSend,onClick=onSend,modifier=Modifier.size(48.dp).testTag("agent-send")){

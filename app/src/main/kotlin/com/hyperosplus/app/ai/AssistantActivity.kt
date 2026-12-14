@@ -231,6 +231,8 @@ class AssistantActivity : ComponentActivity() {
   private var mascotState by mutableStateOf(MascotState.IDLE)
   private var recording by mutableStateOf(false)
   private var capture: VoiceCapture? = null
+  private var dictationFinishing by mutableStateOf(false)
+  private var dictationSend=false
   private var voiceJob: Job? = null
   private var captureRunning by mutableStateOf(false)
   private var roleHeld by mutableStateOf(false)
@@ -438,7 +440,7 @@ class AssistantActivity : ComponentActivity() {
 
   override fun onPause() {
     // No microphone capture when the activity loses foreground.
-    capture?.cancel()
+    dictationSend=false;capture?.cancel();voiceJob?.cancel()
     super.onPause()
   }
 
@@ -846,6 +848,8 @@ class AssistantActivity : ComponentActivity() {
   }
 
   private fun send(instruction: String = prompt) {
+    if(dictationFinishing)return
+    if(recording){dictationSend=true;dictationFinishing=true;capture?.finish();status="Đang hoàn tất nhận dạng…";return}
     if (recording || captureRunning || capturePending || historyChanging || !agentWebHistoryReady) return
     val user = instruction.trim()
     if(user.length>AiPolicy.MAX_TEXT){status="Yêu cầu vượt dung lượng nhập hiện tại. Tách thành các lượt; nội dung vẫn trong ô nhập.";return}
@@ -1078,24 +1082,37 @@ class AssistantActivity : ComponentActivity() {
   }
 
   private fun startRecording() {
-    if (busy || recording || captureRunning || capturePending || AgentSession.running.value) return
-    audio = null
-    val current = VoiceCapture()
-    capture = current
-    recording = true
-    status = "Đang ghi âm (tối đa 30 giây). Chưa tải lên."
-    voiceJob = lifecycleScope.launch {
-      try {
-        val result = runInterruptible(Dispatchers.IO) { current.record() }
-        if (capture === current) {
-          audio = result
-          status = if (result == null) "Đã hủy hoặc đoạn ghi quá ngắn." else "Đã ghi âm. Chuyển giọng nói thành văn bản?"
-          voiceConsent=result!=null
+    if (busy || recording || captureRunning || capturePending || AgentSession.running.value || historyChanging) return
+    val cfg=config()?:return
+    val current=VoiceCapture()
+    val original=prompt
+    capture=current;recording=true;dictationFinishing=false;dictationSend=false
+    audio=null;draftVoice=null;voiceConsent=false
+    status="Đang kết nối Qwen realtime…"
+    voiceJob=lifecycleScope.launch{
+      var success=false
+      try{
+        MimiRealtimeDictation.run(cfg,current,onText={text->
+          runOnUiThread{
+            if(capture===current){
+              prompt=listOf(original.trimEnd(),text).filter{it.isNotBlank()}.joinToString(" ").take(AiPolicy.MAX_TEXT)
+              AgentBackground.updateDraft(activeConversationId,prompt)
+            }
+          }
+        },onReady={status="Đang nghe… Chữ chưa được gửi vào chat."})
+        success=true
+      }catch(e:kotlinx.coroutines.TimeoutCancellationException){status="Nhận dạng chưa hoàn tất. Kiểm tra chữ rồi bấm Gửi lại."}
+      catch(e:CancellationException){throw e}
+      catch(e:AiFailure){status=e.message?:"Nhận dạng thất bại."}
+      catch(_:Exception){status="Không nhận dạng được giọng nói."}
+      finally{
+        if(capture===current){
+          val sendAfter=success&&dictationSend
+          capture=null;recording=false;dictationFinishing=false;dictationSend=false
+          if(success)status=""
+          persistAgentWeb()
+          if(sendAfter&&lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)&&prompt.isNotBlank())send()
         }
-      } catch (error: CancellationException) { throw error }
-      catch (_: Exception) { status = "Microphone không khả dụng." }
-      finally {
-        if (capture === current) { capture = null; recording = false }
       }
     }
   }
@@ -1508,7 +1525,7 @@ class AssistantActivity : ComponentActivity() {
     }
     val enabled = !busy && !recording && !captureRunning && !capturePending && !agentRunning && !historyChanging && agentWebHistoryReady
     val localTools=enabled&&!chatRunning
-    val chatInputEnabled=agentWebHistoryReady&&!recording&&!captureRunning&&!capturePending&&!historyChanging
+    val chatInputEnabled=agentWebHistoryReady&&!captureRunning&&!capturePending&&!historyChanging&&!dictationFinishing
     val durableTimelineChanges by AgentWebHistoryStore.timelineChanges.collectAsState()
     val invalidation by AgentWebHistoryStore.timelineInvalidations.collectAsState()
     LaunchedEffect(timelineEpoch,durableTimelineChanges,invalidation,timelineQuery,agentWebHistoryReady,pinnedOnly,historicalWindow,windowAnchor){
@@ -1599,11 +1616,12 @@ class AssistantActivity : ComponentActivity() {
           voiceReady=draftVoice!=null,onRemoveVoice={draftVoice=null},
           recording=recording, attachment=if(hasDocumentDraft())attachmentLabel else "", attachmentReady=!busy&&(image!=null||source.isNotBlank()||includedDocs.isNotEmpty()),
           photoDrafts=if(pdfUri==null)selectedImages()else emptyList(),onRemovePhoto=::removePhoto,
+          dictating=recording,dictationFinishing=dictationFinishing,
           onAttachmentPreview={attachmentPreview=true},onRemoveAttachment=::removeDocumentDraft,
           status = status, tokens = null,
           onValueChange = { prompt = it.take(AiPolicy.MAX_TEXT);AgentBackground.updateDraft(activeConversationId,prompt) },
           onModel = ::selectAgentModel, onEffort = ::selectAgentEffort,
-          onTools = { closeKeyboard(); attachmentMenu = true }, onMic = { closeKeyboard();if(recording)capture?.finish() else beginVoice() }, onSend = { send() },
+          onTools = { closeKeyboard(); attachmentMenu = true }, onMic = { closeKeyboard();if(recording){dictationFinishing=true;capture?.finish()} else beginVoice() }, onSend = { send() },
           onStop = ::stopChat)
           }
         }
@@ -2211,6 +2229,7 @@ class AssistantActivity : ComponentActivity() {
             (if (skillEnabled(Mode.SCREEN)) listOf("application/pdf","video/mp4") else emptyList())
           attachmentPicker.launch(types.toTypedArray())
         })
+        if(skillEnabled(Mode.TEXT))AgentSettingsRow("Nhiều tài liệu","Chọn nhiều tệp văn bản",Icons.Default.Description,enabled=enabled,onClick={attachmentMenu=false;docsPicker.launch(AttachmentReader.documentTypes)})
         Spacer(Modifier.height(16.dp))
       }
     }

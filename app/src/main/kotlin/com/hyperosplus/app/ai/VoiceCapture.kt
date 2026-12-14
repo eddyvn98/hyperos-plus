@@ -17,7 +17,7 @@ internal class VoiceCapture {
   fun cancel() { discard.set(true); stop.set(true) }
 
   @SuppressLint("MissingPermission")
-  fun record(): ByteArray? {
+  fun record(onPcm:((ByteArray,Int)->Unit)?=null,maxSeconds:Int=AiPolicy.MAX_AUDIO_SECONDS): ByteArray? {
     val rate = 16_000
     val minimum = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
     require(minimum > 0)
@@ -29,12 +29,12 @@ internal class VoiceCapture {
       recorder.startRecording()
       val output = ByteArrayOutputStream()
       val buffer = ByteArray(2048)
-      val limit = rate * 2 * AiPolicy.MAX_AUDIO_SECONDS
-      val end = android.os.SystemClock.elapsedRealtime() + AiPolicy.MAX_AUDIO_SECONDS * 1000L
+      val limit = rate * 2 * maxSeconds
+      val end = android.os.SystemClock.elapsedRealtime() + maxSeconds * 1000L
       while (!stop.get() && output.size() < limit && android.os.SystemClock.elapsedRealtime() < end) {
         val n = recorder.read(buffer, 0, minOf(buffer.size, limit - output.size()))
         if (n < 0) throw AiFailure("Không đọc được microphone.")
-        if (n > 0) output.write(buffer, 0, n)
+        if (n > 0) {output.write(buffer, 0, n);onPcm?.invoke(buffer,n)}
       }
       val pcm = output.toByteArray()
       if (discard.get() || pcm.size < 3200) return null
