@@ -1,6 +1,9 @@
 package com.hyperosplus.app.ai
 
 import android.content.Context
+import com.hyperosplus.app.agent.AppReadPolicy
+import com.hyperosplus.app.agent.ComputerPolicy
+import com.hyperosplus.app.media.MediaPolicy
 import kotlinx.coroutines.*
 
 /** Shared chat/voice task routing. No Activity or view is retained. */
