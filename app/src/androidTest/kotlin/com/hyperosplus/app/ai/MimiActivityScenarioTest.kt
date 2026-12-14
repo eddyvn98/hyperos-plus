@@ -30,7 +30,7 @@ class MimiActivityScenarioTest {
             Box(Modifier.fillMaxSize().mimiSafeInsets().onGloballyPositioned{
               if(it.size.width>0&&it.size.height>0)laidOut.countDown()
             }){
-              AgentWebTopBar("New chat",true){}
+              AgentWebTopBar("New chat", true, onMenu = {})
             }
           }
         }

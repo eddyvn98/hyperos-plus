@@ -162,7 +162,7 @@ class AgentWebComposerTest {
     }
   }
   @Test(timeout=60_000) fun headerDoesNotDuplicateVoiceControl(){
-    withHost({AgentWebTopBar("New chat",true){}}){host->
+    withHost({AgentWebTopBar("New chat", true, onMenu = {})}){host->
       host.await("Open chats"){host.hasDescription("Open chats")}
       assertFalse(host.hasDescription("Voice input"))
       assertFalse(host.hasDescription("Nhập giọng nói"))
