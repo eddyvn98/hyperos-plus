@@ -20,14 +20,14 @@ import java.io.File
 import java.util.UUID
 
 internal object ArtifactLibrary{
-  fun list(ctx:Context):List<LocalArtifact>{
+  fun list(ctx:Context,limit:Int=500):List<LocalArtifact>{
     val dir=File(ctx.noBackupFilesDir,"creative_outputs")
     return dir.listFiles().orEmpty().asSequence().filter{it.isFile&&it.length()>0}
       .sortedByDescending{it.lastModified()}.mapNotNull{f->
         val kind=CreativeKind.entries.firstOrNull{it.extension==f.extension}?:return@mapNotNull null
         val id=f.nameWithoutExtension
         if(runCatching{UUID.fromString(id).toString()==id}.getOrDefault(false))LocalArtifact(id,kind) else null
-      }.take(500).toList()
+      }.take(limit.coerceAtLeast(1)).toList()
   }
   fun previewText(ctx:Context,artifact:LocalArtifact):String{
     require(artifact.kind in setOf(CreativeKind.WORD,CreativeKind.EXCEL))

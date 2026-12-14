@@ -21,6 +21,22 @@ class MimiComposerUiTest {
     compose.onNodeWithContentDescription("Thư viện").assertDoesNotExist()
     compose.onNodeWithContentDescription("Ảnh, tệp và âm thanh").assertDoesNotExist()
   }
+  @Test fun telegramCameraSwitchesToSendAndBack(){
+    var camera=0
+    var send=0
+    compose.setContent{
+      var draft by remember{mutableStateOf("")}
+      MaterialTheme{AgentWebComposer(draft,"qwen-plus","medium",true,true,false,"",null,
+        onValueChange={draft=it},onModel={},onEffort={},onTools={},onMic={},onSend={send++;draft=""},onStop={},minimal=true,onCamera={camera++})}
+    }
+    compose.onNodeWithTag("agent-camera").assertIsEnabled().performClick()
+    compose.onNodeWithTag("agent-send").assertDoesNotExist()
+    compose.onNodeWithTag("agent-input").performTextInput("xin chao")
+    compose.onNodeWithTag("agent-camera").assertDoesNotExist()
+    compose.onNodeWithTag("agent-send").assertIsEnabled().performClick()
+    compose.onNodeWithTag("agent-camera").assertExists()
+    compose.runOnIdle{assertEquals(1,camera);assertEquals(1,send)}
+  }
   @Test fun compactComposerKeepsMicAndSendSeparate(){
     var sent=""
     var mic=0

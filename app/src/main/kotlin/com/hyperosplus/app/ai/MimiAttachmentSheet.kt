@@ -33,7 +33,7 @@ internal data class MimiRecentItem(val uri:Uri,val name:String,val mime:String,v
 internal object MimiRecents{
   suspend fun page(context:Context,files:Boolean,offset:Int):List<MimiRecentItem> = withContext(Dispatchers.IO){
     val collection=if(files)MediaStore.Downloads.EXTERNAL_CONTENT_URI else MediaStore.Files.getContentUri("external")
-    val selection=if(files)null else "media_type IN (1,3)"
+    val selection=if(files)"mime_type LIKE 'text/%' OR mime_type LIKE 'image/%' OR mime_type IN ('application/pdf','video/mp4','application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')" else "media_type IN (1,3)"
     val columns=arrayOf("_id","_display_name","mime_type","_size","date_modified")
     val args=Bundle().apply{
       putString(ContentResolver.QUERY_ARG_SQL_SELECTION,selection)
@@ -54,7 +54,7 @@ internal object MimiRecents{
   }
 }
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable internal fun MimiAttachmentSheet(canMedia:Boolean,canFiles:Boolean,permissionRevision:Int,onPermission:()->Unit,onCamera:()->Unit,
+@Composable internal fun MimiAttachmentSheet(canMedia:Boolean,canFiles:Boolean,canDocuments:Boolean,permissionRevision:Int,onPermission:()->Unit,onCamera:()->Unit,
   onSystemGallery:()->Unit,onSystemFiles:()->Unit,onMultiDocuments:()->Unit,onSelect:(List<MimiRecentItem>)->Unit,onDismiss:()->Unit){
   val context=LocalContext.current
   var files by remember{mutableStateOf(!canMedia&&canFiles)}
@@ -79,10 +79,12 @@ internal object MimiRecents{
   }}
   LaunchedEffect(nearEnd,loading,more,data.size){if(nearEnd&&!loading&&more&&data.isNotEmpty())offset+=90}
   fun toggle(item:MimiRecentItem){
+    if((item.mime.startsWith("image/")||item.video||item.mime=="application/pdf")&&!canMedia)return
+    if(!item.mime.startsWith("image/")&&!item.video&&item.mime!="application/pdf"&&!canDocuments)return
     selected=if(selected.any{it.uri==item.uri})selected.filterNot{it.uri==item.uri}
       else if(selected.size>=8)selected
-      else if(item.video)listOf(item)
-      else selected.filterNot{it.video}+item
+      else if(item.video||item.mime=="application/pdf")listOf(item)
+      else selected.filter{!it.video&&it.mime!="application/pdf"&&it.mime.startsWith("image/")==item.mime.startsWith("image/")}+item
   }
   ModalBottomSheet(onDismissRequest=onDismiss,sheetState=state){
     Column(Modifier.fillMaxWidth().fillMaxHeight(.96f).padding(bottom=8.dp)){
@@ -93,7 +95,7 @@ internal object MimiRecents{
       if(files){
         LazyColumn(Modifier.weight(1f),state=list){
           item{ListItem(headlineContent={Text("Bộ nhớ trong")},supportingContent={Text("Chọn tệp qua Android")},leadingContent={Icon(Icons.Default.Folder,null)},modifier=Modifier.clickable(enabled=canFiles,onClick=onSystemFiles))}
-          item{ListItem(headlineContent={Text("Nhiều tài liệu")},supportingContent={Text("Chọn PDF hoặc tài liệu được hỗ trợ")},leadingContent={Icon(Icons.Default.Description,null)},modifier=Modifier.clickable(enabled=canFiles,onClick=onMultiDocuments))}
+          item{ListItem(headlineContent={Text("Nhiều tài liệu")},supportingContent={Text("Chọn nhiều Word, Excel hoặc văn bản")},leadingContent={Icon(Icons.Default.Description,null)},modifier=Modifier.clickable(enabled=canDocuments,onClick=onMultiDocuments))}
           item{Text("File gần đây",Modifier.padding(12.dp),style=MaterialTheme.typography.titleSmall)}
           items(data,key={it.uri.toString()}){item->
             ListItem(headlineContent={Text(item.name,maxLines=1,overflow=TextOverflow.Ellipsis)},supportingContent={Text((item.size/1024).coerceAtLeast(1).toString()+" KB")},leadingContent={Icon(Icons.Default.InsertDriveFile,null)},trailingContent={Checkbox(checked=selected.any{it.uri==item.uri},onCheckedChange={toggle(item)})},modifier=Modifier.clickable{toggle(item)})

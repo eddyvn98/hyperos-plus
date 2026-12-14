@@ -79,7 +79,7 @@ internal object MimiLiveCall{
     val session=JSONObject().put("modalities",JSONArray().put("text").put("audio"))
       .put("voice",MimiVoicePreferences.voice(voice))
       .put("input_audio_transcription",JSONObject().put("model","qwen3-asr-flash-realtime"))
-      .put("instructions",(instructions.take(22000)+"\nKhi cuộc gọi vừa kết nối và chưa có lời người dùng, chủ động chào một câu ngắn bằng tiếng Việt, như: Mimi đây, bạn muốn nói chuyện gì? Sau đó đối thoại tự nhiên, phản hồi mỗi lượt nói, không đọc định dạng Markdown.").take(24000))
+      .put("instructions",(instructions.take(22000)+"\nKhi cuộc gọi vừa kết nối và chưa có lời người dùng, chủ động chào một câu ngắn bằng tiếng Việt, tự xưng bằng tên hiển thị hiện tại, rồi hỏi bạn muốn nói chuyện gì. Sau đó đối thoại tự nhiên, phản hồi mỗi lượt nói, không đọc định dạng Markdown.").take(24000))
       .put("turn_detection",detection)
     if(modern){
       session.put("audio",JSONObject().put("input",JSONObject().put("format",JSONObject().put("type","pcm").put("sample_rate",16000)))
