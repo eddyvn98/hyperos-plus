@@ -39,6 +39,29 @@ internal class ComputerController(private val service:AccessibilityService,priva
   private var ownWindow=-1
   private var ownAction:ComputerAction?=null
   private var ownEventBudget=0
+  private var eventScopeActive=false
+  private var previousPackages:Array<String>?=null
+  private var previousEventTypes=0
+  /** Expand event delivery only to the explicitly approved task packages; restore on every exit. */
+  private fun installEventScope(packages:List<String>):Boolean=try{
+    val info=service.serviceInfo
+    previousPackages=info.packageNames?.copyOf()
+    previousEventTypes=info.eventTypes
+    eventScopeActive=true
+    info.packageNames=packages.toTypedArray()
+    info.eventTypes=info.eventTypes or AccessibilityEvent.TYPE_TOUCH_INTERACTION_START
+    service.serviceInfo=info
+    true
+  }catch(_:Exception){restoreEventScope();false}
+  private fun restoreEventScope(){
+    if(!eventScopeActive)return
+    try{
+      val info=service.serviceInfo
+      info.packageNames=previousPackages
+      info.eventTypes=previousEventTypes
+      service.serviceInfo=info
+    }catch(_:Exception){}finally{eventScopeActive=false;previousPackages=null}
+  }
   private fun nm()=service.getSystemService(NotificationManager::class.java)
   private fun live(ticket:Long)=ticket==generation&&allowed()&&Reminders.allowed(service)&&
     com.hyperosplus.app.ai.AgentSkillStore(service).enabled(com.hyperosplus.app.ai.AgentSkill.COMPUTER)
@@ -62,7 +85,8 @@ internal class ComputerController(private val service:AccessibilityService,priva
     val resumed=task.copy(phase="running",status="Đang quan sát lại…",
       log=if(task.pending.isBlank())task.log else task.log+("Bước trước chưa xác định: "+task.pending),
       pending="")
-    if(!ComputerSession.save(service,resumed))return false
+    if(!installEventScope(task.packages))return false
+    if(!ComputerSession.save(service,resumed)){restoreEventScope();return false}
     AgentSession.running.value=true
     AgentSession.status.value=resumed.status
     if(!notify(resumed,true)){pause("Không có thông báo dừng.");return false}
@@ -73,6 +97,7 @@ internal class ComputerController(private val service:AccessibilityService,priva
       catch(_:Exception){if(ticket==generation)pause("Không thể tiếp tục. Kiểm tra model, kết nối và màn hình.")}
       finally{if(ticket==generation){
         job=null;watchdog?.cancel();watchdog=null;target=null;observed=false
+        restoreEventScope()
         AgentSession.running.value=false
       }}
     }
@@ -100,6 +125,7 @@ internal class ComputerController(private val service:AccessibilityService,priva
     generation++
     job?.cancel();job=null;watchdog?.cancel();watchdog=null
     target=null;observed=false;ownUntil=0;ownEventBudget=0
+    restoreEventScope()
     AgentSession.running.value=false;AgentSession.status.value=reason
     val paused=task.copy(phase="paused",status=reason)
     // Preserve the already durable running/pending record if disk fails; RAM must still stop.
@@ -112,7 +138,7 @@ internal class ComputerController(private val service:AccessibilityService,priva
     if(ok)nm().cancel(NOTIFICATION)
     return ok
   }
-  fun detach(){pause("Accessibility đã ngắt. Cần xác nhận tiếp tục.");nm().cancel(NOTIFICATION)}
+  fun detach(){pause("Accessibility đã ngắt. Cần xác nhận tiếp tục.");restoreEventScope();nm().cancel(NOTIFICATION)}
   fun event(event:AccessibilityEvent){
     if(job?.isActive!=true||!observed)return
     if(event.eventType==AccessibilityEvent.TYPE_TOUCH_INTERACTION_START){pause("Bạn đang điều khiển.");return}
@@ -131,10 +157,14 @@ internal class ComputerController(private val service:AccessibilityService,priva
       ComputerAction.SCROLL_DOWN,ComputerAction.SCROLL_UP->AccessibilityEvent.TYPE_VIEW_SCROLLED
       else->-1
     }
-    val own=ownEventBudget>0&&SystemClock.elapsedRealtime()<=ownUntil&&event.windowId==ownWindow&&
-      event.packageName?.toString()==target&&(resource.isBlank()||ownResource.isBlank()||resource==ownResource)&&event.eventType==expected
+    val inTransition=ownEventBudget>0&&SystemClock.elapsedRealtime()<=ownUntil&&event.packageName?.toString()==target
+    val sameControl=event.windowId==ownWindow&&(resource.isBlank()||ownResource.isBlank()||resource==ownResource)
+    val own=inTransition&&(sameControl&&event.eventType==expected||
+      event.eventType in setOf(AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED,AccessibilityEvent.TYPE_VIEW_SCROLLED))
     if(own){ownEventBudget--;return}
-    pause("Đã tạm dừng khi phát hiện thao tác khác.")
+    // Scroll/text events may originate from async rendering, not user input.
+    // Only a real click outside the agent transition or explicit touch takes over.
+    if(event.eventType==AccessibilityEvent.TYPE_VIEW_CLICKED)pause("Đã tạm dừng khi phát hiện thao tác khác.")
   }
   private data class Frame(val window:Int,val bounds:Rect,val nodes:List<ComputerNode>,
     val handles:List<AccessibilityNodeInfo>,val text:String,val fingerprint:String,val redacted:Boolean=false)
@@ -167,17 +197,27 @@ internal class ComputerController(private val service:AccessibilityService,priva
           continue
         }
         if(ComputerPolicy.sensitive(resource)){if(!task.scoped)return null;redacted=true;continue}
-        val label=(if(node.isEditable)listOf(desc,hint).filter{it.isNotBlank()}.distinct().joinToString(" · ") else listOf(text,desc).filter{it.isNotBlank()}.distinct().joinToString(" · ")).take(180)
+        val ownLabel=if(node.isEditable)listOf(desc,hint) else listOf(text,desc)
+        val childLabels=if(task.scoped&&node.isClickable&&ownLabel.all{it.isBlank()}) (0 until minOf(node.childCount,4)).mapNotNull{i->
+          node.getChild(i)?.takeIf{it.isVisibleToUser&&!it.isClickable&&!it.isEditable&&!it.isPassword&&it.packageName?.toString()==pkg}?.let{child->
+            listOf(child.text?.toString().orEmpty(),child.contentDescription?.toString().orEmpty())
+              .filter{it.isNotBlank()&&!ComputerPolicy.sensitive(it)}.joinToString(" ").takeIf{it.isNotBlank()}
+          }
+        } else emptyList()
+        val label=(ownLabel+childLabels).filter{it.isNotBlank()}.distinct().joinToString(" · ").take(180)
         if(label.isNotBlank()&&chars+label.length+1<=5000&&lines.add(label))chars+=label.length+1
-        if(node.isEnabled){
+        if(node.isEnabled&&!node.isCheckable&&!(node.className?.toString().orEmpty().let{it.endsWith("SeekBar")||it.endsWith("Switch")||it.endsWith("ToggleButton")||it.endsWith("CheckBox")||it.endsWith("RadioButton")})){
           val forward=node.actionList.any{it.id==AccessibilityNodeInfo.ACTION_SCROLL_FORWARD}
           val backward=node.actionList.any{it.id==AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD}
-          val kind=ComputerPolicy.classify(pkg,resource,label,node.isEditable,node.isClickable,node.isScrollable,forward,backward,task.scoped)
+          val clickable=node.isClickable&&node.actionList.any{it.id==AccessibilityNodeInfo.ACTION_CLICK}
+          val editable=node.isEditable&&node.actionList.any{it.id==AccessibilityNodeInfo.ACTION_SET_TEXT}
+          val kind=if(node.isEditable&&!editable)ComputerControl.OTHER else ComputerPolicy.classify(pkg,resource,label,editable,clickable,node.isScrollable,forward,backward,task.scoped)
           if(kind!=ComputerControl.OTHER){
             val r=Rect().also(node::getBoundsInScreen)
             if(!r.isEmpty&&bounds.contains(r)){
               nodes.add(ComputerNode(handles.size,resource,label,kind,r.left,r.top,r.right,r.bottom,
-                node.isEditable&&query.isNotEmpty()&&text==query,forward,backward))
+                node.isEditable&&query.isNotEmpty()&&text==query,forward,backward,
+                node.actionList.any{it.id==AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id}))
               handles.add(node)
             }
           }
@@ -248,6 +288,7 @@ internal class ComputerController(private val service:AccessibilityService,priva
     var waits=0
     var stale=0
     var unchanged=0
+    val attempted=mutableSetOf<String>()
     val names=ComputerPolicy.catalog(service)
     fun appendResult(task:ComputerTask,note:String):String=(listOf(task.result,note).filter{it.isNotBlank()}).joinToString("\n\n").take(6000)
     while(live(ticket)){
@@ -265,19 +306,19 @@ internal class ComputerController(private val service:AccessibilityService,priva
         var ready=false
         repeat(16){if(!ready){delay(250);if(!live(ticket))return;if(service.rootInActiveWindow?.packageName?.toString()==pkg)ready=true}}
         if(!ready){pause("Chưa xác minh được cửa sổ "+name+".");return}
-        observed=true;delay(500)
+        observed=true;ownUntil=SystemClock.elapsedRealtime()+1500;delay(500)
       }
       val before=frame(pkg)?:run{pause("Màn hình không an toàn hoặc không đọc được. Bạn tiếp quản.");return}
       if(!update(task.copy(status="Mimi · quan sát "+name+" · "+task.steps+"/"+ComputerPolicy.MAX_STEPS)))return
       val image=if(task.vision)screenshot(pkg,before) else null
       if(!live(ticket)){image?.fill(0);return}
-      if(frame(pkg)?.fingerprint!=before.fingerprint){
+      if(image!=null&&frame(pkg)?.fingerprint!=before.fingerprint){
         image?.fill(0)
         if(++stale>5){pause("Màn hình thay đổi liên tục. Bạn tiếp quản.");return}
         delay(300);continue
       }
       val controls=JSONArray(before.nodes.take(80).map{n->JSONObject().put("id",n.id).put("kind",n.kind.name)
-        .put("label",n.label).put("queryMatches",n.queryMatches).put("forward",n.forward).put("backward",n.backward)
+        .put("label",n.label).put("resource",n.resource).put("queryMatches",n.queryMatches).put("canSubmit",n.canSubmit).put("forward",n.forward).put("backward",n.backward)
         .put("bounds",JSONArray(listOf(n.left-before.bounds.left,n.top-before.bounds.top,n.right-before.bounds.left,n.bottom-before.bounds.top)))})
       val message="Mục tiêu: "+task.goal+"\nApp: "+name+"\nCòn app: "+task.packages.drop(task.index+1).map{names[it]?:ComputerPolicy.apps[it]?:it}+
         "\nĐã cấp chuỗi tìm kiếm: "+task.query.isNotEmpty()+"\nTiến độ: "+task.log.takeLast(12).joinToString("; ")+
@@ -288,7 +329,10 @@ internal class ComputerController(private val service:AccessibilityService,priva
       if(!live(ticket))return
       val decision=ComputerPolicy.parse(reply.text)?:run{pause("Model trả thao tác không hợp lệ.");return}
       val fresh=frame(pkg)?:run{pause("Cửa sổ đã đổi.");return}
-      if(fresh.fingerprint!=before.fingerprint){
+      val plannedNode=decision.id?.let{id->before.nodes.take(80).singleOrNull{it.id==id}}
+      val freshNode=decision.id?.let{id->fresh.nodes.singleOrNull{it.id==id}}
+      val targetStable=before.window==fresh.window&&plannedNode!=null&&freshNode!=null&&ComputerPolicy.sameTarget(plannedNode,freshNode)
+      if(fresh.fingerprint!=before.fingerprint&&(!task.scoped||!targetStable)){
         if(++stale>5){pause("Màn hình thay đổi liên tục. Không thực thi trên mục tiêu cũ.");return}
         delay(300);continue
       }
@@ -326,20 +370,32 @@ internal class ComputerController(private val service:AccessibilityService,priva
       }
       waits=0
       val chosen=fresh.nodes.single{it.id==decision.id}
+      val attemptKey=listOf(pkg,fresh.window.toString(),fresh.fingerprint,chosen.resource,chosen.label,chosen.id.toString(),decision.action.name).joinToString("|")
+      if(attemptKey in attempted){
+        if(++unchanged>2){pause("Model lặp lại thao tác chưa có kết quả. Bạn tiếp quản.");return}
+        if(!update(current.copy(steps=current.steps+1,log=current.log+("Đã thử "+decision.action.name+" trên "+chosen.label.take(50)+"; chọn cách khác."),status="Đang tìm cách khác")))return
+        continue
+      }
       val pending=current.copy(steps=current.steps+1,pending=name+" · "+decision.action.name,
         status="Mimi · "+name+" · "+decision.action.name)
       // Durable intent before any UI mutation. Do not replay this intent on recovery.
       if(!update(pending))return
       val again=frame(pkg)
-      if(!live(ticket)||again==null||again.fingerprint!=fresh.fingerprint){pause("Màn hình đã đổi trước thao tác.");return}
+      if(!live(ticket)||again==null){pause("Màn hình đã đổi trước thao tác.");return}
       val liveNode=again.nodes.singleOrNull{it.id==chosen.id}
-      if(liveNode==null||!ComputerPolicy.sameTarget(chosen,liveNode)){pause("Điều khiển đã thay đổi.");return}
+      if(again.window!=fresh.window||liveNode==null||!ComputerPolicy.sameTarget(chosen,liveNode)||
+        (!task.scoped&&again.fingerprint!=fresh.fingerprint)){
+        if(++stale>5){pause("Điều khiển đã thay đổi liên tục.");return}
+        if(!update(pending.copy(pending="",log=pending.log+("Mục tiêu đã đổi trước thao tác; chưa thực hiện."),status="Đang quan sát lại")))return
+        continue
+      }
       val handle=again.handles[chosen.id]
       if(!handle.refresh()||handle.windowId!=again.window||handle.packageName?.toString()!=pkg||!handle.isVisibleToUser||!handle.isEnabled){
         pause("Điều khiển không còn khả dụng.");return
       }
       ownWindow=again.window;ownResource=chosen.resource;ownAction=decision.action
       ownUntil=SystemClock.elapsedRealtime()+1800;ownEventBudget=8
+      attempted.add(attemptKey)
       val ok=when(decision.action){
         ComputerAction.CLICK->handle.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         ComputerAction.TYPE->handle.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,Bundle().apply{
@@ -352,10 +408,13 @@ internal class ComputerController(private val service:AccessibilityService,priva
         ComputerAction.SCROLL_UP->handle.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
         else->false
       }
-      if(!ok){pause("Android từ chối thao tác. Không tự thử lại.");return}
+      if(!ok){
+        if(!task.scoped||++unchanged>2){pause("Android từ chối thao tác. Không tự thử lại.");return}
+        if(!update(pending.copy(pending="",log=pending.log+(pending.pending+" · Android từ chối; thử cách khác, không lặp."),status="Đang chọn cách khác")))return
+        continue
+      }
       delay(1000)
       if(!live(ticket))return
-      ownUntil=0;ownEventBudget=0
       val after=frame(pkg)
       val verified=after!=null&&when(decision.action){
         ComputerAction.TYPE->after.nodes.any{it.kind==ComputerControl.SEARCH_INPUT&&it.queryMatches}
