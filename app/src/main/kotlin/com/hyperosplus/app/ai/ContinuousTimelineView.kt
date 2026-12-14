@@ -176,7 +176,7 @@ import java.time.format.DateTimeFormatter
                 Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
                   TextButton(onClick={onFollowUp(message,"")}){Text("Bổ sung")}
                   if(working)TextButton(enabled=run?.finishing!=true,onClick={onStop(row.owner)}){Text("Dừng")}
-                  else if(!row.complete)TextButton(onClick=onActivity){Text("Hoạt động")}
+                  else if(!row.complete){TextButton(onClick=onActivity){Text("Hoạt động")};TextButton(onClick={onRedact(listOf(message.ref))}){Text("Xóa",color=MaterialTheme.colorScheme.error)}}
                 }
               }
             }
@@ -223,9 +223,9 @@ import java.time.format.DateTimeFormatter
                   DropdownMenuItem(text={Text(emoji)},onClick={menu=false;flag(reaction=react)})}
                 DropdownMenuItem(text={Text("Chọn nhiều")},onClick={menu=false;selectionMode=true;selected=setOf(message.ref)})
                 DropdownMenuItem(text={Text("Ẩn tin này")},onClick={menu=false;onHide(listOf(message.ref))})
-                if(run==null)DropdownMenuItem(text={Text("Xóa tin này")},onClick={menu=false;onRedact(listOf(message.ref))})
+                DropdownMenuItem(text={Text("Xóa tin này")},onClick={menu=false;onRedact(listOf(message.ref))})
               }
-              if(row.complete&&!unsaved&&run==null&&ContinuousTimeline.isWork(row.owner)&&row.position==0)
+              if(row.complete&&!unsaved&&ContinuousTimeline.isWork(row.owner)&&row.position==0)
                 DropdownMenuItem(text={Text("Xóa lượt chat")},onClick={menu=false;onDelete(message)})
             }
           }
