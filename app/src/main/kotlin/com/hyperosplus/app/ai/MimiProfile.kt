@@ -93,7 +93,7 @@ private class ProfileTabCache{
   var more by mutableStateOf(true)
   var requested by mutableStateOf(0)
   var failure by mutableStateOf(false)
-  var initialized=false
+  var loadedRequest=-1
 }
 @OptIn(ExperimentalFoundationApi::class)
 @Composable internal fun MimiProfileDialog(name:String,avatar:ByteArray?,store:AgentWebHistoryStore,revision:Long,
@@ -130,7 +130,7 @@ private class ProfileTabCache{
     if(wasCollapsed&&states[index].firstVisibleItemIndex==0)scope.launch{states[index].scrollToItem(1)}
   }
   LaunchedEffect(cache,cache.requested){
-    if(!cache.more||cache.initialized&&cache.requested==0)return@LaunchedEffect
+    if(!cache.more||cache.loadedRequest==cache.requested)return@LaunchedEffect
     cache.loading=true;cache.failure=false
     try{
       if(tab==2){
@@ -143,7 +143,7 @@ private class ProfileTabCache{
         val page=withContext(Dispatchers.IO){store.profileMediaPage(tab,cache.media.lastOrNull())}
         cache.media=(cache.media+page).distinctBy{it.owner+":"+it.position+":"+it.kind};cache.more=page.size==60
       }
-      cache.initialized=true
+      cache.loadedRequest=cache.requested
     }catch(e:CancellationException){throw e}catch(_:Exception){cache.failure=true}
     finally{cache.loading=false}
   }

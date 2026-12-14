@@ -34,6 +34,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -107,7 +108,7 @@ internal object MimiRecents{
   Dialog(onDismissRequest={if(expanded)expanded=false else onDismiss()},properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)){
     Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black.copy(alpha=.32f)).statusBarsPadding().navigationBarsPadding()){
       Box(Modifier.fillMaxSize().clickable(onClick=onDismiss))
-      Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(heightFraction),shape=androidx.compose.foundation.shape.RoundedCornerShape(topStart=24.dp,topEnd=24.dp)){
+      Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(heightFraction).testTag("attachment-sheet"),shape=androidx.compose.foundation.shape.RoundedCornerShape(topStart=24.dp,topEnd=24.dp)){
         Column(Modifier.fillMaxSize().padding(bottom=8.dp)){
           Box(Modifier.fillMaxWidth().height(28.dp).pointerInput(expanded,threshold){
             var total=0f
@@ -137,7 +138,7 @@ internal object MimiRecents{
         }
       }
       if(selected.isNotEmpty())Button(onClick={onSelect(selected)},enabled=canMedia||canDocuments,modifier=Modifier.fillMaxWidth().padding(horizontal=12.dp)){Text("Thêm "+selected.size+" mục")}
-      Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),horizontalArrangement=Arrangement.SpaceEvenly,verticalAlignment=Alignment.CenterVertically){
+      Row(Modifier.fillMaxWidth().padding(horizontal=12.dp).testTag("attachment-tabs"),horizontalArrangement=Arrangement.SpaceEvenly,verticalAlignment=Alignment.CenterVertically){
         FilterChip(selected=!files,onClick={files=false},enabled=canMedia,label={Text("Bộ sưu tập")},leadingIcon={Icon(Icons.Default.Image,null,Modifier.size(18.dp))})
         FilterChip(selected=files,onClick={files=true},enabled=canFiles,label={Text("Files")},leadingIcon={Icon(Icons.Default.Folder,null,Modifier.size(18.dp))})
         IconButton(onClick=if(files)onSystemFiles else onSystemGallery){Icon(Icons.Default.FolderOpen,"Mở bộ chọn hệ thống")}
