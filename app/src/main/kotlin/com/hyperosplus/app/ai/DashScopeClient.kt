@@ -220,7 +220,10 @@ internal object DashScopeClient {
     put(tool("remind","Đặt thông báo nhắc việc của Mimi sau N phút; không phải báo thức Đồng hồ Android. Không dùng cho yêu cầu báo thức hoặc đánh thức.",JSONObject().put("type","object").put("properties",JSONObject().apply{put("minutes",JSONObject().put("type","integer").put("minimum",1).put("maximum",1440));put("label",JSONObject().put("type","string").put("maxLength",160))}).put("required",JSONArray().apply{put("minutes");put("label")})))
     put(tool("draft_sms","Soạn bản nháp tin nhắn SMS.",JSONObject().put("type","object").put("properties",JSONObject().apply{put("number",JSONObject().put("type","string").put("description","Số điện thoại người nhận"));put("message",JSONObject().put("type","string").put("description","Nội dung tin nhắn"))}).put("required",JSONArray().apply{put("number");put("message")})))
     put(tool("calendar","Chuẩn bị sự kiện để người dùng xem và lưu trong Mimi qua lịch đồng bộ Android. Không cần mở app lịch, không gửi lời mời.",JSONObject().put("type","object").put("properties",JSONObject().apply{put("title",JSONObject().put("type","string"));put("start",JSONObject().put("type","string").put("description","ISO 8601 có offset"));put("end",JSONObject().put("type","string").put("description","ISO 8601 có offset"))}).put("required",JSONArray().apply{put("title");put("start");put("end")})))
-    put(tool("dial","Mở trình gọi điện với số điện thoại.",JSONObject().put("type","object").put("properties",JSONObject().put("number",JSONObject().put("type","string"))).put("required",JSONArray().put("number"))))
+    put(tool("dial_contact","Mở ứng dụng Điện thoại với số từ danh bạ Android khi người dùng muốn gọi một người theo tên nhưng chưa cho số. Chỉ truyền nguyên văn tên do người dùng vừa nêu, không đoán hay tìm số trên web. Mimi tra cục bộ, chỉ mở bàn phím gọi khi đúng một tên và một số, hoặc cho người dùng chọn khi cần. Không gọi tự động. Công cụ chỉ nhận tên và không trả danh sách liên hệ hay số điện thoại về model.",
+      JSONObject().put("type","object").put("properties",JSONObject().put("name",stringField("Tên liên hệ xuất hiện trong yêu cầu hiện tại",ContactDialPolicy.MAX_NAME)))
+        .put("required",JSONArray().put("name")).put("additionalProperties",false)))
+    put(tool("dial","Mở trình gọi điện với số điện thoại được người dùng cung cấp. Nếu người dùng nêu tên và không cung cấp số, dùng dial_contact. Không đoán số.",JSONObject().put("type","object").put("properties",JSONObject().put("number",JSONObject().put("type","string"))).put("required",JSONArray().put("number"))))
     put(tool("web_search","Mở trình duyệt tới trang kết quả tìm kiếm; không trả dữ liệu web về model.",JSONObject().put("type","object").put("properties",JSONObject().put("query",JSONObject().put("type","string"))).put("required",JSONArray().put("query"))))
   }
 
@@ -303,6 +306,10 @@ internal object DashScopeClient {
           PhoneAction.CalendarDraft(title, start, end)
         }
         "dial" -> PhoneAction.Dial(field(args, "number", 19).takeIf(AiPolicy::validPhone) ?: invalid())
+        "dial_contact" -> {
+          if(args.keys().asSequence().toSet()!=setOf("name"))invalid()
+          PhoneAction.DialContact(field(args,"name",ContactDialPolicy.MAX_NAME).takeIf(ContactDialPolicy::validName)?:invalid("name"))
+        }
         "web_search" -> PhoneAction.WebSearch(field(args, "query", 500))
         else -> invalid("unknown function")
       }

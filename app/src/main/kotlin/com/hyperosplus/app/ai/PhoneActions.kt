@@ -47,6 +47,7 @@ internal sealed interface PhoneAction {
   data class OpenSettings(val page: String) : PhoneAction
   data class Remind(val minutes: Int, val label: String, val daily: Boolean = false, val batteryBelow: Int? = null) : PhoneAction
   data class Dial(val number: String) : PhoneAction
+  data class DialContact(val name:String) : PhoneAction
   data class DraftSms(val number: String, val message: String) : PhoneAction
   data class CalendarDraft(val title: String, val start: String, val end: String) : PhoneAction
   data class WebSearch(val query: String) : PhoneAction
@@ -55,7 +56,7 @@ internal sealed interface PhoneAction {
 
 /** Independent non-sending native paths need not wait behind an unrelated permission card. */
 internal fun PhoneAction.allowsDirectHandoff()= this is PhoneAction.OpenApp||this is PhoneAction.Directions||
-  this is PhoneAction.DraftEmail||this is PhoneAction.Alarm||this is PhoneAction.Timer||this is PhoneAction.CalendarDraft
+  this is PhoneAction.DraftEmail||this is PhoneAction.Alarm||this is PhoneAction.Timer||this is PhoneAction.CalendarDraft||this is PhoneAction.DialContact
 
 /** Rendering only. A model's plain JSON is never executable. */
 internal object PhoneReplyPresentation {
@@ -127,6 +128,8 @@ Nếu cần nhiều thao tác độc lập, trả {"steps":[object1,object2]} t�
           "dial" -> if (keys == setOf("action", "number")) {
             str("number", 24)?.takeIf(AiPolicy::validPhone)?.let { PhoneAction.Dial(it) }
           } else null
+          "dial_contact" -> if(keys==setOf("action","name"))
+            str("name",ContactDialPolicy.MAX_NAME)?.takeIf(ContactDialPolicy::validName)?.let{PhoneAction.DialContact(it)} else null
           "draft_sms" -> if (keys == setOf("action", "number", "message")) {
             val number = str("number", 24)?.takeIf(AiPolicy::validPhone)
             val message = (obj.opt("message") as? String)?.takeIf { it.isNotBlank() && it.length <= 1600 && '\u0000' !in it }

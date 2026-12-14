@@ -43,8 +43,8 @@ internal object AgentBackground {
   private val phoneApprovals = mutableStateMapOf<String, PhoneApproval>()
   fun nextPhoneApproval(): PhoneApproval? = phoneApprovals.values
     .filter { phoneApproval(it.id)!=null }.minByOrNull { it.createdAt }
-  fun nextAutomaticPhoneApproval(): PhoneApproval? = phoneApprovals.values
-    .filter { it.action.allowsDirectHandoff()&&phoneApproval(it.id)!=null }.minByOrNull { it.createdAt }
+  fun nextAutomaticPhoneApproval(except:String?=null): PhoneApproval? = phoneApprovals.values
+    .filter { it.id!=except&&it.action.allowsDirectHandoff()&&phoneApproval(it.id)!=null }.minByOrNull { it.createdAt }
   fun phoneApproval(id: String): PhoneApproval? = phoneApprovals[id]?.takeIf { approval ->
     runs[approval.owner]?.let { !it.stopped && !it.finishing && it.current?.id == approval.requestId } == true
   }
@@ -597,6 +597,8 @@ internal object AgentBackground {
                     action is PhoneAction.InvalidTool -> PhoneOutcome("invalid_arguments",action.reason+" Hãy sửa theo schema công cụ và thử lại nếu phù hợp. Không có thao tác nào được thực hiện cho lời gọi này.")
                     action is PhoneAction.OpenApp&&batch.actions.filterIsInstance<PhoneAction.ComputerUse>().any{task->task.apps.any{it.equals(action.name,true)}} -> PhoneOutcome("skipped","Computer Use sẽ tự mở ứng dụng trong phạm vi đã duyệt.")
                     action is PhoneAction.ReadClock -> PhoneOutcome("observed",ContextualWeb.clock())
+                    action is PhoneAction.DialContact&&!ContactDialPolicy.explicitlyNamed(action.name,request.user) ->
+                      PhoneOutcome("needs_name","Hỏi người dùng tên cần gọi trong yêu cầu hiện tại. Chưa tra danh bạ hay mở ứng dụng Điện thoại.",true)
                     !executed.add(action) -> PhoneOutcome("skipped", "Thao tác trùng với bước trước; không thực thi lại.")
                     else -> awaitPhoneAction(ctx,run,request,action)
                   }

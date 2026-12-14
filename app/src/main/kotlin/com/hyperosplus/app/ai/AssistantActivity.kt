@@ -210,6 +210,8 @@ class AssistantActivity : ComponentActivity() {
   private var backgroundProposalId by mutableStateOf<String?>(null)
   private var appMatches by mutableStateOf<List<AppEntry>>(emptyList())
   private var phoneAppSearch by mutableStateOf("")
+  private data class ContactDialUi(val approvalId:String,val name:String,val result:ContactDialResult?=null)
+  private var contactDial by mutableStateOf<ContactDialUi?>(null)
   private var selectedApp by mutableStateOf<AppEntry?>(null)
   private var searchQuery by mutableStateOf("")
   private var apps by mutableStateOf<List<AppEntry>>(emptyList())
@@ -426,6 +428,13 @@ class AssistantActivity : ComponentActivity() {
     voicePermissionPending=false
     if (granted) { if(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))startRecording() else status="Đã cấp quyền microphone. Bấm mic để ghi âm." }
     else status = "Chưa có quyền microphone."
+  }
+  private val contactPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+    val pending=contactDial
+    if(pending!=null&&pending.result==null){
+      if(granted)lookupContactDial(pending)
+      else closeContactDial(pending,"denied","Chưa có quyền đọc danh bạ. Chưa mở trình gọi.")
+    }
   }
   private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
     completionAvailable=TaskNotifications.available(this)
@@ -1494,10 +1503,81 @@ class AssistantActivity : ComponentActivity() {
     is PhoneAction.Remind -> "Nhắc sau ${action.minutes} phút: ${action.label}" +
       (if (action.daily) " · mỗi 24h" else "") + (action.batteryBelow?.let { " · nếu pin dưới $it%" } ?: "")
     is PhoneAction.Dial -> "Mở trình gọi: ${action.number}"
+    is PhoneAction.DialContact -> "Tìm trong danh bạ: "+action.name
     is PhoneAction.DraftSms -> "Soạn SMS tới ${action.number}: ${action.message}"
     is PhoneAction.CalendarDraft -> "Lịch nháp: ${action.title} · ${action.start} – ${action.end}"
     is PhoneAction.WebSearch -> "Tìm web: ${action.query}"
     is PhoneAction.Answer -> "Trả lời"
+  }
+
+  private fun hasContactPermission() =
+    ContextCompat.checkSelfPermission(this,Manifest.permission.READ_CONTACTS)==PackageManager.PERMISSION_GRANTED
+
+  private fun beginContactDial(approval:AgentBackground.PhoneApproval){
+    val action=approval.action as? PhoneAction.DialContact?:return
+    if(contactDial!=null||AgentBackground.phoneApproval(approval.id)==null||!skillEnabled(Mode.AGENT)||
+      !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))return
+    if(!ContactDialPolicy.explicitlyNamed(action.name,approval.question)){
+      AgentBackground.resolvePhoneApproval(approval.id,AgentBackground.PhoneOutcome(
+        "needs_name","Cần tên do người dùng cung cấp. Chưa tra danh bạ.",true))
+      return
+    }
+    closeKeyboard()
+    val pending=ContactDialUi(approval.id,action.name)
+    contactDial=pending
+    if(hasContactPermission())lookupContactDial(pending)
+    else{
+      status="Mimi cần quyền danh bạ để tìm số trên máy; không gửi danh bạ lên AI."
+      try{contactPermission.launch(Manifest.permission.READ_CONTACTS)}
+      catch(_:RuntimeException){closeContactDial(pending,"unavailable","Android không mở được quyền danh bạ. Chưa mở trình gọi.")}
+    }
+  }
+
+  private fun lookupContactDial(pending:ContactDialUi){
+    if(contactDial!=pending||AgentBackground.phoneApproval(pending.approvalId)==null)return
+    if(!hasContactPermission()){
+      closeContactDial(pending,"denied","Chưa có quyền đọc danh bạ. Chưa mở trình gọi.");return
+    }
+    status="Đang tìm liên hệ trên máy…"
+    lifecycleScope.launch{
+      val result=withContext(Dispatchers.IO){LocalContactDial.lookup(this@AssistantActivity,pending.name)}
+      if(contactDial!=pending||AgentBackground.phoneApproval(pending.approvalId)==null)return@launch
+      when(result){
+        ContactDialResult.NoMatch->closeContactDial(pending,"not_found","Không tìm thấy liên hệ khớp có số điện thoại. Hãy cho Mimi tên đầy đủ hơn.")
+        ContactDialResult.TooMany->closeContactDial(pending,"ambiguous","Có quá nhiều kết quả. Hãy cho Mimi tên đầy đủ hơn để tránh nhầm.")
+        ContactDialResult.Unavailable->closeContactDial(pending,"unavailable","Không đọc được danh bạ Android. Chưa mở trình gọi.")
+        is ContactDialResult.Ready->contactDial=pending.copy(result=result)
+        is ContactDialResult.Choose->{
+          contactDial=pending.copy(result=result);status="Chọn đúng liên hệ và số muốn mở trong Điện thoại."
+        }
+      }
+    }
+  }
+
+  private fun closeContactDial(pending:ContactDialUi,outcome:String,detail:String){
+    if(contactDial!=pending)return
+    contactDial=null
+    status=detail
+    // Only the status crosses into the model. Resolved names, contacts and numbers never do.
+    AgentBackground.resolvePhoneApproval(pending.approvalId,AgentBackground.PhoneOutcome(outcome,detail,true))
+  }
+
+  private fun deliverContactDial(pending:ContactDialUi,option:ContactDialOption){
+    if(contactDial!=pending||AgentBackground.phoneApproval(pending.approvalId)?.action !is PhoneAction.DialContact||
+      !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))return
+    if(!hasContactPermission()||!skillEnabled(Mode.AGENT)){
+      closeContactDial(pending,"denied","Không còn quyền danh bạ hoặc quyền thao tác. Chưa mở trình gọi.");return
+    }
+    val selected=when(val result=pending.result){
+      is ContactDialResult.Ready->result.option==option
+      is ContactDialResult.Choose->option in result.options
+      else->false
+    }
+    if(!selected)return
+    val opened=LocalContactDial.dialerIntent(option.number)?.let(::openIntent)==true
+    closeContactDial(pending,if(opened)"dispatched" else "failed",
+      if(opened)"Đã mở Điện thoại với số đã chọn. Chưa thực hiện cuộc gọi."
+      else "Không mở được bàn phím gọi. Chưa thực hiện cuộc gọi.")
   }
 
   private fun clearPhoneDialog() {
@@ -1524,6 +1604,7 @@ class AssistantActivity : ComponentActivity() {
       return
     }
     val action = approval.action
+    if(action is PhoneAction.DialContact){beginContactDial(approval);return}
     if(action is PhoneAction.ComputerUse){
       if(!skillEnabled(Mode.COMPUTER)){
         AgentBackground.resolvePhoneApproval(approval.id,AgentBackground.PhoneOutcome("unavailable","Computer Use đang tắt.",true))
@@ -1606,6 +1687,7 @@ class AssistantActivity : ComponentActivity() {
           reminders = Reminders.list(this)
         }
         is PhoneAction.Dial -> openIntent(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", action.number, null)))
+        is PhoneAction.DialContact -> false // Resolved locally in beginContactDial.
         is PhoneAction.DraftSms -> openIntent(Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", action.number, null))
           .putExtra("sms_body", action.message))
         is PhoneAction.CalendarDraft -> openIntent(Intent(this, com.hyperosplus.app.calendar.CalendarActivity::class.java)
@@ -1628,6 +1710,7 @@ class AssistantActivity : ComponentActivity() {
       is PhoneAction.OpenSettings -> "Android đã mở trang cài đặt "+action.page+"; chưa thay đổi cài đặt."
       is PhoneAction.Remind -> "Đã đặt nhắc sau khoảng ${action.minutes} phút: ${action.label}. Android có thể trì hoãn."
       is PhoneAction.Dial -> "Đã mở trình gọi điện; chưa thực hiện cuộc gọi."
+      is PhoneAction.DialContact -> "Chưa tra danh bạ."
       is PhoneAction.DraftSms -> "Đã mở bản nháp SMS; chưa gửi."
       is PhoneAction.CalendarDraft -> "Đã mở bản nháp lịch; chưa lưu sự kiện."
       is PhoneAction.WebSearch -> "Đã mở trang tìm kiếm trong trình duyệt; chưa đọc kết quả web."
@@ -1644,6 +1727,7 @@ class AssistantActivity : ComponentActivity() {
     val action=approval.action
     if(!skillEnabled(Mode.AGENT)||AgentBackground.phoneApproval(approval.id)==null||busy||
       proposal!=null||computerGoal!=null||AgentSession.running.value||!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))return
+    if(action is PhoneAction.DialContact){beginContactDial(approval);return}
     // Opening a prepared draft does not send mail or save an event. The calendar screen owns its one save action.
     if(action is PhoneAction.Directions||action is PhoneAction.DraftEmail||action is PhoneAction.Alarm||action is PhoneAction.Timer||action is PhoneAction.CalendarDraft){
       backgroundProposalId=approval.id;proposal=action;confirmAction();return
@@ -1819,8 +1903,21 @@ class AssistantActivity : ComponentActivity() {
     LaunchedEffect(scopedApprovalId,scopedApproval){
       if(scopedApprovalId!=null&&scopedApproval==null){computerApprovalId=null;computerGoal=null}
     }
-    val automaticApproval=AgentBackground.nextAutomaticPhoneApproval()
-    LaunchedEffect(automaticApproval?.id,enabled,page,proposal,computerGoal){
+    val contactRequest=contactDial
+    val contactApproval=contactRequest?.let{AgentBackground.phoneApproval(it.approvalId)}
+    LaunchedEffect(contactRequest,contactApproval!=null,page,enabled){
+      if(contactRequest==null)return@LaunchedEffect
+      if(contactApproval==null){
+        if(contactDial==contactRequest)contactDial=null
+        return@LaunchedEffect
+      }
+      val selected=(contactRequest.result as? ContactDialResult.Ready)?.option?:return@LaunchedEffect
+      if(page==Page.MAIN&&enabled)lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED){
+        deliverContactDial(contactRequest,selected)
+      }
+    }
+    val automaticApproval=AgentBackground.nextAutomaticPhoneApproval(except=contactRequest?.approvalId)
+    LaunchedEffect(automaticApproval?.id,contactRequest?.approvalId,enabled,page,proposal,computerGoal){
       val pending=automaticApproval
       if(enabled&&page==Page.MAIN&&proposal==null&&computerGoal==null&&pending!=null){
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED){tryAutomaticOpen(pending)}
@@ -2585,6 +2682,26 @@ class AssistantActivity : ComponentActivity() {
       confirmButton = { TextButton(onClick = ::startComputerTask) { Text("Bắt đầu") } },
       dismissButton = { TextButton(onClick = { taskConfirmation = false }) { Text("Hủy") } },
     )
+    contactDial?.let { pending ->
+      val choices=(pending.result as? ContactDialResult.Choose)?.options
+      if(choices!=null&&AgentBackground.phoneApproval(pending.approvalId)!=null){
+        AlertDialog(
+          onDismissRequest={closeContactDial(pending,"cancelled","Đã hủy tìm người để gọi. Chưa thực hiện cuộc gọi.")},
+          title={Text("Chọn liên hệ và số")},
+          text={
+            Column(Modifier.heightIn(max=340.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)){
+              Text("Danh bạ chỉ dùng trên máy. Sau khi chọn, bạn tự bấm Gọi trong Điện thoại.")
+              choices.forEach { option ->
+                OutlinedButton(onClick={deliverContactDial(pending,option)},modifier=Modifier.fillMaxWidth()){
+                  Text(option.name+"\n"+listOf(option.type,option.number).filter{it.isNotBlank()}.joinToString(" · "))
+                }
+              }
+            }
+          },
+          confirmButton={TextButton(onClick={closeContactDial(pending,"cancelled","Đã hủy tìm người để gọi. Chưa thực hiện cuộc gọi.")}){Text("Hủy")}}
+        )
+      }
+    }
     proposal?.let { action ->
       AlertDialog(
         onDismissRequest = { cancelPlan() },
@@ -2623,6 +2740,7 @@ class AssistantActivity : ComponentActivity() {
                 (action.batteryBelow?.let { " Chỉ nhắc nếu pin dưới $it% tại thời điểm đến hạn." } ?: "") +
                 " Nhãn nhắc được lưu cục bộ cho đến khi chạy/hủy; Android có thể trì hoãn.")
               is PhoneAction.Dial -> Text("Mở trình gọi điện với số ${action.number}. Bạn tự bấm gọi.")
+              is PhoneAction.DialContact -> Text(describeAction(action))
               is PhoneAction.DraftSms -> Text("Mở bản nháp SMS tới ${action.number}:\n${action.message}\nBạn tự gửi.")
               is PhoneAction.CalendarDraft -> Text("Mở bản nháp lịch: ${action.title}\n${action.start} – ${action.end}\nChọn lịch và xác nhận trong HyperOS AI.")
               is PhoneAction.WebSearch -> Text("Mở Google Search trong trình duyệt: ${action.query}")
