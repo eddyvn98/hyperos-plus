@@ -151,4 +151,20 @@ class SseReaderTest {
     val choice=org.json.JSONObject("""{"message":{"tool_calls":[{"type":"function","function":{"name":"computer_use","arguments":{"goal":"Find cats","apps":[]}}}]}}""")
     DashScopeClient.parsePhoneToolCalls(choice)
   }
+
+  @Test fun nativeEmailAndClockToolsSupportNaturalGoals(){
+    val choice=org.json.JSONObject("""{"message":{"tool_calls":[{"type":"function","function":{"name":"draft_email","arguments":{"to":"recipient@example.com","from":"sender@example.com","subject":"Hello","body":"Draft"}}},{"type":"function","function":{"name":"set_alarm","arguments":{"in_minutes":5}}},{"type":"function","function":{"name":"set_timer","arguments":{"seconds":300}}}]}}""")
+    assertEquals(listOf(PhoneAction.DraftEmail("recipient@example.com","Hello","Draft","sender@example.com"),PhoneAction.Alarm(0,0,inMinutes=5),PhoneAction.Timer(300)),DashScopeClient.parsePhoneToolCalls(choice))
+  }
+  @Test fun invalidArgumentsAreReturnedToModelWithoutLosingOtherCalls(){
+    val choice=org.json.JSONObject("""{"message":{"tool_calls":[{"type":"function","function":{"name":"set_alarm","arguments":{"in_minutes":0}}},{"type":"function","function":{"name":"set_timer","arguments":{"seconds":300}}}]}}""")
+    val actions=DashScopeClient.parsePhoneToolCalls(choice,recoverInvalid=true)
+    assertTrue(actions[0] is PhoneAction.InvalidTool)
+    assertTrue((actions[0] as PhoneAction.InvalidTool).reason.contains("in_minutes"))
+    assertEquals(PhoneAction.Timer(300),actions[1])
+  }
+  @Test fun rejectsMixedAlarmTimeModes(){
+    val choice=org.json.JSONObject("""{"message":{"tool_calls":[{"type":"function","function":{"name":"set_alarm","arguments":{"in_minutes":5,"hour":9,"minute":0}}}]}}""")
+    assertTrue(DashScopeClient.parsePhoneToolCalls(choice,recoverInvalid=true).single() is PhoneAction.InvalidTool)
+  }
 }
