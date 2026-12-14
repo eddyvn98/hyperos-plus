@@ -1069,7 +1069,7 @@ class AssistantActivity : ComponentActivity() {
       if (currentMode == Mode.AGENT) {
         mascotState=MascotState.PLAN
         planMemoryRevision = memoryRevision
-        val reply = DashScopeClient.chatWithPhoneTools(cfg, sentUser, history, ActionParser.SYSTEM)
+        val reply = DashScopeClient.chatWithPhoneTools(cfg, sentUser, history, "Bạn là trợ lý điện thoại thông minh. Trả lời bằng tiếng Việt. Bạn có thể mở ứng dụng, đặt nhắc việc, soạn SMS, tạo lịch, gọi điện, tìm web. Khi cần thao tác thiết bị, dùng JSON tool.")
         tokens = reply.tokens
         if (reply.toolCalls.isNotEmpty()) {
           pendingPlan = reply.toolCalls

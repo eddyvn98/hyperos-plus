@@ -188,10 +188,38 @@ internal object DashScopeClient {
     }
   }
 
+  private fun parsePhoneToolFromText(text:String,calls:MutableList<PhoneAction>){
+    val jsonRegex=Regex("""\{[^{}]*"tool"\s*:\s*"[^"]+"[^{}]*\}""")
+    jsonRegex.findAll(text).take(3).forEach{m->
+      try{
+        val obj=JSONObject(m.value)
+        val tool=obj.optString("tool")
+        when(tool){
+          "open_app"->obj.optString("name").takeIf{it.isNotBlank()&&it.length<=100}?.let{PhoneAction.OpenApp(it)}?.let{calls.add(it)}
+          "open_settings"->obj.optString("page").takeIf{it in AiPolicy.settings}?.let{PhoneAction.OpenSettings(it)}?.let{calls.add(it)}
+          "remind"->{val min=obj.optInt("minutes",-1);val label=obj.optString("label");if(min in 1..10080&&label.isNotBlank()&&label.length<=160)calls.add(PhoneAction.Remind(min,label))}
+          "draft_sms"->{val n=obj.optString("number");val msg=obj.optString("message");if(n.isNotBlank()&&msg.isNotBlank())calls.add(PhoneAction.DraftSms(n,msg))}
+          "calendar"->{val t=obj.optString("title");val s=obj.optString("start");val e=obj.optString("end");if(t.isNotBlank()&&s.isNotBlank()&&e.isNotBlank())calls.add(PhoneAction.CalendarDraft(t,s,e))}
+          "dial"->obj.optString("number").takeIf{it.isNotBlank()}?.let{PhoneAction.Dial(it)}?.let{calls.add(it)}
+          "web_search"->obj.optString("query").takeIf{it.isNotBlank()}?.let{PhoneAction.WebSearch(it)}?.let{calls.add(it)}
+        }
+      }catch(_:Exception){}
+    }
+  }
+
   suspend fun chatWithPhoneTools(config: AiConfig, prompt: String, history: List<ChatTurn>, system: String): AiReply =
     ProviderGate.call(){GraphMeter.track({reply:AiReply->reply.tokens}){runInterruptible(Dispatchers.IO){
       val model=config.textModel
-      val msgs=chatMessages(prompt,null,history,system)
+      val toolSystem = system + "\n\nBẠN CÓ CÔNG CỤ SAU. Nếu cần dùng, CHỈ trả JSON (không text khác):\n"+
+        "{\"tool\":\"open_app\",\"name\":\"tên app\"} — mở ứng dụng\n"+
+        "{\"tool\":\"remind\",\"minutes\":N,\"label\":\"nội dung\"} — đặt nhắc\n"+
+        "{\"tool\":\"draft_sms\",\"number\":\"SĐT\",\"message\":\"nội dung\"} — soạn SMS\n"+
+        "{\"tool\":\"calendar\",\"title\":\"...\",\"start\":\"ISO8601\",\"end\":\"ISO8601\"} — sự kiện lịch\n"+
+        "{\"tool\":\"dial\",\"number\":\"SĐT\"} — gọi điện\n"+
+        "{\"tool\":\"web_search\",\"query\":\"...\"} — tìm web\n"+
+        "{\"tool\":\"open_settings\",\"page\":\"wifi|bluetooth|display|sound|battery|apps\"} — mở cài đặt\n"+
+        "Không cần tool: trả lời bình thường."
+      val msgs=chatMessages(prompt,null,history,toolSystem)
       val body=JSONObject().put("model",model).put("messages",msgs).put("stream",false)
         .put("tools",phoneTools()).put("tool_choice","auto")
       AgentModelPolicy.applyThinking(body,model,config.effort,false)
@@ -218,6 +246,9 @@ internal object DashScopeClient {
         if(finish.isNotBlank()&&finish!="stop")throw AiFailure("Phản hồi chưa hoàn tất ($finish).")
         val text=choice.getJSONObject("message").optString("content","")
         if(text.isBlank())throw AiFailure("Model không trả nội dung.")
+        // Fallback: try parsing JSON tool from text response
+        parsePhoneToolFromText(text,toolCalls)
+        if(toolCalls.isNotEmpty())return@runInterruptible AiReply(text,usage,toolCalls)
         AiReply(text,usage)
       }finally{connection.disconnect()}
     }}}
