@@ -442,7 +442,7 @@ internal object MimiLiveCall{
                 cloudJob=null
                 val phrase=event.optString("phrase")
                 val audio=event.opt("pcm") as? ByteArray
-                if(audio!=null)cloudCache[phrase]=audio else cloudUnavailable=true
+                if(audio!=null)cloudCache[phrase]=audio else if(!phrase.startsWith(MimiCallAgent.PRELIMINARY))cloudUnavailable=true
                 if(event.optString("call_id") in runningTools){
                   if(pendingSpeech.size>=8)pendingSpeech.removeLast()
                   pendingSpeech.addFirst(event.optString("call_id") to phrase)

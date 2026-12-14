@@ -3,6 +3,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WebResearchTest {
+  @Test fun partialEvidenceRequiresCompletedToolAndCitedCompletedMessage(){
+    val p=WebResponseParser()
+    val message="""{"type":"response.output_item.done","item":{"type":"message","status":"completed","content":[{"type":"output_text","text":"Một mô hình AI mới vừa được công bố công khai.","annotations":[{"type":"url_citation","url":"https://example.com/news"}]}]}}"""
+    assertTrue(p.accept(message).isEmpty())
+    p.accept("""{"type":"response.web_search_call.completed"}""")
+    assertTrue(p.accept(message.replace("completed","in_progress")).isEmpty())
+    val update=p.accept(message).single() as WebUpdate.Status
+    assertEquals(listOf("https://example.com/news"),update.evidence?.sources)
+    assertEquals("Một mô hình AI mới vừa được công bố công khai.",update.evidence?.text)
+    assertTrue(p.accept(message.replace("url_citation","other")).isEmpty())
+  }
   @Test fun routingAndPrivateData() {
     assertTrue(WebResearchPolicy.requested("Tìm giá vé Hà Nội hôm nay"))
     assertTrue(WebResearchPolicy.requested("https://example.com/docs"))

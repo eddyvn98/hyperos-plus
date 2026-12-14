@@ -98,7 +98,7 @@ internal class WebResponseParser {
       val annotations=part.optJSONArray("annotations")?:continue
       val links=(0 until minOf(annotations.length(),100)).mapNotNull{index->
         val ann=annotations.optJSONObject(index)
-        if(ann?.optString("type")=="url_citation")WebResearchPolicy.sourceUrl(ann.optString("url"))else null
+        if(ann?.optString("type")=="url_citation")WebResearchPolicy.sourceUrl(ann?.optString("url").orEmpty())else null
       }.distinct().take(3)
       val text=part.optString("text").trim()
       if(links.isNotEmpty()&&text.isNotBlank())return WebEvidence(text.take(1200),links)

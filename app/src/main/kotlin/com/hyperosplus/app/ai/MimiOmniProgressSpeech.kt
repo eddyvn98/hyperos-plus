@@ -58,10 +58,11 @@ internal object MimiOmniProgressSpeech{
     if(pcm.size>=4&&String(pcm,0,4,Charsets.US_ASCII)=="RIFF")return null
     return pcm
   }
+  fun requestUrl(base:String)=AiPolicy.endpoint(base)
   suspend fun synthesize(config:AiConfig,phrase:String,voice:String):ByteArray?{
-    val endpoint=AiPolicy.endpoint(config.endpoint)?:return null
+    val endpoint=requestUrl(config.endpoint)?:return null
     if(phrase.length !in 1..160||!AiPolicy.validKey(config.key))return null
-    val request=Request.Builder().url(endpoint+"/chat/completions")
+    val request=Request.Builder().url(endpoint)
       .header("Authorization","Bearer "+config.key)
       .post(requestBody(phrase,voice).toString().toRequestBody("application/json".toMediaType())).build()
     return suspendCancellableCoroutine{continuation->
