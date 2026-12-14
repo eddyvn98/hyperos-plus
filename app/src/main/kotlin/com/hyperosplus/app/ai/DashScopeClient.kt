@@ -66,7 +66,7 @@ internal object DashScopeClient {
   }
 
   /** SSE response, no automatic retry (avoids duplicate billing). */
-  fun streamChat(config: AiConfig, prompt: String, image: ByteArray?, history: List<ChatTurn>, system: String,digest:SessionDigest=SessionDigest(),extraImages:List<ByteArray> = emptyList(),onPhoneTools:((PhoneToolBatch)->Unit)? = null,toolHistory:List<JSONObject> = emptyList()): Flow<StreamUpdate> = flow {
+  fun streamChat(config: AiConfig, prompt: String, image: ByteArray?, history: List<ChatTurn>, system: String,digest:SessionDigest=SessionDigest(),extraImages:List<ByteArray> = emptyList(),onPhoneTools:((PhoneToolBatch)->Unit)? = null,toolHistory:List<JSONObject> = emptyList(),computerTools:Boolean=true): Flow<StreamUpdate> = flow {
     val lease=ProviderGate.acquire()
     try{
     val endpoint = AiPolicy.endpoint(config.endpoint) ?: throw AiFailure("Endpoint không hợp lệ.")
@@ -77,7 +77,7 @@ internal object DashScopeClient {
     AgentModelPolicy.applyThinking(body, model, config.effort, image != null)
     if (onPhoneTools != null) {
       require(image == null && extraImages.isEmpty())
-      body.put("tools", phoneTools())
+      body.put("tools", phoneTools(computerTools))
       // GLM's documented transport switch, not intent or model selection.
       if (model.startsWith("glm-")) body.put("tool_stream", true)
       // Omitted tool_choice uses the provider default (auto); the model is never forced to invoke a tool.
@@ -181,10 +181,10 @@ internal object DashScopeClient {
 
   private fun message(role: String, text: String) = JSONObject().put("role", role).put("content", text)
 
-  internal fun phoneTools(): JSONArray = JSONArray().apply {
+  internal fun phoneTools(includeComputer:Boolean=true): JSONArray = JSONArray().apply {
     fun tool(name:String,desc:String,params:JSONObject)=JSONObject().put("type","function").put("function",JSONObject().put("name",name).put("description",desc).put("parameters",params))
     put(tool("open_app","Chỉ khởi chạy một app Android đã cài đặt, không đọc hoặc thao tác bên trong. Nếu mục tiêu cần tìm kiếm, đọc, cuộn, điều hướng hoặc làm việc tiếp trong app, hãy dùng computer_use thay vì open_app.",JSONObject().put("type","object").put("properties",JSONObject().put("name",JSONObject().put("type","string").put("description","Tên ứng dụng cần mở"))).put("required",JSONArray().put("name"))))
-    put(tool("computer_use","Thực hiện mục tiêu trong một hoặc nhiều ứng dụng Android bằng Accessibility, tự quan sát và điều hướng nhiều bước sau khi người dùng duyệt phạm vi một lần. Trả kết quả quan sát về agent. Dùng công cụ này trực tiếp khi cần làm việc trong app, không chỉ mở app. Chỉ hỗ trợ thao tác điều hướng/đọc/tìm kiếm an toàn; không gửi, mua, xóa, đăng nhập hoặc đổi cài đặt.",
+    if(includeComputer)put(tool("computer_use","Thực hiện mục tiêu trong một hoặc nhiều ứng dụng Android bằng Accessibility, tự quan sát và điều hướng nhiều bước sau khi người dùng duyệt phạm vi một lần. Trả kết quả quan sát về agent. Dùng công cụ này trực tiếp khi cần làm việc trong app, không chỉ mở app. Chỉ hỗ trợ thao tác điều hướng/đọc/tìm kiếm an toàn; không gửi, mua, xóa, đăng nhập hoặc đổi cài đặt.",
       JSONObject().put("type","object").put("properties",JSONObject()
         .put("goal",JSONObject().put("type","string").put("description","Mục tiêu cụ thể và kết quả cần xác minh, không phải chỉ tên app"))
         .put("apps",JSONObject().put("type","array").put("items",JSONObject().put("type","string")).put("minItems",1).put("maxItems",4)
