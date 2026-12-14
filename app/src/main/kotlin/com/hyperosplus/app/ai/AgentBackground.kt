@@ -189,6 +189,7 @@ internal object AgentBackground {
   fun stop(owner:String){
     val run=runs[owner]?:return
     if(run.finishing)return
+    if(ComputerSession.state.value?.let{it.owner==owner&&it.phase=="running"&&it.scoped}==true)AgentSession.service?.pauseComputer("Đã dừng yêu cầu Mimi.")
     run.stopped=true;run.status="Đang dừng phản hồi…";publish(run)
     run.job?.cancel()
   }
@@ -581,6 +582,7 @@ internal object AgentBackground {
                   currentCoroutineContext().ensureActive()
                   val result = when {
                     cancelled -> PhoneOutcome("cancelled", "Kế hoạch đã dừng, thao tác chưa thực thi.", true)
+                    action is PhoneAction.OpenApp&&batch.actions.filterIsInstance<PhoneAction.ComputerUse>().any{task->task.apps.any{it.equals(action.name,true)}} -> PhoneOutcome("skipped","Computer Use sẽ tự mở ứng dụng trong phạm vi đã duyệt.")
                     !executed.add(action) -> PhoneOutcome("skipped", "Thao tác trùng với bước trước; không thực thi lại.")
                     else -> awaitPhoneAction(ctx,run,request,action)
                   }
