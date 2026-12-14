@@ -272,6 +272,7 @@ internal object MimiLiveCall{
         var lastSpokenAt=0L
         val progressPrefs=context.getSharedPreferences("agent_web_prefs",Context.MODE_PRIVATE)
         val cloudCache=linkedMapOf<String,ByteArray>()
+        val cloudAttempts=hashSetOf<String>()
         var cloudUnavailable=false
         var cloudJob:Job?=null
         var cloudGeneration=0L
@@ -311,7 +312,7 @@ internal object MimiLiveCall{
               else queuedSound.decrementAndGet()
               return
             }
-            if(cloudCache.size<16){
+            if(cloudAttempts.size<16&&cloudAttempts.add(message)){
               val (callId,phrase)=pendingSpeech.removeFirst()
               val generation=++cloudGeneration
               cloudJob=launch{

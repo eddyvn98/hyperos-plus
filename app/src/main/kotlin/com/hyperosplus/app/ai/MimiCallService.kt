@@ -41,7 +41,17 @@ internal class MimiCallService:Service(){
       active=request
       state=MimiCallState(running=true,startedAt=SystemClock.elapsedRealtime(),status="Đang kết nối…",activeVoice=voice)
       return try{
-        ContextCompat.startForegroundService(context,Intent(context,MimiCallService::class.java).putExtra("token",request.token));true
+        ContextCompat.startForegroundService(context,Intent(context,MimiCallService::class.java).putExtra("token",request.token))
+        // Clear a pending request if the platform never creates the service.
+        val app=context.applicationContext
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+          if(active===request&&instance?.token!=request.token){
+            request.control.stop();active=null
+            state=state.copy(running=false,status="Dịch vụ cuộc gọi chưa khởi động. Hãy gọi lại.")
+            runCatching{app.stopService(Intent(app,MimiCallService::class.java))}
+          }
+        },8000L)
+        true
       }catch(_:Exception){
         active=null;state=state.copy(running=false,status="Không khởi động được dịch vụ cuộc gọi.");false
       }
