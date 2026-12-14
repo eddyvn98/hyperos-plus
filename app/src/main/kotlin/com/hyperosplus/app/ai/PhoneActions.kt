@@ -52,6 +52,23 @@ internal sealed interface PhoneAction {
   data class Answer(val text: String) : PhoneAction
 }
 
+/** Independent non-sending native paths need not wait behind an unrelated permission card. */
+internal fun PhoneAction.allowsDirectHandoff()= this is PhoneAction.OpenApp||this is PhoneAction.Directions||
+  this is PhoneAction.DraftEmail||this is PhoneAction.Alarm||this is PhoneAction.Timer||this is PhoneAction.CalendarDraft
+
+/** Rendering only. A model's plain JSON is never executable. */
+internal object PhoneReplyPresentation {
+  const val NOT_EXECUTED = "Mimi chưa thực hiện thao tác này. Model trả về lệnh dạng văn bản thay vì gọi công cụ."
+  private val explicitFormat=Regex("\\b(json|ma nguon|source code|payload|schema)\\b")
+  fun visible(user:String,answer:String):String{
+    if(explicitFormat.containsMatchIn(SessionRecall.normalize(user)))return answer
+    val code=answer.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+    if(!code.startsWith("{")||code.length>12_000)return answer
+    val actions=ActionParser.parsePlan(code)?:return answer
+    return if(actions.isNotEmpty()&&actions.none{it is PhoneAction.Answer})NOT_EXECUTED else answer
+  }
+}
+
 /** Model output is untrusted. Strict shape, fixed verbs; never run model-generated intents. */
 internal object ActionParser {
   const val SYSTEM = """Bạn là bộ lập kế hoạch thao tác điện thoại. Chỉ trả một JSON object thuần, không Markdown.

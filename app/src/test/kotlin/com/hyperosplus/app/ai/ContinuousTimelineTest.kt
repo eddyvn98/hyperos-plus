@@ -104,4 +104,24 @@ class ContinuousTimelineTest{
     assertEquals("Start",events.first().label)
     assertEquals(events,WorkActivity.decode(WorkActivity.encode(events)))
   }
+
+  @Test fun detachedEmptyReplyDisappearsWithoutDeletingTheQuestion(){
+    val waiting=TimelineRow(ContinuousTimeline.owner(),0,"old work","",at=10,complete=false)
+    val bubbles=ContinuousTimeline.messages(listOf(waiting))
+    assertEquals(listOf(false),ContinuousTimeline.chatMessages(bubbles,emptySet(),emptySet()).map{it.assistant})
+    assertEquals(listOf(false,true),ContinuousTimeline.chatMessages(bubbles,setOf(waiting.owner),emptySet()).map{it.assistant})
+    assertEquals(2,ContinuousTimeline.chatMessages(bubbles,emptySet(),setOf(waiting.owner)).size)
+    val partial=ContinuousTimeline.messages(listOf(waiting.copy(answer="Bản dở")))
+    assertEquals(2,ContinuousTimeline.chatMessages(partial,emptySet(),emptySet()).size)
+  }
+
+  @Test fun unexecutedPhoneJsonIsNotMistakenForSuccess(){
+    val raw="""{"action":"remind","minutes":5,"label":"Báo thức"}"""
+    assertEquals(PhoneReplyPresentation.NOT_EXECUTED,PhoneReplyPresentation.visible("Đặt báo thức 5 phút",raw))
+    assertEquals(raw,PhoneReplyPresentation.visible("Cho ví dụ JSON",raw))
+    assertEquals("Báo thức chưa tạo.",PhoneReplyPresentation.visible("Đặt báo thức", "Báo thức chưa tạo."))
+    assertTrue(PhoneAction.Alarm(0,0,inMinutes=5).allowsDirectHandoff())
+    assertTrue(PhoneAction.DraftEmail("a@example.invalid","Draft","Synthetic").allowsDirectHandoff())
+    assertFalse(PhoneAction.ComputerUse("Open Gmail",listOf("Gmail")).allowsDirectHandoff())
+  }
 }

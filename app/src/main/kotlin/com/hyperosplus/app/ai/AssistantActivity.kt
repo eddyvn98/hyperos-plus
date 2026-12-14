@@ -1294,7 +1294,7 @@ class AssistantActivity : ComponentActivity() {
           else->"Bị gián đoạn · có thể đã phát sinh phí."
         },style=MaterialTheme.typography.bodySmall)
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End){
-          TextButton(enabled=enabled,onClick={taskDiscard=task}){Text("Bỏ")}
+          TextButton(enabled=!historyChanging&&agentWebHistoryReady,onClick={taskDiscard=task}){Text("Bỏ")}
           if(task.canRetry)TextButton(enabled=enabled,onClick={taskResume=task}){Text("Tiếp tục")}
           else if(task.kind=="attachment")TextButton(enabled=enabled,onClick={prompt=task.question.removePrefix("[Đính kèm] ");status="Chọn lại tệp hoặc nội dung cần đọc."}){Text("Lấy lại yêu cầu")}
         }
@@ -1664,6 +1664,14 @@ class AssistantActivity : ComponentActivity() {
     }
   }
 
+  private fun expireComputerPermission(pending:PendingComputerPermission){
+    if(pendingComputerPermission!=pending)return
+    pendingComputerPermission=null
+    val expired=AgentBackground.resolvePhoneApproval(pending.id,AgentBackground.PhoneOutcome(
+      "cancelled","Hết thời gian chờ quyền Accessibility. Không thao tác trong ứng dụng.",true))
+    if(expired)status="Đã dừng yêu cầu vì hết thời gian chờ quyền. Không thao tác trong ứng dụng."
+  }
+
   private fun openAccessibilitySettings() {
     if (!openIntent(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))) {
       status = "Không mở được trang Accessibility. Mở Cài đặt Android thủ công."
@@ -1775,21 +1783,28 @@ class AssistantActivity : ComponentActivity() {
       if(!computerConnected)return@LaunchedEffect
       lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED){
         if(pendingComputerPermission==pending){
-          pendingComputerPermission=null
-          if(android.os.SystemClock.elapsedRealtime()<=pending.expiresAt)
+          if(android.os.SystemClock.elapsedRealtime()>=pending.expiresAt)expireComputerPermission(pending)
+          else{
+            pendingComputerPermission=null
             startApprovedComputer(pending.id,pending.packages,pending.query,pending.vision)
-          else status="Phạm vi chờ mở quyền đã hết hạn. Duyệt lại nếu muốn tiếp tục."
+          }
         }
       }
+    }
+    LaunchedEffect(pendingComputerPermission){
+      val pending=pendingComputerPermission?:return@LaunchedEffect
+      delay((pending.expiresAt-android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+      expireComputerPermission(pending)
     }
     val scopedApprovalId=computerApprovalId
     val scopedApproval=scopedApprovalId?.let(AgentBackground::phoneApproval)
     LaunchedEffect(scopedApprovalId,scopedApproval){
       if(scopedApprovalId!=null&&scopedApproval==null){computerApprovalId=null;computerGoal=null}
     }
-    LaunchedEffect(phoneApproval?.id,enabled,page,proposal,computerGoal){
-      val pending=phoneApproval
-      if(enabled&&page==Page.MAIN&&proposal==null&&computerGoal==null&&pending!=null&&pending.action.let{it is PhoneAction.OpenApp||it is PhoneAction.Directions||it is PhoneAction.DraftEmail||it is PhoneAction.Alarm||it is PhoneAction.Timer||it is PhoneAction.CalendarDraft}){
+    val automaticApproval=AgentBackground.nextAutomaticPhoneApproval()
+    LaunchedEffect(automaticApproval?.id,enabled,page,proposal,computerGoal){
+      val pending=automaticApproval
+      if(enabled&&page==Page.MAIN&&proposal==null&&computerGoal==null&&pending!=null){
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED){tryAutomaticOpen(pending)}
       }
     }
@@ -2006,25 +2021,31 @@ class AssistantActivity : ComponentActivity() {
                 }
               }
             }
-              phoneApproval?.let { approval -> AgentSettingsGroup {
-                Text(if(approval.action is PhoneAction.ComputerUse)"Mimi · Phạm vi thao tác" else "Mimi cần bạn xác nhận",modifier=Modifier.padding(14.dp),style=MaterialTheme.typography.titleMedium)
+              phoneApproval?.let { approval ->
+                val waitingForPermission=pendingComputerPermission?.id==approval.id
+                AgentSettingsGroup {
+                Text(if(waitingForPermission)"Đang chờ quyền Accessibility" else if(approval.action is PhoneAction.ComputerUse)"Mimi · Phạm vi thao tác" else "Mimi cần bạn xác nhận",modifier=Modifier.padding(14.dp),style=MaterialTheme.typography.titleMedium)
                 Text(approval.question.take(180),modifier=Modifier.padding(horizontal=14.dp),style=MaterialTheme.typography.bodySmall)
                 Text(describeAction(approval.action),modifier=Modifier.padding(horizontal=14.dp,vertical=4.dp))
                 val computerAction=approval.action as? PhoneAction.ComputerUse
                 val catalog=remember(approval.id){if(computerAction!=null)ComputerPolicy.catalog(this@AssistantActivity) else emptyMap()}
                 val suggested=remember(approval.id,catalog){suggestedComputerPackages(catalog,computerAction?.apps.orEmpty())}
                 val scopeReady=computerAction!=null&&suggested.isNotEmpty()&&suggested.size==computerAction.apps.size
-                if(computerAction!=null){
+                if(waitingForPermission)Text("Chưa mở app hay đọc nội dung. Nếu không cấp quyền, yêu cầu tự dừng sau 2 phút.",modifier=Modifier.padding(horizontal=14.dp),style=MaterialTheme.typography.bodySmall)
+                else if(computerAction!=null){
                   if(scopeReady)Text(suggested.joinToString(" → "){catalog[it]?:it},modifier=Modifier.padding(horizontal=14.dp))
                   if(computerAction.query.isNotBlank())Text("Tìm: "+computerAction.query,modifier=Modifier.padding(horizontal=14.dp))
                   Text("Duyệt một lần để Mimi tự điều hướng/tìm kiếm trong các app đã chọn. Cây giao diện và kết quả sẽ được gửi tới DashScope; không gửi ảnh nếu không bật Vision. Không gửi tin, mua hàng hoặc đổi cài đặt.",modifier=Modifier.padding(horizontal=14.dp),style=MaterialTheme.typography.bodySmall)
                 }
                 Row(Modifier.fillMaxWidth().padding(8.dp),horizontalArrangement=Arrangement.End){
                   TextButton(onClick={
+                    if(waitingForPermission){pendingComputerPermission=null;status="Đã dừng yêu cầu; chưa thao tác."}
                     if(backgroundProposalId==approval.id)cancelPlan()
                     else AgentBackground.resolvePhoneApproval(approval.id,AgentBackground.PhoneOutcome("cancelled","Bạn đã hủy thao tác; chưa thực thi.",true))
-                  }){Text("Hủy")}
-                  if(scopeReady&&computerAction!=null){
+                  }){Text(if(waitingForPermission)"Dừng yêu cầu" else "Hủy")}
+                  if(waitingForPermission){
+                    TextButton(onClick=::openAccessibilitySettings){Text("Mở cài đặt")}
+                  }else if(scopeReady&&computerAction!=null){
                     TextButton(enabled=enabled&&proposal==null&&computerGoal==null,onClick={prepareBackgroundAction(approval)}){Text("Sửa phạm vi")}
                     Button(enabled=enabled&&proposal==null&&computerGoal==null,onClick={startApprovedComputer(approval.id,suggested,computerAction.query,false)}){Text("Bắt đầu")}
                   }else Button(enabled=enabled&&proposal==null&&computerGoal==null,onClick={prepareBackgroundAction(approval)}){Text(if(computerAction!=null)"Chọn app" else "Duyệt thao tác")}

@@ -201,7 +201,7 @@ internal object DashScopeClient {
         .put("origin",stringField("Điểm đi nếu người dùng nói rõ",300)).put("mode",JSONObject().put("type","string")
           .put("enum",JSONArray(listOf("driving","walking","bicycling","transit","two-wheeler")))))
       .put("required",JSONArray().put("destination"))))
-    put(tool("draft_email","Compose an email draft in an installed mail app. Never send. The mail app controls the sending account; the requested From account must be checked by the user.",JSONObject().put("type","object").put("properties",JSONObject()
+    put(tool("draft_email","Soạn email bằng cách mở sẵn người nhận, tiêu đề và nội dung trong ứng dụng thư. Dùng công cụ này thay vì computer_use cho soạn thư thông thường. Không gửi và không tuyên bố đã lưu vào mục Nháp nếu chưa kiểm chứng. Ứng dụng thư chọn tài khoản gửi; người dùng kiểm tra trường From.",JSONObject().put("type","object").put("properties",JSONObject()
       .put("to",stringField("Recipient email",254)).put("from",stringField("Requested sender account, optional",254))
       .put("subject",stringField("Email subject",250)).put("body",stringField("Complete draft body",8000)))
       .put("required",JSONArray().put("to").put("subject").put("body"))))

@@ -60,6 +60,11 @@ internal object ContinuousTimeline{
       message.copy(showReference=message.assistant&&!isEvent(message.row.owner)&&(prior==null||prior.assistant||prior.row.key!=message.row.key))
     }
   }
+  /** Preserve the question and any saved result; stale empty reply bubbles belong in Activity. */
+  fun chatMessages(messages:List<TimelineMessage>,running:Set<String>,unsaved:Set<String>):List<TimelineMessage> =
+    mergeMessages(messages.filter{m->!m.assistant||m.row.complete||m.row.answer.isNotBlank()||
+      m.row.owner in running||m.row.owner in unsaved})
+
   fun contextual(rows:List<TimelineRow>,query:String,parent:String?=null,linkedOwners:Set<String> = emptySet(),budgetBytes:Int=600_000):List<ChatTurn>{
     val safe=rows.filter{it.complete&&it.answer.isNotBlank()&&!it.user.startsWith("[Đính kèm]")&&SessionRecall.searchable(it.turn())}
       .sortedWith(compareBy<TimelineRow>{maxOf(it.at,it.answeredAt)}.thenBy{it.owner}.thenBy{it.position})

@@ -72,9 +72,9 @@ import java.time.format.DateTimeFormatter
 ){
   val listState=rememberLazyListState()
   val scope=rememberCoroutineScope()
-  val newest=messages.lastOrNull()?.key
-  val newestLength=messages.lastOrNull()?.row?.answer?.length?:0
-  val reversed=remember(messages){messages.asReversed()}
+  val reversed=remember(messages,revision,unsavedOwners){ContinuousTimeline.chatMessages(messages,runs.keys.toSet(),unsavedOwners).asReversed()}
+  val newest=reversed.firstOrNull()?.key
+  val newestLength=reversed.firstOrNull()?.row?.answer?.length?:0
   val atLatest by remember(listState){derivedStateOf{listState.firstVisibleItemIndex==0&&listState.firstVisibleItemScrollOffset<96}}
   val nearOlder by remember(listState){derivedStateOf{
     val info=listState.layoutInfo
@@ -147,7 +147,8 @@ import java.time.format.DateTimeFormatter
       }
       val traceMarker="\n\n---\n**Nhật ký thực thi Mimi**"
       val traceAt=row.answer.lastIndexOf(traceMarker)
-      val text=if(traceAt>=0)row.answer.substring(0,traceAt).trimEnd()else row.answer
+      val rawText=if(traceAt>=0)row.answer.substring(0,traceAt).trimEnd()else row.answer
+      val text=if(message.assistant)PhoneReplyPresentation.visible(row.user,rawText)else rawText
       val trace=if(traceAt>=0)row.answer.substring(traceAt+traceMarker.length)else ""
       val date=Instant.ofEpochMilli(message.at.coerceAtLeast(0)).atZone(ZoneId.systemDefault())
       val stamp=date.format(DateTimeFormatter.ofPattern("HH:mm"))
@@ -194,11 +195,13 @@ import java.time.format.DateTimeFormatter
               Spacer(Modifier.width(5.dp))
             }
             val label=when{
-              working->if(run?.status=="Đang chờ kết quả liên quan")
-                "Chờ kết quả liên quan"
-              else
-                "Đang làm việc"
-              !row.complete->"Chưa hoàn tất"
+              working->when(run?.status){
+                "Đang chờ kết quả liên quan"->"Chờ kết quả liên quan"
+                "Đang chờ bạn xác nhận thao tác điện thoại."->"Chờ xác nhận"
+                "Đang dừng phản hồi…"->"Đang dừng"
+                else->"Đang làm việc"
+              }
+              !row.complete->"Đã gián đoạn"
               else->"Chi tiết công việc"
             }
             val arrow=if(expanded)
@@ -210,11 +213,13 @@ import java.time.format.DateTimeFormatter
           if(expanded){
             Surface(color=MaterialTheme.colorScheme.surfaceVariant,shape=androidx.compose.foundation.shape.RoundedCornerShape(12.dp)){
               Column(Modifier.fillMaxWidth().padding(12.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
-                if(run!=null){
-                  Text(run.status.ifBlank{run.mascot.label},style=MaterialTheme.typography.bodySmall)
-                  if(run.routeLabel.isNotBlank())Text(run.routeLabel,style=MaterialTheme.typography.labelSmall)
-                  run.graphTrace?.let{GraphTracePanel(it)}
-                  run.tokens?.let{Text("Usage: "+it+" token",style=MaterialTheme.typography.labelSmall)}
+                run?.let { current ->
+                  Text(current.status.ifBlank { current.mascot.label }, style = MaterialTheme.typography.bodySmall)
+                  if(current.routeLabel.isNotBlank()) {
+                    Text(current.routeLabel, style = MaterialTheme.typography.labelSmall)
+                  }
+                  current.graphTrace?.let { GraphTracePanel(it) }
+                  current.tokens?.let { Text("Usage: "+it+" token",style=MaterialTheme.typography.labelSmall) }
                 }
                 val stored by produceState(emptyList<WorkEvent>(),row.key,working){
                   if(!working)value=try{kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){store.workActivity(row.owner,row.position)}}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){emptyList()}
@@ -222,11 +227,11 @@ import java.time.format.DateTimeFormatter
                 val events=if(working)run?.events.orEmpty()else stored
                 events.forEach{e->Text(Instant.ofEpochMilli(e.at).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm:ss"))+" · "+e.label,style=MaterialTheme.typography.bodySmall)}
                 if(trace.isNotBlank())AgentWebMarkdown("**Nhật ký thực thi Mimi**"+trace)
-                if(!working&&!row.complete)Text("Công việc bị gián đoạn hoặc chưa lưu kết quả. Kiểm tra Hoạt động trước khi tiếp tục.",style=MaterialTheme.typography.bodySmall)
+                if(!working&&!row.complete)Text("Đang lưu bản trả lời dở, không còn chạy. Có thể xem tiến độ đã lưu trong Hoạt động.",style=MaterialTheme.typography.bodySmall)
                 Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
                   TextButton(onClick={onFollowUp(message,"")}){Text("Bổ sung")}
                   if(working)TextButton(enabled=run?.finishing!=true,onClick={onStop(row.owner)}){Text("Dừng")}
-                  else if(!row.complete){TextButton(onClick=onActivity){Text("Hoạt động")};TextButton(onClick={onRedact(listOf(message.ref))}){Text("Xóa",color=MaterialTheme.colorScheme.error)}}
+                  else if(!row.complete){TextButton(onClick=onActivity){Text("Hoạt động")}}
                 }
               }
             }
