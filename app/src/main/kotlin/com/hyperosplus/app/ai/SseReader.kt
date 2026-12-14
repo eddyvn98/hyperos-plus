@@ -11,9 +11,11 @@ internal sealed interface StreamUpdate {
   data object Done : StreamUpdate
 }
 
-/** Bound total bytes, per-line bytes and event count. Ignore reasoning_content. */
+/** Bound SSE input. Keep provider continuation metadata in RAM only when tools are enabled. */
 internal class SseReader(private val input: InputStream, private val allowTools: Boolean = false) {
-  private data class ToolParts(val name: StringBuilder = StringBuilder(), val arguments: StringBuilder = StringBuilder())
+  private data class ToolParts(val id: StringBuilder = StringBuilder(), val name: StringBuilder = StringBuilder(), val arguments: StringBuilder = StringBuilder())
+  private val reasoning = StringBuilder()
+  private var encrypted: String? = null
   private val toolParts = sortedMapOf<Int, ToolParts>()
   private var completed = false
 
@@ -26,6 +28,10 @@ internal class SseReader(private val input: InputStream, private val allowTools:
       if (index !in 0..11) throw AiFailure("Chỉ số công cụ không hợp lệ.")
       if (call.optString("type", "function") !in setOf("", "function")) throw AiFailure("Loại công cụ không hợp lệ.")
       val parts = toolParts.getOrPut(index) { ToolParts() }
+      (call.opt("id") as? String)?.takeIf { it.isNotEmpty() }?.let { id ->
+        if (parts.id.toString() != id) parts.id.append(id)
+      }
+      if (parts.id.length > 256) throw AiFailure("ID công cụ vượt giới hạn.")
       val function = call.optJSONObject("function") ?: continue
       (function.opt("name") as? String)?.let { parts.name.append(it) }
       when (val raw = function.opt("arguments")) {
@@ -39,11 +45,17 @@ internal class SseReader(private val input: InputStream, private val allowTools:
   internal fun completedToolChoice(): JSONObject? {
     if (!completed || toolParts.isEmpty()) return null
     val calls = JSONArray()
+    val ids = mutableSetOf<String>()
     for (parts in toolParts.values) {
-      calls.put(JSONObject().put("type", "function").put("function", JSONObject()
+      val id = parts.id.toString()
+      if (id.isBlank() || !ids.add(id)) throw AiFailure("Thiếu hoặc trùng ID công cụ.")
+      calls.put(JSONObject().put("id", id).put("type", "function").put("function", JSONObject()
         .put("name", parts.name.toString()).put("arguments", parts.arguments.toString())))
     }
-    return JSONObject().put("finish_reason", finishReason).put("message", JSONObject().put("tool_calls", calls))
+    val message = JSONObject().put("role", "assistant").put("tool_calls", calls)
+    if (reasoning.isNotEmpty()) message.put("reasoning_content", reasoning.toString())
+    encrypted?.let { message.put("encrypted_content", it) }
+    return JSONObject().put("finish_reason", finishReason).put("message", message)
   }
   private var total = 0
   private var events = 0
@@ -80,6 +92,10 @@ internal class SseReader(private val input: InputStream, private val allowTools:
       val reason=choice?.opt("finish_reason") as? String
       if(!reason.isNullOrBlank())finishReason=reason
       val deltaObject = choice?.optJSONObject("delta")
+      if (allowTools) {
+        (deltaObject?.opt("reasoning_content") as? String)?.let { reasoning.append(it) }
+        (deltaObject?.opt("encrypted_content") as? String)?.let { encrypted = it }
+      }
       accumulateTools(deltaObject)
       val delta = deltaObject?.opt("content") as? String
       val tokens = obj.optJSONObject("usage")?.optInt("total_tokens", -1)?.takeIf { it >= 0 }
