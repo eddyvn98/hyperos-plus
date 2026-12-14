@@ -94,7 +94,7 @@ class MobileAgentService : AccessibilityService() {
     AgentSession.service === this
 
   internal fun startRead(owner:String,instruction:String,packages:List<String>)=reader.start(owner,instruction,packages)
-  internal fun startComputer(owner:String,goal:String,packages:List<String>,query:String,vision:Boolean,cfg:AiConfig)=computer.start(owner,goal,packages,query,vision,cfg)
+  internal fun startComputer(owner:String,goal:String,packages:List<String>,query:String,vision:Boolean,cfg:AiConfig,scoped:Boolean=false)=computer.start(owner,goal,packages,query,vision,cfg,scoped)
   internal fun resumeComputer(cfg:AiConfig)=computer.resume(cfg)
   internal fun pauseComputer(reason:String="Đã nhường quyền điều khiển.")=computer.pause(reason)
   internal fun discardComputer()=computer.discard()
