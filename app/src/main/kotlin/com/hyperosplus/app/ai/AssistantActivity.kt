@@ -1481,7 +1481,7 @@ class AssistantActivity : ComponentActivity() {
   private fun describeAction(action: PhoneAction): String = when (action) {
     is PhoneAction.OpenApp -> "Mở ${action.name}"
     is PhoneAction.DraftEmail -> "Soạn email tới "+action.to+" · "+action.subject
-    is PhoneAction.Alarm -> "Đặt báo thức %02d:%02d".format(action.hour,action.minute)
+    is PhoneAction.Alarm -> action.inMinutes?.let{"Đặt báo thức sau $it phút"}?:"Đặt báo thức %02d:%02d".format(action.hour,action.minute)
     is PhoneAction.Timer -> "Đặt hẹn giờ "+action.seconds+" giây"
     is PhoneAction.InvalidTool -> action.reason
     is PhoneAction.ComputerUse -> action.goal+" · "+action.apps.joinToString(" → ")
@@ -1565,9 +1565,12 @@ class AssistantActivity : ComponentActivity() {
       when (action) {
         is PhoneAction.DraftEmail -> openIntent(Intent(Intent.ACTION_SENDTO,Uri.fromParts("mailto",action.to,null))
           .putExtra(Intent.EXTRA_EMAIL,arrayOf(action.to)).putExtra(Intent.EXTRA_SUBJECT,action.subject).putExtra(Intent.EXTRA_TEXT,action.body))
-        is PhoneAction.Alarm -> openIntent(Intent(android.provider.AlarmClock.ACTION_SET_ALARM)
-          .putExtra(android.provider.AlarmClock.EXTRA_HOUR,action.hour).putExtra(android.provider.AlarmClock.EXTRA_MINUTES,action.minute)
-          .putExtra(android.provider.AlarmClock.EXTRA_MESSAGE,action.label).putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI,true))
+        is PhoneAction.Alarm -> {
+          val target=action.inMinutes?.let{java.time.LocalTime.now().plusMinutes(it.toLong()).let{t->if(t.second!=0||t.nano!=0)t.plusMinutes(1) else t}}
+          openIntent(Intent(android.provider.AlarmClock.ACTION_SET_ALARM)
+            .putExtra(android.provider.AlarmClock.EXTRA_HOUR,target?.hour?:action.hour).putExtra(android.provider.AlarmClock.EXTRA_MINUTES,target?.minute?:action.minute)
+            .putExtra(android.provider.AlarmClock.EXTRA_MESSAGE,action.label).putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI,true))
+        }
         is PhoneAction.Timer -> openIntent(Intent(android.provider.AlarmClock.ACTION_SET_TIMER)
           .putExtra(android.provider.AlarmClock.EXTRA_LENGTH,action.seconds).putExtra(android.provider.AlarmClock.EXTRA_MESSAGE,action.label)
           .putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI,true))
