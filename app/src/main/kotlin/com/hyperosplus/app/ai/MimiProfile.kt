@@ -179,7 +179,7 @@ internal object MimiProfile{
               if(generated.isNotEmpty()&&media.isNotEmpty())item(key="received-files"){Text("Tệp đã gửi",Modifier.padding(12.dp),style=MaterialTheme.typography.titleSmall)}
             }
             items(media,key={it.owner+":"+it.position+":"+it.kind}){info->
-              ListItem(headlineContent={Text(info.name,maxLines=2,overflow=TextOverflow.Ellipsis)},supportingContent={Text((info.size/1024).coerceAtLeast(1).toString()+" KB")},leadingContent={Icon(if(tab==3)Icons.Default.PlayCircle else Icons.Default.Description,null)},trailingContent={IconButton(onClick={onJump(MimiMessageRef(info.owner,info.position,false))}){Icon(Icons.Default.ArrowForward,"Mở tin nhắn")}},modifier=Modifier.clickable{onOpen(info)})
+              ListItem(headlineContent={Text(info.name,maxLines=2,overflow=TextOverflow.Ellipsis)},supportingContent={Text((info.size/1024).coerceAtLeast(1).toString()+" KB"+if(info.at>0) " · "+java.text.DateFormat.getDateInstance().format(java.util.Date(info.at)) else "")},leadingContent={Icon(if(tab==3)Icons.Default.PlayCircle else Icons.Default.Description,null)},trailingContent={IconButton(onClick={onJump(MimiMessageRef(info.owner,info.position,false))}){Icon(Icons.Default.ArrowForward,"Mở tin nhắn")}},modifier=Modifier.clickable{onOpen(info)})
               HorizontalDivider()
             }
           }

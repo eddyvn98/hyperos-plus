@@ -34,4 +34,4 @@ internal data class MimiMedia(val kind:String,val name:String,val mime:String,va
     require(if(kind=="file")mime in setOf("application/pdf","application/vnd.openxmlformats-officedocument.wordprocessingml.document","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","text/plain") else mime==when(MimiMessagePolicy.imageKindBase(kind)){"image"->"image/jpeg";"voice"->"audio/wav";else->"text/plain"})
   }
 }
-internal data class MimiMediaInfo(val owner:String,val position:Int,val kind:String,val name:String,val mime:String,val size:Int)
+internal data class MimiMediaInfo(val owner:String,val position:Int,val kind:String,val name:String,val mime:String,val size:Int,val at:Long=0L)

@@ -459,13 +459,18 @@ internal class AgentWebHistoryStore(context: Context) {
       val sql="SELECT owner,pos,kind,name,mime,size FROM message_media"+ownerFilter+" ORDER BY owner DESC,pos DESC,kind LIMIT "+limit.coerceIn(1,500)
     db().rawQuery(sql,if(owner==null)null else arrayOf(owner,pos.toString())).use{c->buildList{while(c.moveToNext())add(MimiMediaInfo(c.getString(0),c.getInt(1),c.getString(2),c.getString(3),c.getString(4),c.getInt(5)))}}
   }
-  /** Profile pages use the primary media key as cursor; no global 500-row cap. */
+  /** Chronological keyset pages; extracted text and PDF previews are not duplicate files. */
   suspend fun profileMediaPage(tab:Int,before:MimiMediaInfo?=null):List<MimiMediaInfo> = mutex.withLock{
-    val type=when(tab){0->"(m.kind='image' OR m.kind GLOB 'image_[2-8]')";1->"(m.kind='file' OR m.kind='text')";3->"m.kind='voice'";else->return@withLock emptyList()}
-    val cursor=if(before==null)"" else " AND (m.owner,m.pos,m.kind)<(?,CAST(? AS INTEGER),?)"
-    val args=before?.let{arrayOf(it.owner,it.position.toString(),it.kind)}
-    val sql="SELECT m.owner,m.pos,m.kind,m.name,m.mime,m.size FROM message_media m LEFT JOIN message_flags f ON f.owner=m.owner AND f.pos=m.pos AND f.role=0 WHERE COALESCE(f.hidden,0)=0 AND "+type+cursor+" ORDER BY m.owner DESC,m.pos DESC,m.kind DESC LIMIT 60"
-    db().rawQuery(sql,args).use{c->buildList{while(c.moveToNext())add(MimiMediaInfo(c.getString(0),c.getInt(1),c.getString(2),c.getString(3),c.getString(4),c.getInt(5)))}}
+    val type=when(tab){
+      0->"(m.kind='image' OR m.kind GLOB 'image_[2-8]') AND NOT (m.kind='image' AND EXISTS(SELECT 1 FROM message_media x WHERE x.owner=m.owner AND x.pos=m.pos AND x.kind='file' AND x.mime='application/pdf'))"
+      1->"(m.kind='file' OR (m.kind='text' AND NOT EXISTS(SELECT 1 FROM message_media x WHERE x.owner=m.owner AND x.pos=m.pos AND x.kind='file')))"
+      3->"m.kind='voice'"
+      else->return@withLock emptyList()
+    }
+    val cursor=if(before==null)"" else " AND (e.event_at,m.owner,m.pos,m.kind)<(CAST(? AS INTEGER),?,CAST(? AS INTEGER),?)"
+    val args=before?.let{arrayOf(it.at.toString(),it.owner,it.position.toString(),it.kind)}
+    val sql="SELECT m.owner,m.pos,m.kind,m.name,m.mime,m.size,e.event_at FROM message_events e INDEXED BY message_reply_order JOIN message_media m ON m.owner=e.owner AND m.pos=e.pos LEFT JOIN message_flags f ON f.owner=m.owner AND f.pos=m.pos AND f.role=0 WHERE e.role=0 AND COALESCE(f.hidden,0)=0 AND "+type+cursor+" ORDER BY e.event_at DESC,m.owner DESC,m.pos DESC,m.kind DESC LIMIT 60"
+    db().rawQuery(sql,args).use{c->buildList{while(c.moveToNext())add(MimiMediaInfo(c.getString(0),c.getInt(1),c.getString(2),c.getString(3),c.getString(4),c.getInt(5),c.getLong(6)))}}
   }
   suspend fun mediaBytes(info:MimiMediaInfo):ByteArray=mutex.withLock{
     require(info.size in 1..(if(info.kind=="file")MimiMessagePolicy.ORIGINAL_MAX else 4_000_000))
