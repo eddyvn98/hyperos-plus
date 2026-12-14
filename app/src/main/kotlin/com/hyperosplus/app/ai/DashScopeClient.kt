@@ -183,7 +183,14 @@ internal object DashScopeClient {
 
   internal fun phoneTools(): JSONArray = JSONArray().apply {
     fun tool(name:String,desc:String,params:JSONObject)=JSONObject().put("type","function").put("function",JSONObject().put("name",name).put("description",desc).put("parameters",params))
-    put(tool("open_app","Mở một ứng dụng Android đã cài đặt; thực thi sau khi người dùng duyệt.",JSONObject().put("type","object").put("properties",JSONObject().put("name",JSONObject().put("type","string").put("description","Tên ứng dụng cần mở"))).put("required",JSONArray().put("name"))))
+    put(tool("open_app","Chỉ khởi chạy một app Android đã cài đặt, không đọc hoặc thao tác bên trong. Nếu mục tiêu cần tìm kiếm, đọc, cuộn, điều hướng hoặc làm việc tiếp trong app, hãy dùng computer_use thay vì open_app.",JSONObject().put("type","object").put("properties",JSONObject().put("name",JSONObject().put("type","string").put("description","Tên ứng dụng cần mở"))).put("required",JSONArray().put("name"))))
+    put(tool("computer_use","Thực hiện mục tiêu trong một hoặc nhiều ứng dụng Android bằng Accessibility, tự quan sát và điều hướng nhiều bước sau khi người dùng duyệt phạm vi một lần. Trả kết quả quan sát về agent. Dùng công cụ này trực tiếp khi cần làm việc trong app, không chỉ mở app. Chỉ hỗ trợ thao tác điều hướng/đọc/tìm kiếm an toàn; không gửi, mua, xóa, đăng nhập hoặc đổi cài đặt.",
+      JSONObject().put("type","object").put("properties",JSONObject()
+        .put("goal",JSONObject().put("type","string").put("description","Mục tiêu cụ thể và kết quả cần xác minh, không phải chỉ tên app"))
+        .put("apps",JSONObject().put("type","array").put("items",JSONObject().put("type","string")).put("minItems",1).put("maxItems",4)
+          .put("description","Tên hoặc package các ứng dụng cần làm việc, theo thứ tự"))
+        .put("query",JSONObject().put("type","string").put("description","Chuỗi tìm kiếm cụ thể nếu cần nhập; để rỗng nếu chỉ điều hướng")))
+        .put("required",JSONArray().put("goal").put("apps"))))
     put(tool("open_settings","Mở một trang cài đặt hệ thống.",JSONObject().put("type","object").put("properties",JSONObject().put("page",JSONObject().put("type","string").put("enum",JSONArray(AiPolicy.settings.keys.toList())))).put("required",JSONArray().put("page"))))
     put(tool("remind","Đặt nhắc việc sau N phút.",JSONObject().put("type","object").put("properties",JSONObject().apply{put("minutes",JSONObject().put("type","integer").put("minimum",1).put("maximum",1440));put("label",JSONObject().put("type","string").put("maxLength",160))}).put("required",JSONArray().apply{put("minutes");put("label")})))
     put(tool("draft_sms","Soạn bản nháp tin nhắn SMS.",JSONObject().put("type","object").put("properties",JSONObject().apply{put("number",JSONObject().put("type","string").put("description","Số điện thoại người nhận"));put("message",JSONObject().put("type","string").put("description","Nội dung tin nhắn"))}).put("required",JSONArray().apply{put("number");put("message")})))
@@ -212,6 +219,15 @@ internal object DashScopeClient {
       }
       when (fn.optString("name")) {
         "open_app" -> PhoneAction.OpenApp(field(args, "name", 100))
+        "computer_use" -> {
+          val goal = field(args,"goal",com.hyperosplus.app.agent.ComputerPolicy.MAX_GOAL)
+          val list = args.optJSONArray("apps") ?: invalid()
+          if(list.length() !in 1..com.hyperosplus.app.agent.ComputerPolicy.MAX_APPS)invalid()
+          val names=(0 until list.length()).map{i->(list.opt(i) as? String)?.trim()?.takeIf{it.isNotBlank()&&it.length<=220&&it.none(Char::isISOControl)}?:invalid()}
+          val query=if(args.has("query"))(args.opt("query") as? String)?.trim()?:invalid() else ""
+          if(names.distinct().size!=names.size||!com.hyperosplus.app.agent.ComputerPolicy.validGoal(goal)||!com.hyperosplus.app.agent.ComputerPolicy.validQuery(query))invalid()
+          PhoneAction.ComputerUse(goal,names,query)
+        }
         "open_settings" -> PhoneAction.OpenSettings(field(args, "page", 40).takeIf { it in AiPolicy.settings } ?: invalid())
         "remind" -> {
           val minutes = args.opt("minutes") as? Int ?: invalid()
