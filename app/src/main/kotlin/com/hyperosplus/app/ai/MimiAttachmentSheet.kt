@@ -149,7 +149,7 @@ internal object MimiRecents{
 }
 @Composable private fun MimiRecentPhoto(item:MimiRecentItem,number:Int,onClick:()->Unit){
   val context=LocalContext.current
-  val thumb by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null,item.uri){value=try{withContext(Dispatchers.IO){context.contentResolver.loadThumbnail(item.uri,Size(256,256),null).asImageBitmap()}}catch(e:CancellationException){throw e}catch(_:Exception){null}}
+  val thumb by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null,item.uri){value=try{MimiThumbnailCache.load("recent:"+item.uri+":"+item.date+":"+item.size){context.contentResolver.loadThumbnail(item.uri,Size(256,256),null).asImageBitmap()}}catch(e:CancellationException){throw e}catch(_:Exception){null}}
   Box(Modifier.aspectRatio(1f).background(MaterialTheme.colorScheme.surfaceVariant).clickable(onClick=onClick)){
     val bitmap=thumb
     if(bitmap!=null)Image(bitmap,item.name,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)else Icon(Icons.Default.Image,item.name,Modifier.align(Alignment.Center))

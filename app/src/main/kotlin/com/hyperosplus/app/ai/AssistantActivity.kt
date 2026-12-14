@@ -536,7 +536,7 @@ class AssistantActivity : ComponentActivity() {
 
   override fun onTrimMemory(level:Int){
     super.onTrimMemory(level)
-    if(level>=android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)lifecycleScope.launch{MemoryEngine.releaseCache()}
+    if(level>=android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW){MimiThumbnailCache.clear();lifecycleScope.launch{MemoryEngine.releaseCache()}}
   }
   override fun onDestroy() {
     capture?.cancel()
@@ -954,6 +954,7 @@ class AssistantActivity : ComponentActivity() {
     val scheduleSuggested=!hasAttachment&&UnifiedRouting.scheduleSuggestion(user)
     val deviceOrMedia=goalSuggested||scheduleSuggested||ComputerPolicy.requested(user)||ChatIntent.capture(user)||ChatIntent.localSearch(user)||ChatIntent.videoQuery(user)!=null||ChatIntent.nativeAction(user)||MediaPolicy.fromPrompt(user)!=null||CreativeArtifacts.route(user,image!=null)!=null||AppReadPolicy.targets(user).isNotEmpty()
     // Ordinary chat does not contend for the device or UI action lane.
+    if(!hasAttachment&&!deviceOrMedia&&user.isBlank()&&draftVoice!=null){status="Nhập hoặc nhận dạng nội dung bản ghi trước khi gửi.";return}
     if(!hasAttachment&&!deviceOrMedia&&user.isNotBlank()){
       val cfg=config()?:return
       enqueueChat(user,cfg);return
@@ -2200,7 +2201,7 @@ class AssistantActivity : ComponentActivity() {
     if(callConfirm)AlertDialog(onDismissRequest={callConfirm=false},title={Text("Gọi Mimi")},text={Text("Giọng nói truyền tới DashScope Singapore bằng API key hiện tại. Khi thu gọn hoặc mở trình chọn tệp, mic vẫn hoạt động với thông báo Android. Các lượt hoàn chỉnh lưu vào chat; có thể kết thúc bất cứ lúc nào.")},confirmButton={TextButton(onClick={callConfirm=false;voiceDisclosureAccepted=true;agentWebPrefs.edit().putBoolean("voice_disclosure_accepted",true).apply();requestLiveCall()}){Text("Gọi")}},dismissButton={TextButton(onClick={callConfirm=false}){Text("Hủy")}})
     if(callOpen&&callDelegate==null)MimiCallDialog(callStatus,callUser,callAssistant,callMuted,callSpeaker,callRunning,callFinalUser.isNotBlank(),onMute={callMuted=!callMuted;callControl?.muted?.set(callMuted)},onSpeaker={callSpeaker=!callSpeaker;callControl?.speaker?.set(callSpeaker)},onHangup=::endLiveCall,onMinimize={if(callRunning)callOpen=false else endLiveCall()},onDelegate={callDelegate=callFinalUser.takeIf{it.isNotBlank()}},speed=callSpeed,voice=callVoice,activeVoice=callControl?.voice?:callVoice,actualSpeed=callActualSpeed,onSpeed=::setCallSpeed,onVoice=::setCallVoice,displayName=profileName,avatar=profileAvatar)
     callDelegate?.let{text->AlertDialog(onDismissRequest={callDelegate=null},title={Text("Giao công việc này?")},text={Text(text)},confirmButton={TextButton(onClick={callDelegate=null;delegateCall(text)}){Text("Giao việc")}},dismissButton={TextButton(onClick={callDelegate=null}){Text("Hủy")}})}
-    if(profileOpen)MimiProfileDialog(profileName,profileAvatar,agentWebStore,durableTimelineChanges,onClose={profileOpen=false},onCall={profileOpen=false;page=Page.MAIN;beginLiveCall()},onSettings={profileOpen=false;settingsSection=AgentSettingsSection.ROOT;page=Page.SETTINGS},onArtifacts={profileOpen=false;page=Page.ARTIFACTS},onBeginEdit=::beginProfileEdit,onCancelEdit=::cancelProfileEdit,onSaveEdit=::commitProfileEdit,onAvatar={profileImagePicker.launch("image/*")},onCamera=::captureProfileAvatar,onResetAvatar={profileEditAvatar=null},onOpen={mediaPreview=it},onJump={profileOpen=false;page=Page.MAIN;openMessageHistory(it)},onLink={openIntent(Intent(Intent.ACTION_VIEW,Uri.parse(it)))},editing=profileEditing,editAvatar=profileEditAvatar,editBusy=profileEditBusy,editError=profileEditError,callRunning=callRunning)
+    if(profileOpen)MimiProfileDialog(profileName,profileAvatar,agentWebStore,durableTimelineChanges,onClose={if(!profileEditBusy){cancelProfileEdit();profileOpen=false}},onCall={profileOpen=false;page=Page.MAIN;beginLiveCall()},onSettings={profileOpen=false;settingsSection=AgentSettingsSection.ROOT;page=Page.SETTINGS},onArtifacts={profileOpen=false;page=Page.ARTIFACTS},onBeginEdit=::beginProfileEdit,onCancelEdit=::cancelProfileEdit,onSaveEdit=::commitProfileEdit,onAvatar={profileImagePicker.launch("image/*")},onCamera=::captureProfileAvatar,onResetAvatar={profileEditAvatar=null},onOpen={mediaPreview=it},onJump={profileOpen=false;page=Page.MAIN;openMessageHistory(it)},onLink={openIntent(Intent(Intent.ACTION_VIEW,Uri.parse(it)))},editing=profileEditing,editAvatar=profileEditAvatar,editBusy=profileEditBusy,editError=profileEditError,callRunning=callRunning)
     if(libraryOpen&&mediaPreview==null)MimiLibraryDialog(agentWebStore,durableTimelineChanges,onClose={libraryOpen=false},onOpen={mediaPreview=it},onJump={libraryOpen=false;openMessageHistory(MimiMessageRef(it.owner,it.position,false))})
     mediaPreview?.let{info->MimiMediaDialog(info,agentWebStore,onClose={mediaPreview=null},onSave={pendingMediaExport=info;mediaExport.launch(info.name)},onReuse={reuseMedia(info)},playbackAllowed=!callRunning&&!recording)}
     if(hiddenOpen)MimiHiddenDialog(agentWebStore,durableTimelineChanges,onClose={hiddenOpen=false})

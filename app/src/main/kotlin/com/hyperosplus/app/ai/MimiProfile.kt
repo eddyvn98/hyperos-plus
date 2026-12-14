@@ -26,6 +26,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -73,7 +77,7 @@ internal object MimiProfile{
   }
 }
 @Composable internal fun MimiAvatar(avatar:ByteArray?,name:String,modifier:Modifier=Modifier){
-  val image=remember(avatar){avatar?.let{BitmapFactory.decodeByteArray(it,0,it.size)?.asImageBitmap()}}
+  val image by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null,avatar){value=withContext(Dispatchers.IO){avatar?.let{BitmapFactory.decodeByteArray(it,0,it.size)?.asImageBitmap()}}}
   Surface(modifier.clip(CircleShape),shape=CircleShape,color=MaterialTheme.colorScheme.primaryContainer){
     Box(contentAlignment=Alignment.Center){
       if(image!=null)Image(image,name,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
@@ -81,52 +85,89 @@ internal object MimiProfile{
     }
   }
 }
+private class ProfileTabCache{
+  var media by mutableStateOf(emptyList<MimiMediaInfo>())
+  var links by mutableStateOf(emptyList<Pair<String,MimiMessageRef>>())
+  var cursor:TimelineMessage?=null
+  var loading by mutableStateOf(false)
+  var more by mutableStateOf(true)
+  var requested by mutableStateOf(0)
+  var failure by mutableStateOf(false)
+  var initialized=false
+}
 @OptIn(ExperimentalFoundationApi::class)
 @Composable internal fun MimiProfileDialog(name:String,avatar:ByteArray?,store:AgentWebHistoryStore,revision:Long,
  onClose:()->Unit,onCall:()->Unit,onSettings:()->Unit,onArtifacts:()->Unit,onBeginEdit:()->Unit,onCancelEdit:()->Unit,onSaveEdit:(String)->Unit,onAvatar:()->Unit,onCamera:()->Unit,onResetAvatar:()->Unit,
  onOpen:(MimiMediaInfo)->Unit,onJump:(MimiMessageRef)->Unit,onLink:(String)->Unit,editing:Boolean=false,editAvatar:ByteArray?=null,editBusy:Boolean=false,editError:String="",callRunning:Boolean=false){
   val context=LocalContext.current
   var artifactPreview by remember{mutableStateOf<LocalArtifact?>(null)}
-  val artifacts by produceState(emptyList<LocalArtifact>(),revision){value=try{withContext(Dispatchers.IO){ArtifactLibrary.list(context,Int.MAX_VALUE)}}catch(e:CancellationException){throw e}catch(_:Exception){emptyList()}}}
+  var loadedRevision by remember{mutableStateOf(revision)}
+  var artifactLimit by remember(loadedRevision){mutableStateOf(60)}
+  val artifacts by produceState(emptyList<LocalArtifact>(),loadedRevision,artifactLimit){value=try{withContext(Dispatchers.IO){ArtifactLibrary.list(context,artifactLimit)}}catch(e:CancellationException){throw e}catch(_:Exception){emptyList()}}}
   var draft by remember(name,editing){mutableStateOf(name)}
   var tab by remember{mutableStateOf(0)}
-  var media by remember(tab,revision){mutableStateOf(emptyList<MimiMediaInfo>())}
-  var messages by remember(tab,revision){mutableStateOf(emptyList<TimelineMessage>())}
-  var loading by remember(tab,revision){mutableStateOf(false)}
-  var more by remember(tab,revision){mutableStateOf(true)}
-  var requested by remember(tab,revision){mutableStateOf(0)}
-  var failure by remember(tab,revision){mutableStateOf(false)}
-  val list=rememberLazyListState()
-  val collapsed by remember{derivedStateOf{list.firstVisibleItemIndex>0}}
-  val links=remember(messages){messages.flatMap{m->MimiProfile.links(m).map{it to m.ref}}.distinctBy{it.first}}
+  val caches=remember(loadedRevision){List(4){ProfileTabCache()}}
+  val cache=caches[tab]
+  val states=remember{List(4){LazyListState()}}
+  val list=states[tab]
+  val media=cache.media
+  val links=cache.links
+  val loading=cache.loading
+  val more=cache.more
+  val failure=cache.failure
+  val collapsed by remember(list){derivedStateOf{list.firstVisibleItemIndex>0}}
+  val collapseFraction by remember(list){derivedStateOf{
+    if(list.firstVisibleItemIndex>0)1f else{
+      val height=list.layoutInfo.visibleItemsInfo.firstOrNull{it.key=="profile"}?.size?:1
+      (list.firstVisibleItemScrollOffset.toFloat()/height.coerceAtLeast(1)).coerceIn(0f,1f)
+    }
+  }}
   val scope=rememberCoroutineScope()
-  LaunchedEffect(tab,revision,requested){
-    if(!more)return@LaunchedEffect
-    loading=true;failure=false
+  fun selectTab(index:Int){
+    if(index==tab)return
+    val wasCollapsed=collapsed
+    tab=index
+    if(wasCollapsed&&states[index].firstVisibleItemIndex==0)scope.launch{states[index].scrollToItem(1)}
+  }
+  LaunchedEffect(cache,cache.requested){
+    if(!cache.more||cache.initialized&&cache.requested==0)return@LaunchedEffect
+    cache.loading=true;cache.failure=false
     try{
       if(tab==2){
-        val page=withContext(Dispatchers.IO){store.timelineMessagesPage(before=messages.lastOrNull(),query="http",limit=100)}.asReversed()
-        messages=(messages+page).distinctBy{it.key};more=page.size==100
+        val page=withContext(Dispatchers.IO){store.timelineMessagesPage(before=cache.cursor,query="http",limit=20)}.asReversed()
+        val extracted=withContext(Dispatchers.Default){page.flatMap{m->MimiProfile.links(m).map{it to m.ref}}}
+        cache.links=(cache.links+extracted).distinctBy{it.first}
+        cache.cursor=page.lastOrNull()?:cache.cursor
+        cache.more=page.size==20
       }else{
-        val page=withContext(Dispatchers.IO){store.profileMediaPage(tab,media.lastOrNull())}
-        media=(media+page).distinctBy{it.owner+":"+it.position+":"+it.kind};more=page.size==60
+        val page=withContext(Dispatchers.IO){store.profileMediaPage(tab,cache.media.lastOrNull())}
+        cache.media=(cache.media+page).distinctBy{it.owner+":"+it.position+":"+it.kind};cache.more=page.size==60
       }
-    }catch(e:CancellationException){throw e}catch(_:Exception){failure=true}
-    finally{loading=false}
+      cache.initialized=true
+    }catch(e:CancellationException){throw e}catch(_:Exception){cache.failure=true}
+    finally{cache.loading=false}
   }
-  val nearEnd by remember{derivedStateOf{val info=list.layoutInfo;val end=info.visibleItemsInfo.lastOrNull()?.index?:0;end>=info.totalItemsCount-3}}
-  LaunchedEffect(nearEnd,loading,more,failure,media.size,messages.size){if(nearEnd&&!loading&&more&&!failure&&(media.isNotEmpty()||messages.isNotEmpty()))requested++}
+  val nearEnd by remember(list){derivedStateOf{val info=list.layoutInfo;val end=info.visibleItemsInfo.lastOrNull()?.index?:0;end>=info.totalItemsCount-3}}
+  LaunchedEffect(nearEnd,loading,more,failure,media.size,links.size){if(nearEnd&&!loading&&more&&!failure&&(media.isNotEmpty()||links.isNotEmpty()))cache.requested++}
+  val swipeThreshold=with(LocalDensity.current){72.dp.toPx()}
   Dialog(onDismissRequest=onClose,properties=DialogProperties(usePlatformDefaultWidth=false)){
     Surface(Modifier.fillMaxSize()){
       Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()){
         Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
           IconButton(onClick=onClose){Icon(Icons.Default.ArrowBack,"Quay lại chat")}
           Column(Modifier.weight(1f)){
-            if(collapsed){Text(name,style=MaterialTheme.typography.titleLarge);Text(listOf("Ảnh và video","Tệp","Liên kết","Tin nhắn thoại")[tab],style=MaterialTheme.typography.labelSmall)}
+            Column(Modifier.graphicsLayer{alpha=collapseFraction}){Text(name,style=MaterialTheme.typography.titleLarge);Text(listOf("Ảnh và video","Tệp","Liên kết","Tin nhắn thoại")[tab],style=MaterialTheme.typography.labelSmall)}
           }
           IconButton(onClick={draft=name;onBeginEdit()}){Icon(Icons.Default.Edit,"Sửa hồ sơ")}
         }
-        LazyColumn(state=list,modifier=Modifier.weight(1f).fillMaxWidth()){
+        if(revision!=loadedRevision)TextButton(onClick={loadedRevision=revision}){Text("Có nội dung mới · Làm mới")}
+        LazyColumn(state=list,modifier=Modifier.weight(1f).fillMaxWidth().pointerInput(tab,swipeThreshold){
+          var drag=0f
+          detectHorizontalDragGestures(onDragStart={drag=0f},onDragEnd={
+            if(drag< -swipeThreshold&&tab<3)selectTab(tab+1)
+            else if(drag>swipeThreshold&&tab>0)selectTab(tab-1)
+          }){change,amount->change.consume();drag+=amount}
+        }){
           item(key="profile"){
             Column(Modifier.fillMaxWidth().padding(20.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)){
               MimiAvatar(avatar,name,Modifier.size(112.dp).clickable{draft=name;onBeginEdit()})
@@ -144,7 +185,7 @@ internal object MimiProfile{
             Surface(color=MaterialTheme.colorScheme.surface){
               Row(Modifier.fillMaxWidth().padding(6.dp),horizontalArrangement=Arrangement.spacedBy(4.dp)){
                 listOf("Media","Files","Links","Thoại").forEachIndexed{index,label->
-                  FilterChip(selected=tab==index,onClick={val wasCollapsed=collapsed;tab=index;if(wasCollapsed)scope.launch{list.scrollToItem(1)}},label={Text(label,maxLines=1)},modifier=Modifier.weight(1f))
+                  FilterChip(selected=tab==index,onClick={selectTab(index)},label={Text(label,maxLines=1)},modifier=Modifier.weight(1f))
                 }
               }
             }
@@ -158,6 +199,7 @@ internal object MimiProfile{
                 repeat(3-row.size){Spacer(Modifier.weight(1f))}
               };Spacer(Modifier.height(2.dp))
             }
+            if(artifacts.size>=artifactLimit)item(key="more-generated-media"){TextButton(onClick={artifactLimit+=60}){Text("Tải thêm sản phẩm")}}
             if(media.isNotEmpty()&&generated.isNotEmpty())item(key="received-media"){Text("Media trong chat",Modifier.padding(12.dp),style=MaterialTheme.typography.titleSmall)}
             items(media.chunked(3),key={row->row.first().owner+":"+row.first().position+":"+row.first().kind} ){row->
               Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(2.dp)){
@@ -176,18 +218,19 @@ internal object MimiProfile{
               val generated=artifacts.filter{it.kind.document}
               if(generated.isNotEmpty())item(key="created-files"){Text("Tệp do trợ lý tạo",Modifier.padding(12.dp),style=MaterialTheme.typography.titleSmall)}
               items(generated,key={"artifact:"+it.id}){item->ListItem(headlineContent={Text(item.kind.label+" · "+item.id.take(8)+"."+item.kind.extension)},supportingContent={Text("Tệp đã tạo")},leadingContent={Icon(Icons.Default.Description,null)},modifier=Modifier.clickable{artifactPreview=item});HorizontalDivider()}
+              if(artifacts.size>=artifactLimit)item(key="more-generated-files"){TextButton(onClick={artifactLimit+=60}){Text("Tải thêm sản phẩm")}}
               if(generated.isNotEmpty()&&media.isNotEmpty())item(key="received-files"){Text("Tệp đã gửi",Modifier.padding(12.dp),style=MaterialTheme.typography.titleSmall)}
             }
             items(media,key={it.owner+":"+it.position+":"+it.kind}){info->
-              ListItem(headlineContent={Text(info.name,maxLines=2,overflow=TextOverflow.Ellipsis)},supportingContent={Text((info.size/1024).coerceAtLeast(1).toString()+" KB"+if(info.at>0) " · "+java.text.DateFormat.getDateInstance().format(java.util.Date(info.at)) else "")},leadingContent={Icon(if(tab==3)Icons.Default.PlayCircle else Icons.Default.Description,null)},trailingContent={IconButton(onClick={onJump(MimiMessageRef(info.owner,info.position,false))}){Icon(Icons.Default.ArrowForward,"Mở tin nhắn")}},modifier=Modifier.clickable{onOpen(info)})
+              ListItem(headlineContent={Text(info.name,maxLines=2,overflow=TextOverflow.Ellipsis)},supportingContent={Text((info.size/1024).coerceAtLeast(1).toString()+" KB"+(if(info.at>0) " · "+java.text.DateFormat.getDateInstance().format(java.util.Date(info.at)) else ""))},leadingContent={Icon(if(tab==3)Icons.Default.PlayCircle else Icons.Default.Description,null)},trailingContent={IconButton(onClick={onJump(MimiMessageRef(info.owner,info.position,false))}){Icon(Icons.Default.ArrowForward,"Mở tin nhắn")}},modifier=Modifier.clickable{onOpen(info)})
               HorizontalDivider()
             }
           }
           item(key="footer"){
             if(loading)LinearProgressIndicator(Modifier.fillMaxWidth())
-            else if(failure)TextButton(onClick={requested++}){Text("Thử tải lại")}
+            else if(failure)TextButton(onClick={cache.requested++}){Text("Thử tải lại")}
             else if(!more&&media.isEmpty()&&links.isEmpty()&&!(tab==0&&artifacts.any{!it.kind.document})&&!(tab==1&&artifacts.any{it.kind.document}))Text("Chưa có nội dung",Modifier.padding(24.dp))
-            else if(more)TextButton(onClick={requested++}){Text("Tải thêm")}
+            else if(more)TextButton(onClick={cache.requested++}){Text("Tải thêm")}
           }
         }
       }
@@ -209,7 +252,7 @@ internal object MimiProfile{
 @OptIn(ExperimentalFoundationApi::class)
 @Composable private fun MimiProfileMediaCell(info:MimiMediaInfo,store:AgentWebHistoryStore,modifier:Modifier,onOpen:()->Unit,onJump:()->Unit){
   val thumb by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null,info){
-    value=try{withContext(Dispatchers.IO){val bytes=store.mediaBytes(info);BitmapFactory.decodeByteArray(bytes,0,bytes.size,BitmapFactory.Options().apply{inSampleSize=4})?.asImageBitmap()}}catch(e:CancellationException){throw e}catch(_:Exception){null}
+    value=try{MimiThumbnailCache.load("chat:"+info.owner+":"+info.position+":"+info.kind+":"+info.size){val bytes=store.mediaBytes(info);BitmapFactory.decodeByteArray(bytes,0,bytes.size,BitmapFactory.Options().apply{inSampleSize=4})?.asImageBitmap()}}catch(e:CancellationException){throw e}catch(_:Exception){null}
   }
   Box(modifier.aspectRatio(1f).background(MaterialTheme.colorScheme.surfaceVariant).combinedClickable(onClick=onOpen,onLongClick=onJump),contentAlignment=Alignment.Center){
     val bitmap=thumb
@@ -220,7 +263,7 @@ internal object MimiProfile{
 @Composable private fun MimiGeneratedMediaCell(artifact:LocalArtifact,modifier:Modifier,onOpen:()->Unit){
   val context=LocalContext.current
   val thumb by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null,artifact){
-    value=try{withContext(Dispatchers.IO){
+    value=try{MimiThumbnailCache.load("artifact:"+artifact.id){
       val file=CreativeArtifacts.file(context,artifact)
       if(artifact.kind==CreativeKind.IMAGE){
         val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
