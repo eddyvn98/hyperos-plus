@@ -49,13 +49,17 @@ class ContinuousTimelineTest{
     assertEquals(slow,ContinuousTimeline.merge(listOf(slow),listOf(stale)).single())
   }
   @Test fun onlyModifiersAreSteeringAndFragmentsFindTravelAmongOtherJobs(){
-    val android=ContinuousTimeline.owner()
-    val travel=ContinuousTimeline.owner()
+    val now=100_000L
+    val android="mimi_run_99000_android"
+    val travel="mimi_run_99500_travel"
     val candidates=listOf(android to "Triển khai U46 Android",travel to "Tìm vé máy bay Hà Nội")
     assertTrue(ContinuousTimeline.isSteering("U46 nhớ bổ sung bộ nhớ"))
     assertFalse(ContinuousTimeline.isSteering("Tìm thêm thông tin Qwen"))
     assertFalse(ContinuousTimeline.isSteering("Bổ sung cái gì?"))
-    assertEquals(travel,ContinuousTimeline.parent("Hai người",candidates))
+    assertEquals(travel,ContinuousTimeline.parent("Hai người",candidates,now=now))
+    assertNull(ContinuousTimeline.parent("Hai người",candidates,now=now+61_000))
+    // Monotonic accepted owner can be a few milliseconds ahead of wall clock.
+    assertEquals(travel,ContinuousTimeline.parent("Hai người",candidates,now=99_499L))
   }
   @Test fun explicitAncestorIsRetainedEvenWithoutMatchingTerms(){
     val rows=listOf(TimelineRow("root",0,"Vé Vietjet Eco","Bảo lưu",at=1),

@@ -96,7 +96,7 @@ internal object ContinuousTimeline{
       !ContextualWeb.explicit(query)&&!Regex("^(hoi|tim|nghien cuu|so sanh|phan tich|kiem tra)\\b").containsMatchIn(q)&&
       com.hyperosplus.app.memory.MemoryPolicy.safe(query)
   }
-  fun parent(query:String,active:List<Pair<String,String>>,explicit:String?=null):String?{
+  fun parent(query:String,active:List<Pair<String,String>>,explicit:String?=null,now:Long=System.currentTimeMillis()):String?{
     explicit?.let{return it}
     val normalized=SessionRecall.normalize(query).trim()
     val keys=SessionRecall.terms(query)
@@ -104,7 +104,7 @@ internal object ContinuousTimeline{
     if(travelRuns.size==1&&fragment.containsMatchIn(normalized)&&query.length<=100){
       val candidate=travelRuns.single()
       val created=time(candidate.first,0)
-      if(created>0&&System.currentTimeMillis()-created in 0L..60_000L&&travel.containsMatchIn(SessionRecall.normalize(candidate.second)))return candidate.first
+      if(created>0&&now-created in -1000L..60_000L&&travel.containsMatchIn(SessionRecall.normalize(candidate.second)))return candidate.first
     }
     if(!continuation.containsMatchIn(normalized)&&!ContextualWeb.dependent(query))return null
     val ranked=active.map{(owner,text)->
