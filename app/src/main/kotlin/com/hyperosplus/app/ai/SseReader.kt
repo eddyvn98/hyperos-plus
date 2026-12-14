@@ -21,6 +21,7 @@ internal class SseReader(private val input: InputStream, private val allowTools:
 
   private fun accumulateTools(delta: JSONObject?) {
     val calls = delta?.optJSONArray("tool_calls") ?: return
+    if (calls.length() == 0) return
     if (!allowTools) throw AiFailure("Phản hồi chứa công cụ chưa được cấp.")
     for (i in 0 until calls.length()) {
       val call = calls.getJSONObject(i)
