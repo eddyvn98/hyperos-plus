@@ -792,7 +792,10 @@ class AssistantActivity : ComponentActivity() {
     source="";documents=emptyList();includedDocs=emptySet();originalMedia=null;originalAttempted=false;replaceTextAllowed=false;attachmentPreview=false;syncPhotoLabel()
   }
   private fun syncPhotoLabel(){
-    if(!hasDocumentDraft())attachmentLabel=if(image==null)""else "Ảnh đã chọn"
+    if(!hasDocumentDraft())attachmentLabel=if(image==null)
+        ""
+      else
+        "Ảnh đã chọn"
   }
   private fun appendImage(bytes:ByteArray):Boolean{
     val current=selectedImages()
@@ -825,7 +828,10 @@ class AssistantActivity : ComponentActivity() {
       }finally{deleteAfter?.delete()}
       proposal=null
       val skipped=uris.distinct().size-added
-      status=if(skipped>0)"Đã thêm "+added+" ảnh; "+skipped+" ảnh chưa thêm (giới hạn hoặc không đọc được)."else ""
+      status=if(skipped>0)
+        "Đã thêm "+added+" ảnh; "+skipped+" ảnh chưa thêm (giới hạn hoặc không đọc được)."
+      else
+        ""
     }
   }
 
@@ -1143,7 +1149,10 @@ class AssistantActivity : ComponentActivity() {
     if(!callRunning||text.isBlank())return
     val accepted=submitBackground(QueuedChat(java.util.UUID.randomUUID().toString(),text.take(AiPolicy.MAX_TEXT),UnifiedRouting.config(cfg,text,autoFastModel),webEnabled),consumeDraft=false)
     if(accepted)callFinalUser=""
-    callStatus=if(accepted)"Đã tiếp nhận công việc nền; xem kết quả trong chat."else "Chưa giao được công việc."
+    callStatus=if(accepted)
+        "Đã tiếp nhận công việc nền; xem kết quả trong chat."
+      else
+        "Chưa giao được công việc."
   }
   private fun beginVoice() {
     if(callRunning)return

@@ -594,7 +594,8 @@ private val ORDERED_LIST = Regex("^(\\d+)\\.\\s+(.+)$")
         val thumb by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null,bytes){value=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){BitmapFactory.decodeByteArray(bytes,0,bytes.size,BitmapFactory.Options().apply{inSampleSize=4})?.asImageBitmap()}}
         Box(Modifier.size(92.dp).clip(RoundedCornerShape(12.dp))){
           Surface(Modifier.fillMaxSize(),color=MaterialTheme.colorScheme.surfaceVariant){
-            if(thumb!=null)Image(thumb,"Ảnh "+(index+1),Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
+            val t=thumb
+            if(t!=null)Image(t,"Ảnh "+(index+1),Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
           }
           Surface(modifier=Modifier.align(Alignment.TopEnd).padding(2.dp),shape=CircleShape,color=MaterialTheme.colorScheme.surface){
             IconButton(enabled=enabled,onClick={onRemove(index)},modifier=Modifier.size(40.dp).testTag("remove-photo-"+index)){

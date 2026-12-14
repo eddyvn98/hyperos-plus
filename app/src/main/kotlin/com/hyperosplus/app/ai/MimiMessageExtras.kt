@@ -8,7 +8,10 @@ internal object MimiMessagePolicy{
   const val MAX_CHAT_IMAGE_BYTES=12_000_000
   fun isImageKind(kind:String)=kind=="image"||kind.matches(Regex("image_[2-8]"))
   fun imageKind(index:Int):String {require(index in 0 until MAX_CHAT_IMAGES);return if(index==0)"image" else "image_"+(index+1)}
-  fun imageKindBase(kind:String)=if(isImageKind(kind))"image"else kind
+  fun imageKindBase(kind:String)=if(isImageKind(kind))
+    "image"
+  else
+    kind
   fun canAppendImage(existing:List<ByteArray>,next:ByteArray)=existing.size<MAX_CHAT_IMAGES&&next.size in 1..AiPolicy.MAX_IMAGE_BYTES&&existing.sumOf{it.size.toLong()}+next.size<=MAX_CHAT_IMAGE_BYTES
   fun window(messages:List<TimelineMessage>,latest:Boolean):List<TimelineMessage>{
     val ordered=if(latest)messages.asReversed()else messages
