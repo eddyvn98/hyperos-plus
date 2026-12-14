@@ -582,6 +582,7 @@ internal object AgentBackground {
                   currentCoroutineContext().ensureActive()
                   val result = when {
                     cancelled -> PhoneOutcome("cancelled", "Kế hoạch đã dừng, thao tác chưa thực thi.", true)
+                    action is PhoneAction.InvalidTool -> PhoneOutcome("invalid_arguments",action.reason+" Hãy sửa theo schema công cụ và thử lại nếu phù hợp. Không có thao tác nào được thực hiện cho lời gọi này.")
                     action is PhoneAction.OpenApp&&batch.actions.filterIsInstance<PhoneAction.ComputerUse>().any{task->task.apps.any{it.equals(action.name,true)}} -> PhoneOutcome("skipped","Computer Use sẽ tự mở ứng dụng trong phạm vi đã duyệt.")
                     !executed.add(action) -> PhoneOutcome("skipped", "Thao tác trùng với bước trước; không thực thi lại.")
                     else -> awaitPhoneAction(ctx,run,request,action)
