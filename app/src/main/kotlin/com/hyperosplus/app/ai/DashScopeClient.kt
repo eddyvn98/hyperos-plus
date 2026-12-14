@@ -23,6 +23,13 @@ internal data class AiReply(val text: String, val tokens: Int?, val toolCalls: L
 
 internal class AiFailure(message: String) : Exception(message)
 
+internal data class PhoneToolBatch(val assistantMessage: JSONObject, val actions: List<PhoneAction>) {
+  fun resultMessage(index: Int, result: JSONObject): JSONObject =
+    JSONObject().put("role", "tool").put("tool_call_id",
+      assistantMessage.getJSONArray("tool_calls").getJSONObject(index).getString("id"))
+      .put("content", result.toString())
+}
+
 internal object DashScopeClient {
   internal fun chatMessages(prompt: String, image: ByteArray?, history: List<ChatTurn>, system: String,digest:SessionDigest=SessionDigest(),budgetBytes:Int=if(image==null)100_000 else 48_000,extraImages:List<ByteArray> = emptyList()): JSONArray {
     require(prompt.length <= AiPolicy.MAX_TEXT)
@@ -59,7 +66,7 @@ internal object DashScopeClient {
   }
 
   /** SSE response, no automatic retry (avoids duplicate billing). */
-  fun streamChat(config: AiConfig, prompt: String, image: ByteArray?, history: List<ChatTurn>, system: String,digest:SessionDigest=SessionDigest(),extraImages:List<ByteArray> = emptyList(),onPhoneTools:((List<PhoneAction>)->Unit)? = null): Flow<StreamUpdate> = flow {
+  fun streamChat(config: AiConfig, prompt: String, image: ByteArray?, history: List<ChatTurn>, system: String,digest:SessionDigest=SessionDigest(),extraImages:List<ByteArray> = emptyList(),onPhoneTools:((PhoneToolBatch)->Unit)? = null,toolHistory:List<JSONObject> = emptyList()): Flow<StreamUpdate> = flow {
     val lease=ProviderGate.acquire()
     try{
     val endpoint = AiPolicy.endpoint(config.endpoint) ?: throw AiFailure("Endpoint không hợp lệ.")
@@ -70,8 +77,14 @@ internal object DashScopeClient {
     AgentModelPolicy.applyThinking(body, model, config.effort, image != null)
     if (onPhoneTools != null) {
       require(image == null && extraImages.isEmpty())
-      body.put("tools", phoneTools()).put("tool_choice", "auto")
+      body.put("tools", phoneTools())
+      // GLM's documented transport switch, not intent or model selection.
+      if (model.startsWith("glm-")) body.put("tool_stream", true)
+      if (toolHistory.isEmpty()) body.put("tool_choice", "auto")
     }
+    require(toolHistory.isEmpty() || onPhoneTools != null)
+    val messages = body.getJSONArray("messages")
+    toolHistory.forEach { messages.put(it) }
     val bytes = body.toString().toByteArray(Charsets.UTF_8)
     val connection = URL(endpoint).openConnection() as HttpsURLConnection
     val meter=GraphMeter.ticket();var usage:Int?=null
@@ -91,7 +104,7 @@ internal object DashScopeClient {
       if (status !in 200..299) throw AiFailure("DashScope HTTP $status. Kiểm tra model, key hoặc quota.")
       var done = false
       var length = 0
-      var actions = emptyList<PhoneAction>()
+      var batch: PhoneToolBatch? = null
       connection.inputStream.buffered().use { input ->
         val parser = SseReader(input, allowTools = onPhoneTools != null)
         while (!done) {
@@ -104,10 +117,12 @@ internal object DashScopeClient {
           }
           emit(update)
         }
-        parser.completedToolChoice()?.let { actions = parsePhoneToolCalls(it) }
+        parser.completedToolChoice()?.let { choice ->
+          batch = PhoneToolBatch(choice.getJSONObject("message"), parsePhoneToolCalls(choice))
+        }
       }
-      if (!done || length == 0 && actions.isEmpty()) throw AiFailure("Phản hồi streaming chưa hoàn tất; kết quả có thể thiếu.")
-      if (actions.isNotEmpty()) onPhoneTools?.invoke(actions)
+      if (!done || length == 0 && batch == null) throw AiFailure("Phản hồi streaming chưa hoàn tất; kết quả có thể thiếu.")
+      batch?.let { onPhoneTools?.invoke(it) }
     } finally { meter?.finish(usage);connection.disconnect() }
     }finally{lease.close()}
   }.flowOn(Dispatchers.IO)
@@ -223,7 +238,7 @@ internal object DashScopeClient {
     val text = StringBuilder()
     var tokens: Int? = null
     val actions = java.util.concurrent.atomic.AtomicReference<List<PhoneAction>>(emptyList())
-    streamChat(config, prompt, null, history, system, onPhoneTools = { actions.set(it) }).collect { update ->
+    streamChat(config, prompt, null, history, system, onPhoneTools = { actions.set(it.actions) }).collect { update ->
       when (update) {
         is StreamUpdate.Delta -> text.append(update.text)
         is StreamUpdate.Usage -> tokens = update.tokens
