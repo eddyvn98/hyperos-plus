@@ -223,6 +223,35 @@ class AgentWebHistoryStoreTest {
       assertTrue(store.workActivity(root,0).isEmpty())
     }finally{store.close()}
   }
+  @Test fun lateReplyIsOnLatestMessagePageWithoutItsOldQuestion()=runBlocking{
+    val store=AgentWebHistoryStore(context)
+    try{
+      val old=ContinuousTimeline.owner(1_700_000_000_000L)
+      val start=ContinuousTimeline.time(old,0)
+      store.upsert(AgentWebConversation(id=old,updatedAt=start,activeUser="long job"))
+      repeat(45){i->
+        val id=ContinuousTimeline.owner(start+100+i)
+        store.upsert(AgentWebConversation(id=id,updatedAt=start+1000+i,turns=listOf(ChatTurn("question "+i,"reply "+i))))
+      }
+      store.upsert(AgentWebConversation(id=old,updatedAt=start+10_000,activeUser="long job",activeAnswer="late result",turns=listOf(ChatTurn("long job","late result"))))
+      val latest=store.timelineMessagesPage(limit=40)
+      assertEquals(old,latest.last().row.owner)
+      assertTrue(latest.last().assistant)
+      assertTrue(latest.none{it.row.owner==old&&!it.assistant})
+      val all=latest.toMutableList()
+      var cursor=latest.first()
+      while(true){
+        val older=store.timelineMessagesPage(cursor,limit=17)
+        if(older.isEmpty())break
+        assertTrue(older.none{event->all.any{it.key==event.key}})
+        all.addAll(older);cursor=older.first()
+      }
+      assertEquals(92,all.size)
+      assertEquals(92,all.map{it.key}.distinct().size)
+      assertTrue(all.any{it.row.owner==old&&!it.assistant})
+      assertEquals(2,store.timelineMessagesPage(query="late result").size)
+    }finally{store.close()}
+  }
   @Test fun indexedTimelineMigratesV9AndKeepsPendingAfterTurnChanges()=runBlocking{
     val writer=AgentWebHistoryStore(context)
     val owner="old-v9"

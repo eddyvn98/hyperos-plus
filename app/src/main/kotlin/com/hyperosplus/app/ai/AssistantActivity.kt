@@ -138,7 +138,9 @@ class AssistantActivity : ComponentActivity() {
   private var status by mutableStateOf("")
   private var tokens by mutableStateOf<Int?>(null)
   private var history by mutableStateOf<List<ChatTurn>>(emptyList())
-  private var timelineRows by mutableStateOf<List<TimelineRow>>(emptyList())
+  private var timelineMessages by mutableStateOf<List<TimelineMessage>>(emptyList())
+  private var timelineCursor:TimelineMessage?=null
+  private val timelineRows get()=ContinuousTimeline.merge(timelineMessages.map{it.row})
   private var timelineEpoch by mutableStateOf(0)
   private var timelineQuery by mutableStateOf("")
   private var timelineSearching by mutableStateOf(false)
@@ -596,7 +598,7 @@ class AssistantActivity : ComponentActivity() {
       catch (e: CancellationException) { throw e } catch (_: Exception) { false }
       agentWebConversations = emptyList()
       restoreAgentWeb(ContinuousTimeline.main())
-      timelineRows=emptyList();timelineEpoch++;replyOwner=null;timelineHasMore=true
+      timelineMessages=emptyList();timelineCursor=null;timelineEpoch++;replyOwner=null;timelineHasMore=true
       if(!memoryRemoved)status="Đã xóa chat, không xóa được ký ức tự học. Kiểm tra Cài đặt > Bộ nhớ."
       if(!skillsRemoved)status="Đã xóa chat, chưa xóa được kinh nghiệm kỹ năng. Kiểm tra MCP và kỹ năng."
       clearHistoryConfirm = false
@@ -968,7 +970,7 @@ class AssistantActivity : ComponentActivity() {
     val recent=timelineRows.asReversed().filter{it.complete&&!ContinuousTimeline.isEvent(it.owner)}.take(12).map{it.owner to it.user}
     val candidates=(active+recent).distinctBy{it.first}
     val parent=if(recovering||!request.plain)null else if(replyOwner!=null)replyOwner
-      else if(ContextualWeb.bareSearch(request.user))candidates.maxByOrNull{ContinuousTimeline.time(it.first,timelineRows.lastOrNull{row->row.owner==it.first}?.at?:0)}?.first
+      else if(ContextualWeb.bareSearch(request.user))candidates.singleOrNull()?.first
       else ContinuousTimeline.parent(request.user,active)?:ContinuousTimeline.parent(request.user,candidates)
     if(consumeDraft)prompt=""
     val initial=if(recovering)agentWebSnapshot()else AgentWebConversation(id=owner,title="Mimi",titleLocked=true,activeUser=request.user)
@@ -1367,15 +1369,15 @@ class AssistantActivity : ComponentActivity() {
     LaunchedEffect(timelineEpoch,durableTimelineChanges,timelineQuery,agentWebHistoryReady){
       if(!agentWebHistoryReady)return@LaunchedEffect
       val q=timelineQuery.trim()
-      if(timelineLoadedQuery!=q){timelineRows=emptyList();timelineHasMore=true;timelineLoadedQuery=q}
+      if(timelineLoadedQuery!=q){timelineMessages=emptyList();timelineCursor=null;timelineHasMore=true;timelineLoadedQuery=q}
       timelineLoading=true
       try{
         if(q.isNotBlank())delay(180)
-        val latest=withContext(Dispatchers.IO){agentWebStore.timelinePage(query=q)}
+        val latest=withContext(Dispatchers.IO){agentWebStore.timelineMessagesPage(query=q)}
         if(q==timelineLoadedQuery){
-          val previous=timelineRows
-          timelineRows=ContinuousTimeline.merge(previous,latest)
-          if(previous.isEmpty())timelineHasMore=latest.size==ContinuousTimeline.PAGE
+          val initial=timelineCursor==null
+          timelineMessages=ContinuousTimeline.mergeMessages(timelineMessages,latest)
+          if(initial){timelineCursor=latest.firstOrNull();timelineHasMore=latest.size==ContinuousTimeline.PAGE}
         }
       }catch(e:CancellationException){throw e}catch(_:Exception){historyError="Chưa tải được timeline. Lịch sử gốc vẫn được giữ."}
       finally{timelineLoading=false}
@@ -1485,17 +1487,28 @@ class AssistantActivity : ComponentActivity() {
             val old=history.takeLast(1).map{t->TimelineRow(activeConversationId,history.lastIndex,t.user,t.assistant,t.webQuery,ContinuousTimeline.time(activeConversationId,lastSavedSession?.updatedAt?:System.currentTimeMillis()))}
             if(lastUser.isNotBlank()&&!ConversationQueue.completed(lastUser,answer,history))old+TimelineRow(activeConversationId,history.size,lastUser,answer,"",ContinuousTimeline.time(activeConversationId,lastSavedSession?.updatedAt?:System.currentTimeMillis()),false)else old
           }else emptyList()
-          val rows=ContinuousTimeline.merge(timelineRows,nativeRows,liveRows).filter{ContinuousTimeline.matches(it,timelineQuery.trim())}
-          ContinuousTimelineView(Modifier.weight(1f),rows,conversationRuns,queueRevision,agentWebStore,timelineHasMore,timelineLoading,timelineQuery,AgentBackground.unsaved.keys.toSet(),
+          val storedKeys=timelineMessages.map{it.key}.toSet()
+          val floor=timelineCursor?.at
+          val live=ContinuousTimeline.messages(ContinuousTimeline.merge(nativeRows,liveRows)).filter{
+            // Do not reinsert an old question just because its newer answer is visible.
+            ContinuousTimeline.matches(it.row,timelineQuery.trim())&&
+              (it.key in storedKeys||floor==null||it.at>=floor||it.assistant&&!it.row.complete)
+          }.filter{msg-> !msg.row.complete||timelineMessages.none{it.key==msg.key&&it.row.complete}}
+          val messages=ContinuousTimeline.mergeMessages(timelineMessages,live)
+          ContinuousTimelineView(Modifier.weight(1f),messages,conversationRuns,queueRevision,agentWebStore,timelineHasMore,timelineLoading,timelineQuery,AgentBackground.unsaved.keys.toSet(),
             onOlder={
-              val before=timelineRows.firstOrNull()
+              val before=timelineCursor
               if(before!=null&&!timelineLoading){
                 val q=timelineQuery.trim()
                 timelineLoading=true
                 lifecycleScope.launch{
                   try{
-                    val older=withContext(Dispatchers.IO){agentWebStore.timelinePage(before,q)}
-                    if(q==timelineQuery.trim()){timelineRows=ContinuousTimeline.merge(older,timelineRows);timelineHasMore=older.size==ContinuousTimeline.PAGE}
+                    val older=withContext(Dispatchers.IO){agentWebStore.timelineMessagesPage(before,q)}
+                    if(q==timelineQuery.trim()&&timelineCursor==before){
+                      timelineMessages=ContinuousTimeline.mergeMessages(timelineMessages,older)
+                      timelineCursor=older.firstOrNull()?:before
+                      timelineHasMore=older.size==ContinuousTimeline.PAGE
+                    }
                   }catch(e:CancellationException){throw e}catch(_:Exception){historyError="Chưa tải được tin nhắn cũ."}
                   finally{timelineLoading=false}
                 }

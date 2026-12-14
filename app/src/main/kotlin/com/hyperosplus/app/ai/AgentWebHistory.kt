@@ -283,6 +283,32 @@ internal class AgentWebHistoryStore(context: Context) {
       buildList{while(c.moveToNext())add(TimelineRow(c.getString(0),c.getInt(1),c.getString(2),c.getString(3),c.getString(4),c.getLong(5),c.getInt(6)!=0,c.getLong(7)))}
     }.asReversed()
   }
+  /** Keyset page of actual chat messages: a late reply is not tied to its old question page. */
+  suspend fun timelineMessagesPage(before:TimelineMessage?=null,query:String="",limit:Int=ContinuousTimeline.PAGE):List<TimelineMessage> = mutex.withLock{
+    val database=db()
+    val base="SELECT k.owner AS owner,k.pos AS pos,CASE WHEN k.complete=1 THEN t.user_text ELSE s.active_user END AS user,CASE WHEN k.complete=1 THEN t.assistant_text ELSE s.active_answer END AS answer,COALESCE(t.web_query,'') AS web,k.at AS at,k.complete AS complete,k.answered AS answered FROM timeline_keys k JOIN sessions s ON s.id=k.owner LEFT JOIN turns t ON t.session_id=k.owner AND t.position=k.pos"
+    val events="SELECT b.*,0 AS role,b.at AS event_at FROM ("+base+") b WHERE b.owner NOT GLOB 'mimi_evt_*' UNION ALL SELECT b.*,1 AS role,MAX(b.at,b.answered) AS event_at FROM ("+base+") b"
+    val filters=mutableListOf<String>();val args=mutableListOf<String>()
+    if(before!=null){
+      filters.add("(event_at<CAST(? AS INTEGER) OR (event_at=CAST(? AS INTEGER) AND (owner<? OR (owner=? AND (pos<CAST(? AS INTEGER) OR (pos=CAST(? AS INTEGER) AND role<CAST(? AS INTEGER)))))))")
+      args.addAll(listOf(before.at.toString(),before.at.toString(),before.row.owner,before.row.owner,before.row.position.toString(),before.row.position.toString(),if(before.assistant)"1" else "0"))
+    }
+    if(query.isNotBlank()){
+      val pattern="%"+query.replace("\\","\\\\").replace("%","\\%").replace("_","\\_")+"%"
+      filters.add("(user LIKE ? ESCAPE '\\' OR answer LIKE ? ESCAPE '\\')")
+      args.add(pattern);args.add(pattern)
+    }
+    val where=if(filters.isEmpty())""else " WHERE "+filters.joinToString(" AND ")
+    args.add(limit.coerceIn(1,100).toString())
+    val sql="SELECT owner,pos,user,answer,web,at,complete,answered,role,event_at FROM ("+events+")"+where+" ORDER BY event_at DESC,owner DESC,pos DESC,role DESC LIMIT ?"
+    val rows=database.rawQuery(sql,args.toTypedArray()).use{c->
+      buildList{while(c.moveToNext()){
+        val row=TimelineRow(c.getString(0),c.getInt(1),c.getString(2),c.getString(3),c.getString(4),c.getLong(5),c.getInt(6)!=0,c.getLong(7))
+        add(TimelineMessage(row,c.getInt(8)!=0,c.getLong(9)))
+      }}
+    }
+    ContinuousTimeline.mergeMessages(rows)
+  }
   suspend fun workActivity(owner:String,position:Int):List<WorkEvent> = mutex.withLock{
     db().rawQuery("SELECT events FROM work_activity WHERE owner=? AND pos=?",arrayOf(owner,position.toString())).use{c->if(c.moveToFirst())WorkActivity.decode(c.getString(0))else emptyList()}
   }
@@ -291,7 +317,7 @@ internal class AgentWebHistoryStore(context: Context) {
   }
   suspend fun contextRows(owner:String,query:String,parent:String?):List<ChatTurn>{
     // Retrieve relevant older evidence through FTS rather than only scanning a recent window.
-    val recent=timelinePage(limit=40).filter{it.owner!=owner}
+    val recent=timelineMessagesPage(limit=100).filter{it.assistant&&it.row.complete&&it.row.owner!=owner}.map{it.row}
     val related=mutex.withLock{
       val keys=SessionRecall.queryTerms(query,emptyList())
       if(keys.isEmpty())return@withLock emptyList<TimelineRow>()

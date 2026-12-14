@@ -38,7 +38,23 @@ internal object ContinuousTimeline{
       if(!isEvent(row.owner))result.add(TimelineMessage(row,false,row.at))
       result.add(TimelineMessage(row,true,maxOf(row.at,row.answeredAt)))
     }
-    val ordered=result.sortedWith(compareBy<TimelineMessage>{it.at}.thenBy{it.row.owner}.thenBy{it.row.position}.thenBy{it.assistant})
+    return mergeMessages(result)
+  }
+  fun mergeMessages(vararg groups:List<TimelineMessage>):List<TimelineMessage>{
+    val items=linkedMapOf<String,TimelineMessage>()
+    for(group in groups)for(message in group){
+      val old=items[message.key]
+      if(old==null||!old.row.complete||message.row.complete){
+        items[message.key]=if(old?.row?.complete==true&&message.row.complete&&message.assistant)
+          message.copy(at=maxOf(old.at,message.at)) else message
+      }
+    }
+    // The other half of a turn may already be loaded on a separate page.
+    val completed=items.values.filter{it.row.complete}.associateBy{it.row.key}
+    val ordered=items.values.map{msg->
+      val done=completed[msg.row.key]
+      if(!msg.assistant&&done!=null)msg.copy(row=done.row) else msg
+    }.sortedWith(compareBy<TimelineMessage>{it.at}.thenBy{it.row.owner}.thenBy{it.row.position}.thenBy{it.assistant})
     return ordered.mapIndexed{i,message->
       val prior=ordered.getOrNull(i-1)
       message.copy(showReference=message.assistant&&!isEvent(message.row.owner)&&(prior==null||prior.assistant||prior.row.key!=message.row.key))
@@ -47,7 +63,7 @@ internal object ContinuousTimeline{
   fun contextual(rows:List<TimelineRow>,query:String,parent:String?=null,linkedOwners:Set<String> = emptySet()):List<ChatTurn>{
     val safe=rows.filter{it.complete&&it.answer.isNotBlank()&&!it.user.startsWith("[Đính kèm]")&&SessionRecall.searchable(it.turn())}
     val keys=SessionRecall.terms(query)
-    val recent=safe.takeLast(if(parent==null&&keys.isEmpty())12 else if(parent==null)6 else 3)
+    val recent=safe.takeLast(if(parent==null&&keys.isEmpty())32 else if(parent==null)20 else 8)
     val related=safe.map{row->
       val user=SessionRecall.terms(row.user).intersect(keys).size
       val answer=SessionRecall.terms(row.answer).intersect(keys).size

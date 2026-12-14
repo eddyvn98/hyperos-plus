@@ -7,9 +7,8 @@ internal object ModelCapabilities{
     if(hasImage)return 48_000
     if(model !in wide)return 100_000
     return when(effort){
-      "high","max"->1_200_000 // ~400k estimated tokens, within wide-window model input limits
       "low"->240_000
-      else->600_000
+      else->1_200_000 // ~400k estimated tokens; provider limits still apply
     }
   }
   fun outputTokens(model:String,hasImage:Boolean):Int{

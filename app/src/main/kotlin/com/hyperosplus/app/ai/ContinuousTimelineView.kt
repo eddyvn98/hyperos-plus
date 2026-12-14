@@ -15,19 +15,18 @@ import java.time.format.DateTimeFormatter
 
 /** One visible chat. Work IDs and old conversation IDs are internal stable keys. */
 @Composable internal fun ContinuousTimelineView(
-  modifier:Modifier,rows:List<TimelineRow>,runs:Map<String,ConversationRun>,revision:Int,
+  modifier:Modifier,messages:List<TimelineMessage>,runs:Map<String,ConversationRun>,revision:Int,
   store:AgentWebHistoryStore,hasMore:Boolean,loading:Boolean,query:String,unsavedOwners:Set<String>,
   onOlder:()->Unit,onCopy:(String)->Unit,onExport:(String)->Unit,onFollowUp:(String,String)->Unit,
   onStop:(String)->Unit,onActivity:()->Unit,onRetrySave:()->Unit
 ){
   val listState=rememberLazyListState()
-  val messages=remember(rows){ContinuousTimeline.messages(rows)}
   val newest=messages.lastOrNull()?.key
   LaunchedEffect(newest){
     if(listState.firstVisibleItemIndex<=1&&!listState.isScrollInProgress)listState.scrollToItem(0)
   }
   val reversed=remember(messages){messages.asReversed()}
-  if(rows.isEmpty()){
+  if(messages.isEmpty()){
     Box(modifier.fillMaxWidth(),contentAlignment=Alignment.Center){
       if(loading)CircularProgressIndicator(Modifier.size(24.dp))
       else if(query.isNotBlank())Text("Không tìm thấy tin nhắn.")
