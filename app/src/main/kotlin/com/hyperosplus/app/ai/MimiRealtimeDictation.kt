@@ -19,11 +19,12 @@ import java.util.concurrent.TimeUnit
 internal class MimiDictationText{
   private val parts=linkedMapOf<String,String>()
   private val done=hashSetOf<String>()
-  fun accept(event:JSONObject):String?{
+  @Synchronized fun snapshot():String=parts.values.filter{it.isNotBlank()}.joinToString(" ").take(AiPolicy.MAX_TEXT)
+  @Synchronized fun accept(event:JSONObject):String?{
     val id=event.optString("item_id")
     if(id.isBlank())return null
     when(event.optString("type")){
-      "conversation.item.input_audio_transcription.text"->{
+      "conversation.item.input_audio_transcription.text","conversation.item.input_audio_transcription.delta"->{
         if(id in done)return null
         parts[id]=event.optString("text")+event.optString("stash")
       }
@@ -32,7 +33,7 @@ internal class MimiDictationText{
       }
       else->return null
     }
-    return parts.values.filter{it.isNotBlank()}.joinToString(" ").take(AiPolicy.MAX_TEXT)
+    return snapshot()
   }
 }
 internal object MimiRealtimeDictation{
@@ -44,7 +45,7 @@ internal object MimiRealtimeDictation{
     val host=URI(allowed).host
     return "wss://"+host+"/api-ws/v1/realtime?model="+MODEL
   }
-  suspend fun run(config:AiConfig,capture:VoiceCapture,onText:(String)->Unit,onReady:()->Unit){
+  suspend fun run(config:AiConfig,capture:VoiceCapture,onText:(String)->Unit,onReady:()->Unit):String{
     val ready=CompletableDeferred<Unit>()
     val finished=CompletableDeferred<Unit>()
     val accumulator=MimiDictationText()
@@ -93,6 +94,7 @@ internal object MimiRealtimeDictation{
       if(!socket.send(JSONObject().put("type","session.finish").toString()))throw AiFailure("Không kết thúc được phiên nhận dạng.")
       withTimeout(6_000){finished.await()}
       socket.close(1000,"finished")
+      return accumulator.snapshot()
     }finally{capture.cancel();socket.cancel()}
   }
 }

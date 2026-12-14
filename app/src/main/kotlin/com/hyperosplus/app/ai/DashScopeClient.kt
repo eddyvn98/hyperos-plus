@@ -23,7 +23,7 @@ internal data class AiReply(val text: String, val tokens: Int?)
 internal class AiFailure(message: String) : Exception(message)
 
 internal object DashScopeClient {
-  private fun chatMessages(prompt: String, image: ByteArray?, history: List<ChatTurn>, system: String,digest:SessionDigest=SessionDigest(),budgetBytes:Int=if(image==null)100_000 else 48_000,extraImages:List<ByteArray> = emptyList()): JSONArray {
+  internal fun chatMessages(prompt: String, image: ByteArray?, history: List<ChatTurn>, system: String,digest:SessionDigest=SessionDigest(),budgetBytes:Int=if(image==null)100_000 else 48_000,extraImages:List<ByteArray> = emptyList()): JSONArray {
     require(prompt.length <= AiPolicy.MAX_TEXT)
     val messages = JSONArray().put(message("system", system))
     val context=SessionContext.prepare(history,prompt,system,image!=null,digest,budgetBytes)

@@ -31,6 +31,24 @@ class MimiComposerUiTest {
     compose.runOnIdle{assertEquals(1,mic);assertEquals("xin chao",sent)}
     compose.onNodeWithTag("agent-send").assertIsNotEnabled()
   }
+  @Test fun multiplePreviewsCanBeRemovedIndividuallyAndSendWorksDuringDictation(){
+    var sends=0
+    var adds=0
+    compose.setContent{
+      var photos by remember{mutableStateOf(listOf(byteArrayOf(1),byteArrayOf(2)))}
+      MaterialTheme{
+        AgentWebComposer("xin chào","qwen-plus","medium",true,true,false,"",null,
+          onValueChange={},onModel={},onEffort={},onTools={adds++},onMic={},onSend={sends++},onStop={},minimal=true,
+          photoDrafts=photos,onRemovePhoto={index->photos=photos.filterIndexed{i,_->i!=index}},dictating=true)
+      }
+    }
+    compose.onNodeWithTag("agent-add").performClick()
+    compose.onNodeWithTag("remove-photo-0").performClick()
+    compose.onNodeWithTag("remove-photo-1").assertDoesNotExist()
+    compose.onNodeWithTag("remove-photo-0").assertExists()
+    compose.onNodeWithTag("agent-send").assertIsEnabled().performClick()
+    compose.runOnIdle{assertEquals(1,adds);assertEquals(1,sends)}
+  }
   @Test fun replyPreviewCanBeDismissedWithoutLosingDraft(){
     compose.setContent{
       var quote by remember{mutableStateOf<MimiMessageQuote?>(MimiMessageQuote(MimiMessageRef("owner",1,true),"response"))}

@@ -268,6 +268,25 @@ class AgentWebHistoryStoreTest {
       assertEquals(MimiMessagePolicy.DELETED,store.get(owner)?.turns?.single()?.user)
     }finally{store.close()}
   }
+  @Test fun multipleImagesRemainDistinctInArchiveAndVisionPayload()=runBlocking{
+    val store=AgentWebHistoryStore(context)
+    val owner=ContinuousTimeline.owner()
+    val first=byteArrayOf(1,2);val second=byteArrayOf(3,4)
+    try{
+      store.saveRuntime(AgentWebConversation(id=owner,turns=listOf(ChatTurn("photos","answer"))),false,emptyList(),null,
+        media=listOf(MimiMedia("image","one.jpg","image/jpeg",first),MimiMedia("image_2","two.jpg","image/jpeg",second)))
+      val items=store.mediaInfo(owner)
+      assertEquals(2,items.size)
+      assertTrue(first.contentEquals(store.mediaBytes(items.first{it.kind=="image"})))
+      assertTrue(second.contentEquals(store.mediaBytes(items.first{it.kind=="image_2"})))
+      val request=DashScopeClient.chatMessages("compare",first,emptyList(),"system",extraImages=listOf(second))
+      val content=request.getJSONObject(request.length()-1).getJSONArray("content")
+      assertEquals(3,content.length())
+      assertEquals("image_url",content.getJSONObject(1).getString("type"))
+      assertEquals("image_url",content.getJSONObject(2).getString("type"))
+      assertTrue(content.getJSONObject(1).toString()!=content.getJSONObject(2).toString())
+    }finally{store.close()}
+  }
   @Test fun mediaChunksRoundTripAndCascade()=runBlocking{
     val store=AgentWebHistoryStore(context)
     val owner=ContinuousTimeline.owner()

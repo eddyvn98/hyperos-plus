@@ -315,6 +315,7 @@ class AssistantActivity : ComponentActivity() {
     if (uri != null && uri.scheme == "content") {
       val mime = runCatching { contentResolver.getType(uri) }.getOrNull()
       if (mime == "video/mp4" && skillEnabled(Mode.SCREEN)) {
+        if(image!=null||hasDocumentDraft()){status="Bỏ hoặc gửi đính kèm hiện tại trước khi phân tích video.";return@registerForActivityResult}
         mediaPending=uri.toString() to true
         mediaQuestion=prompt.ifBlank { "Phân tích video này" }
       } else if (mime == "application/pdf" && skillEnabled(Mode.SCREEN)) {
@@ -853,7 +854,7 @@ class AssistantActivity : ComponentActivity() {
     if (recording || captureRunning || capturePending || historyChanging || !agentWebHistoryReady) return
     val user = instruction.trim()
     if(user.length>AiPolicy.MAX_TEXT){status="Yêu cầu vượt dung lượng nhập hiện tại. Tách thành các lượt; nội dung vẫn trong ô nhập.";return}
-    if(attachmentLabel.isNotBlank()&&image==null&&source.isBlank()&&documents.isEmpty()){status="Tệp chưa đọc được. Bỏ đính kèm hoặc chọn lại.";return}
+    if((attachmentLabel.isNotBlank()||hasDocumentDraft())&&image==null&&source.isBlank()&&documents.isEmpty()){status="Tệp chưa đọc được. Bỏ đính kèm hoặc chọn lại.";return}
     val hasAttachment=image!=null||source.isNotBlank()||documents.isNotEmpty()
     val goalSuggested=!hasAttachment&&GoalPolicy.requested(user)
     val scheduleSuggested=!hasAttachment&&UnifiedRouting.scheduleSuggestion(user)
@@ -1092,14 +1093,16 @@ class AssistantActivity : ComponentActivity() {
     voiceJob=lifecycleScope.launch{
       var success=false
       try{
-        MimiRealtimeDictation.run(cfg,current,onText={text->
+        val finalText=MimiRealtimeDictation.run(cfg,current,onText={text->
           runOnUiThread{
             if(capture===current){
               prompt=listOf(original.trimEnd(),text).filter{it.isNotBlank()}.joinToString(" ").take(AiPolicy.MAX_TEXT)
               AgentBackground.updateDraft(activeConversationId,prompt)
             }
           }
-        },onReady={status="Đang nghe… Chữ chưa được gửi vào chat."})
+        },onReady={if(!dictationFinishing)status="Đang nghe… Chữ chưa được gửi vào chat."})
+        prompt=listOf(original.trimEnd(),finalText).filter{it.isNotBlank()}.joinToString(" ").take(AiPolicy.MAX_TEXT)
+        AgentBackground.updateDraft(activeConversationId,prompt)
         success=true
       }catch(e:kotlinx.coroutines.TimeoutCancellationException){status="Nhận dạng chưa hoàn tất. Kiểm tra chữ rồi bấm Gửi lại."}
       catch(e:CancellationException){throw e}
@@ -1614,7 +1617,7 @@ class AssistantActivity : ComponentActivity() {
           queueAllowed=true,toolsEnabled=enabled,queued=0,minimal=true,
           replyQuote=replyQuote,onCancelReply=::clearReply,onJumpReply={jumpTarget=replyQuote?.ref;jumpRequest++},focusRequest=focusRequest,
           voiceReady=draftVoice!=null,onRemoveVoice={draftVoice=null},
-          recording=recording, attachment=if(hasDocumentDraft())attachmentLabel else "", attachmentReady=!busy&&(image!=null||source.isNotBlank()||includedDocs.isNotEmpty()),
+          recording=recording, attachment=if(hasDocumentDraft()||image==null)attachmentLabel else "", attachmentReady=!busy&&(image!=null||source.isNotBlank()||includedDocs.isNotEmpty()),
           photoDrafts=if(pdfUri==null)selectedImages()else emptyList(),onRemovePhoto=::removePhoto,
           dictating=recording,dictationFinishing=dictationFinishing,
           onAttachmentPreview={attachmentPreview=true},onRemoveAttachment=::removeDocumentDraft,

@@ -198,7 +198,7 @@ internal fun AgentWebComposer(
           if(photoDrafts.isNotEmpty())MimiPhotoDraftStrip(photoDrafts,enabled&&toolsEnabled,onRemovePhoto)
           if(attachment.isNotBlank()) Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
             TextButton(enabled=enabled,onClick=onAttachmentPreview,modifier=Modifier.weight(1f)){Icon(Icons.Default.Description,null);Text(attachment,maxLines=1,overflow=TextOverflow.Ellipsis)}
-            IconButton(enabled=enabled,onClick=onRemoveAttachment){Icon(Icons.Default.Close,"Bỏ đính kèm")}
+            IconButton(enabled=enabled&&toolsEnabled,onClick=onRemoveAttachment){Icon(Icons.Default.Close,"Bỏ đính kèm")}
           }
           if(minimal){
             BasicTextField(value,onValueChange,enabled=enabled,readOnly=dictating,minLines=1,maxLines=5,
