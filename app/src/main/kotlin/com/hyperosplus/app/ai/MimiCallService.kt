@@ -49,7 +49,7 @@ internal class MimiCallService:Service(){
       val notification=Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.stat_sys_phone_call)
         .setContentTitle("Mimi đang gọi").setContentText("Microphone đang hoạt động")
         .setOngoing(true).setCategory(Notification.CATEGORY_CALL)
-        .addAction(Notification.Action.Builder(null,"Kết thúc",stop).build()).build()
+        .addAction(Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel,"Kết thúc",stop).build()).build()
       startForeground(ID,notification,ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
       lease.ready.complete(Unit)
     }catch(e:Exception){lease.ready.completeExceptionally(e);stopSelf(startId)}

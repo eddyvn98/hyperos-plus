@@ -50,13 +50,13 @@ internal class MimiCallPlayback:AutoCloseable{
 internal data class MimiCallTurn(val owner:String,val user:String,val assistant:String)
 internal object MimiLiveCall{
   const val MODEL="qwen3.8-omni-flash-realtime"
-  fun session(instructions:String)=JSONObject().put("modalities",JSONArray().put("text").put("audio"))
+  fun session(instructions:String,model:String=MODEL)=JSONObject().put("modalities",JSONArray().put("text").put("audio"))
     .put("voice","Tina")
     .put("input_audio_transcription",JSONObject().put("model","qwen3-asr-flash-realtime"))
     .put("audio",JSONObject().put("input",JSONObject().put("format",JSONObject().put("type","pcm").put("sample_rate",16000)))
       .put("output",JSONObject().put("format",JSONObject().put("type","pcm").put("sample_rate",24000))))
     .put("instructions",instructions.take(24000))
-    .put("turn_detection",JSONObject().put("type","semantic_vad_ec"))
+    .put("turn_detection",JSONObject().put("type",if(model==MODEL) "semantic_vad_ec" else "server_vad").put("interrupt_response",true).put("create_response",true))
   fun responseText(response:JSONObject):String{
     val out=response.optJSONArray("output")?:return ""
     val text=mutableListOf<String>()
@@ -75,7 +75,8 @@ internal object MimiLiveCall{
   suspend fun run(context:Context,config:AiConfig,workspace:String,instructions:String,control:MimiCallControl,
     onStatus:(String)->Unit,onUser:(String)->Unit,onFinalUser:(String)->Unit,onAssistant:(String)->Unit,onTurn:suspend (MimiCallTurn)->Unit)=MimiVoiceEngine.exclusive{
     coroutineScope{
-      val url=MimiVoiceEngine.endpoint(config,workspace,MODEL)
+      val model=MimiVoiceEngine.callModel(config.endpoint,workspace)
+      val url=MimiVoiceEngine.endpoint(config,workspace,model)
       val manager=context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
       val oldMode=manager.mode
       val previousDevice=manager.communicationDevice
@@ -95,7 +96,7 @@ internal object MimiLiveCall{
         val playback=MimiCallPlayback();player=playback
         val ws=MimiVoiceEngine.client.newWebSocket(Request.Builder().url(url).header("Authorization","Bearer "+config.key).build(),object:WebSocketListener(){
           override fun onOpen(ws:WebSocket,response:Response){
-            if(!ws.send(MimiVoiceEngine.event("session.update").put("session",session(instructions)).toString())){
+            if(!ws.send(MimiVoiceEngine.event("session.update").put("session",session(instructions,model)).toString())){
               failure.complete(AiFailure("Không cấu hình được cuộc gọi."));control.stop()
             }
           }

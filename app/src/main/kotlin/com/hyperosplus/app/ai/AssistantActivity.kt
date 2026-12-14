@@ -240,8 +240,6 @@ class AssistantActivity : ComponentActivity() {
   private var callControl:MimiCallControl?=null
   private var callOpen by mutableStateOf(false)
   private var callConfirm by mutableStateOf(false)
-  private var workspacePrompt by mutableStateOf<String?>(null)
-  private var workspaceInput by mutableStateOf("")
   private var voiceDisclosureAccepted=false
   private var callStartedAt by mutableStateOf(0L)
   private var resumeCallPermission=false
@@ -1112,24 +1110,16 @@ class AssistantActivity : ComponentActivity() {
     work?.cancel();work=null;busy=false;preparingAttachment=false;mascotState=MascotState.IDLE;status="Đã hủy chờ phản hồi; API có thể vẫn tính phí.";persistAgentWeb()
   }
 
-  private fun ensureVoiceWorkspace(cfg:AiConfig,action:String):Boolean{
+  private fun ensureVoiceEndpoint(cfg:AiConfig):Boolean{
     if(MimiVoiceEngine.resolveHost(cfg.endpoint,realtimeWorkspace)!=null)return true
-    workspaceInput="";workspacePrompt=action;return false
-  }
-  private fun confirmVoiceWorkspace(){
-    val action=workspacePrompt?:return
-    val host=MimiVoiceEngine.workspaceInput(workspaceInput)?:return
-    realtimeWorkspace=host
-    agentWebPrefs.edit().putString("realtime_workspace",host).apply()
-    workspacePrompt=null
-    if(action=="call")beginLiveCall()else beginVoice()
+    status="Endpoint DashScope hiện tại không hợp lệ.";return false
   }
   private fun beginLiveCall(){
     if(callRunning){callOpen=true;return}
     if(busy||recording||historyChanging||captureRunning||capturePending||AgentSession.running.value||!agentWebHistoryReady){status="Đang có thao tác khác trên máy.";return}
     if(!skillEnabled(Mode.VOICE)){status="Bật quyền giọng nói trong Bảo mật và quyền.";return}
     val cfg=config()?:return
-    if(!ensureVoiceWorkspace(cfg,"call"))return
+    if(!ensureVoiceEndpoint(cfg))return
     if(!voiceDisclosureAccepted){callConfirm=true;return}
     requestLiveCall()
   }
@@ -1140,9 +1130,9 @@ class AssistantActivity : ComponentActivity() {
   private fun startLiveCall(){
     if(callRunning||recording||busy||historyChanging||page!=Page.MAIN)return
     val cfg=config()?:return
-    if(!ensureVoiceWorkspace(cfg,"call"))return
+    if(!ensureVoiceEndpoint(cfg))return
     val control=MimiCallControl()
-    val lease=MimiCallService.createLease{endLiveCall()}
+    val lease=try{MimiCallService.createLease{endLiveCall()}}catch(_:IllegalStateException){status="Cuộc gọi trước đang kết thúc.";return}
     callStartedAt=android.os.SystemClock.elapsedRealtime()
     callControl=control;callOpen=true;callRunning=true;callUser="";callFinalUser="";callAssistant="";callMuted=false;callSpeaker=false;callStatus="Đang kết nối…"
     callJob=lifecycleScope.launch{
@@ -1189,7 +1179,7 @@ class AssistantActivity : ComponentActivity() {
   private fun beginVoice() {
     if(callRunning){callOpen=true;return}
     val cfg=config()?:return
-    if(!ensureVoiceWorkspace(cfg,"dictation"))return
+    if(!ensureVoiceEndpoint(cfg))return
     if (busy || recording || captureRunning || capturePending || historyChanging || voicePermissionPending || AgentSession.running.value) return
     if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
       voicePermissionPending=true;micPermission.launch(Manifest.permission.RECORD_AUDIO)
@@ -1200,7 +1190,7 @@ class AssistantActivity : ComponentActivity() {
     if(callRunning)return
     if (busy || recording || captureRunning || capturePending || AgentSession.running.value || historyChanging) return
     val cfg=config()?:return
-    if(!ensureVoiceWorkspace(cfg,"dictation"))return
+    if(!ensureVoiceEndpoint(cfg))return
     val current=VoiceCapture()
     val original=prompt
     val draftOwner=activeConversationId
@@ -2149,15 +2139,7 @@ class AssistantActivity : ComponentActivity() {
       }
     }
     }
-    if(workspacePrompt!=null)AlertDialog(onDismissRequest={workspacePrompt=null},title={Text("Kết nối giọng nói lần đầu")},text={
-      Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-        Text("Model realtime của Alibaba cần Workspace ID Singapore. Dùng API key hiện tại, chỉ nhập một lần.")
-        OutlinedTextField(workspaceInput,{workspaceInput=it.take(240)},label={Text("Workspace ID hoặc API Host")},singleLine=true)
-        TextButton(onClick={openIntent(Intent(Intent.ACTION_VIEW,Uri.parse("https://modelstudio.console.alibabacloud.com/")))}){Text("Mở Alibaba Model Studio")}
-        Text("Singapore → Workspaces → API Host",style=MaterialTheme.typography.bodySmall)
-      }
-    },confirmButton={TextButton(enabled=MimiVoiceEngine.workspaceInput(workspaceInput)!=null,onClick=::confirmVoiceWorkspace){Text("Tiếp tục")}},dismissButton={TextButton(onClick={workspacePrompt=null}){Text("Hủy")}})
-    if(callConfirm)AlertDialog(onDismissRequest={callConfirm=false},title={Text("Gọi Mimi")},text={Text("Giọng nói truyền tới DashScope Singapore và các lượt hoàn chỉnh lưu vào chat. Khi thu gọn hoặc mở trình chọn tệp, mic cuộc gọi vẫn hoạt động với thông báo Android. Bấm kết thúc bất cứ lúc nào.")},confirmButton={TextButton(onClick={callConfirm=false;voiceDisclosureAccepted=true;agentWebPrefs.edit().putBoolean("voice_disclosure_accepted",true).apply();requestLiveCall()}){Text("Gọi")}},dismissButton={TextButton(onClick={callConfirm=false}){Text("Hủy")}})
+    if(callConfirm)AlertDialog(onDismissRequest={callConfirm=false},title={Text("Gọi Mimi")},text={Text("Giọng nói truyền tới DashScope Singapore bằng API key hiện tại. Khi thu gọn hoặc mở trình chọn tệp, mic vẫn hoạt động với thông báo Android. Các lượt hoàn chỉnh lưu vào chat; có thể kết thúc bất cứ lúc nào.")},confirmButton={TextButton(onClick={callConfirm=false;voiceDisclosureAccepted=true;agentWebPrefs.edit().putBoolean("voice_disclosure_accepted",true).apply();requestLiveCall()}){Text("Gọi")}},dismissButton={TextButton(onClick={callConfirm=false}){Text("Hủy")}})
     if(callOpen&&callDelegate==null)MimiCallDialog(callStatus,callUser,callAssistant,callMuted,callSpeaker,callRunning,callFinalUser.isNotBlank(),onMute={callMuted=!callMuted;callControl?.muted?.set(callMuted)},onSpeaker={callSpeaker=!callSpeaker;callControl?.speaker?.set(callSpeaker)},onHangup=::endLiveCall,onMinimize={if(callRunning)callOpen=false else endLiveCall()},onDelegate={callDelegate=callFinalUser.takeIf{it.isNotBlank()}})
     callDelegate?.let{text->AlertDialog(onDismissRequest={callDelegate=null},title={Text("Giao công việc này?")},text={Text(text)},confirmButton={TextButton(onClick={callDelegate=null;delegateCall(text)}){Text("Giao việc")}},dismissButton={TextButton(onClick={callDelegate=null}){Text("Hủy")}})}
     if(libraryOpen&&mediaPreview==null)MimiLibraryDialog(agentWebStore,durableTimelineChanges,onClose={libraryOpen=false},onOpen={mediaPreview=it},onJump={libraryOpen=false;openMessageHistory(MimiMessageRef(it.owner,it.position,false))})

@@ -12,6 +12,13 @@ class MimiVoiceProtocolTest{
     assertEquals(host,MimiVoiceEngine.resolveHost(AiPolicy.DEFAULT_ENDPOINT,host))
     assertNull(MimiVoiceEngine.workspaceInput("evil.example"))
   }
+  @Test fun keyOnlyUsesSharedHostAndCompatibleOmni(){
+    assertEquals("dashscope-intl.aliyuncs.com",MimiVoiceEngine.resolveHost(AiPolicy.DEFAULT_ENDPOINT))
+    assertEquals("qwen3.5-omni-flash-realtime",MimiVoiceEngine.callModel(AiPolicy.DEFAULT_ENDPOINT))
+    assertEquals("qwen3.8-omni-flash-realtime",MimiVoiceEngine.callModel(AiPolicy.DEFAULT_ENDPOINT,"demo.ap-southeast-1.maas.aliyuncs.com"))
+    assertNull(MimiVoiceEngine.resolveHost("https://evil.example/compatible-mode/v1"))
+    assertEquals("server_vad",MimiLiveCall.session("Mimi","qwen3.5-omni-flash-realtime").getJSONObject("turn_detection").getString("type"))
+  }
   @Test fun workspaceValidationRejectsUntrustedHostsAndQueries(){
     val host="demo.ap-southeast-1.maas.aliyuncs.com"
     assertEquals(host,MimiVoiceEngine.host(host))
