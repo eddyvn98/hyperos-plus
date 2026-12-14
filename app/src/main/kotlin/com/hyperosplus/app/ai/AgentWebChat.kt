@@ -590,7 +590,7 @@ private val ORDERED_LIST = Regex("^(\\d+)\\.\\s+(.+)$")
   Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(6.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
     photos.forEachIndexed{index,bytes->
       key(bytes){
-        val thumb=remember(bytes){BitmapFactory.decodeByteArray(bytes,0,bytes.size,BitmapFactory.Options().apply{inSampleSize=4})?.asImageBitmap()}
+        val thumb by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null,bytes){value=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){BitmapFactory.decodeByteArray(bytes,0,bytes.size,BitmapFactory.Options().apply{inSampleSize=4})?.asImageBitmap()}}
         Box(Modifier.size(92.dp).clip(RoundedCornerShape(12.dp))){
           Surface(Modifier.fillMaxSize(),color=MaterialTheme.colorScheme.surfaceVariant){
             if(thumb!=null)Image(thumb,"Ảnh "+(index+1),Modifier.fillMaxSize(),contentScale=ContentScale.Crop)

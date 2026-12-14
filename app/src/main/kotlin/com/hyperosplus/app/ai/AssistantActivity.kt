@@ -123,6 +123,8 @@ private enum class Page { MAIN, SETTINGS, AUTOMATION, ARTIFACTS, EXTENSIONS }
 
 class AssistantActivity : ComponentActivity() {
   private var endpoint by mutableStateOf(AiPolicy.DEFAULT_ENDPOINT)
+  private var realtimeWorkspace by mutableStateOf("")
+  private var preparingAttachment by mutableStateOf(false)
   private var key by mutableStateOf("")
   private var textModel by mutableStateOf("qwen-plus")
   private var effort by mutableStateOf("medium")
@@ -305,7 +307,7 @@ class AssistantActivity : ComponentActivity() {
   }
   private val docsPicker = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
     if (uris.isNotEmpty()&&hasDocumentDraft()){status="Bỏ tài liệu hiện tại trước khi chọn bộ tệp mới.";return@registerForActivityResult}
-    if (uris.isNotEmpty()) startWork(allowParallel=true) {
+    if (uris.isNotEmpty()) startWork(allowParallel=true,attachmentWork=true) {
       documents = AttachmentReader.documents(this, uris)
       includedDocs = documents.indices.toSet();attachmentLabel="Tài liệu đã chọn"
       status = "Đã đọc ${documents.size} tài liệu trên máy. Chưa tải lên."
@@ -356,6 +358,7 @@ class AssistantActivity : ComponentActivity() {
     ConfigBootstrap.tryInject(this, vault)
     textModel = agentWebPrefs.getString("model", null) ?: textModel
     effort = agentWebPrefs.getString("effort", null) ?: effort
+    realtimeWorkspace=agentWebPrefs.getString("realtime_workspace","").orEmpty()
     vault.load()?.let {
       key = it.key; endpoint = it.endpoint; visionModel = it.visionModel
       textModel = agentWebPrefs.getString("model", null) ?: it.textModel
@@ -682,7 +685,7 @@ class AssistantActivity : ComponentActivity() {
     work?.cancel()
     work = null
     busy = false
-    capture?.cancel()
+    dictationSend=false;capture?.cancel();voiceJob?.cancel()
     pendingPlan = emptyList()
     proposal = null
     selectedApp = null
@@ -710,9 +713,10 @@ class AssistantActivity : ComponentActivity() {
     }
   }
 
-  private fun startWork(notifyResult:Boolean=false,initialMascot:MascotState=MascotState.READ,allowParallel:Boolean=false,block: suspend () -> Unit) {
+  private fun startWork(notifyResult:Boolean=false,initialMascot:MascotState=MascotState.READ,allowParallel:Boolean=false,attachmentWork:Boolean=false,block: suspend () -> Unit) {
     if (busy || (!allowParallel&&parallelBusy()) || recording || captureRunning || capturePending || AgentSession.running.value) return
     busy = true
+    if(attachmentWork)preparingAttachment=true
     mascotState=initialMascot
     status = ""
     val owner=activeConversationId
@@ -739,7 +743,7 @@ class AssistantActivity : ComponentActivity() {
       finally {
         if (work === coroutineContext[Job]) {
           work = null
-          busy = false
+          busy = false; if(attachmentWork)preparingAttachment=false
           // Only alert if the user is not looking at this chat; do not announce cancellation.
           val result=terminal
           mascotState=when(result){
@@ -793,7 +797,7 @@ class AssistantActivity : ComponentActivity() {
     if(busy||recording||historyChanging||pdfUri!=null){deleteAfter?.delete();status="Hoàn tất hoặc bỏ PDF trước khi thêm ảnh.";return}
     val room=MimiMessagePolicy.MAX_CHAT_IMAGES-selectedImages().size
     if(room<=0){deleteAfter?.delete();status="Tối đa "+MimiMessagePolicy.MAX_CHAT_IMAGES+" ảnh mỗi lượt.";return}
-    startWork(allowParallel=true){
+    startWork(allowParallel=true,attachmentWork=true){
       var added=0;var failed=0
       try{
         for(uri in uris.distinct().take(room)){
@@ -813,7 +817,7 @@ class AssistantActivity : ComponentActivity() {
     val uri = pdfUri ?: return
     val page = pdfPage.toIntOrNull()?.takeIf { it >= 1 } ?: return
     image = null
-    startWork(allowParallel=true) {
+    startWork(allowParallel=true,attachmentWork=true) {
       val rendered = PdfPageReader.render(this, uri, page)
       if(!originalAttempted){originalAttempted=true;originalMedia=AttachmentReader.original(this,uri)}
       originalMedia?.let{attachmentLabel=it.name}
@@ -824,7 +828,7 @@ class AssistantActivity : ComponentActivity() {
   }
 
   private fun importText(uri: Uri) {
-    startWork(allowParallel=true) {
+    startWork(allowParallel=true,attachmentWork=true) {
       source = AttachmentReader.documentText(this, uri)
       originalAttempted=true;originalMedia=AttachmentReader.original(this,uri)
       originalMedia?.let{attachmentLabel=it.name}
@@ -850,6 +854,7 @@ class AssistantActivity : ComponentActivity() {
 
   private fun send(instruction: String = prompt) {
     if(dictationFinishing)return
+    if(preparingAttachment){status="Đang chuẩn bị đính kèm. Chưa gửi.";return}
     if(recording){dictationSend=true;dictationFinishing=true;capture?.finish();status="Đang hoàn tất nhận dạng…";return}
     if (recording || captureRunning || capturePending || historyChanging || !agentWebHistoryReady) return
     val user = instruction.trim()
@@ -1087,6 +1092,7 @@ class AssistantActivity : ComponentActivity() {
     val cfg=config()?:return
     val current=VoiceCapture()
     val original=prompt
+    val draftOwner=activeConversationId
     capture=current;recording=true;dictationFinishing=false;dictationSend=false
     audio=null;draftVoice=null;voiceConsent=false
     status="Đang kết nối Qwen realtime…"
@@ -1095,12 +1101,13 @@ class AssistantActivity : ComponentActivity() {
       try{
         val finalText=MimiRealtimeDictation.run(cfg,current,onText={text->
           runOnUiThread{
-            if(capture===current){
+            if(capture===current&&activeConversationId==draftOwner&&page==Page.MAIN){
               prompt=listOf(original.trimEnd(),text).filter{it.isNotBlank()}.joinToString(" ").take(AiPolicy.MAX_TEXT)
               AgentBackground.updateDraft(activeConversationId,prompt)
             }
           }
-        },onReady={if(!dictationFinishing)status="Đang nghe… Chữ chưa được gửi vào chat."})
+        },onReady={if(!dictationFinishing)status="Đang nghe… Chữ chưa được gửi vào chat."},workspace=realtimeWorkspace)
+        if(activeConversationId!=draftOwner||page!=Page.MAIN)return@launch
         prompt=listOf(original.trimEnd(),finalText).filter{it.isNotBlank()}.joinToString(" ").take(AiPolicy.MAX_TEXT)
         AgentBackground.updateDraft(activeConversationId,prompt)
         success=true
@@ -1528,7 +1535,8 @@ class AssistantActivity : ComponentActivity() {
     }
     val enabled = !busy && !recording && !captureRunning && !capturePending && !agentRunning && !historyChanging && agentWebHistoryReady
     val localTools=enabled&&!chatRunning
-    val chatInputEnabled=agentWebHistoryReady&&!captureRunning&&!capturePending&&!historyChanging&&!dictationFinishing
+    val chatInputEnabled=agentWebHistoryReady&&!captureRunning&&!capturePending&&!historyChanging&&!dictationFinishing&&!preparingAttachment
+    LaunchedEffect(page){if(page!=Page.MAIN&&recording){dictationSend=false;capture?.cancel();voiceJob?.cancel()}}
     val durableTimelineChanges by AgentWebHistoryStore.timelineChanges.collectAsState()
     val invalidation by AgentWebHistoryStore.timelineInvalidations.collectAsState()
     LaunchedEffect(timelineEpoch,durableTimelineChanges,invalidation,timelineQuery,agentWebHistoryReady,pinnedOnly,historicalWindow,windowAnchor){
@@ -1604,7 +1612,7 @@ class AssistantActivity : ComponentActivity() {
         if (page == Page.MAIN) AgentWebTopBar(
           title = "Mimi",
           enabled = agentWebHistoryReady,
-          onMenu = { closeKeyboard(); drawerScope.launch { drawerState.open() } },
+          onMenu = { closeKeyboard();if(recording){dictationSend=false;capture?.cancel();voiceJob?.cancel()}; drawerScope.launch { drawerState.open() } },
           onSearch={timelineSearching=!timelineSearching;if(!timelineSearching){timelineQuery="";pinnedOnly=false;resetTimelineWindow()}})
         else if (page == Page.SETTINGS) AgentSettingsTopBar(settingsSection.title) { backFromPage() }
         else AgentSettingsTopBar(when(page){Page.ARTIFACTS->"Thư viện";Page.EXTENSIONS->"MCP và kỹ năng";else->"Tác vụ"}) { backFromPage() }
@@ -1827,6 +1835,7 @@ class AssistantActivity : ComponentActivity() {
           TextButton(onClick={showConnectionAdvanced=!showConnectionAdvanced}){Text(if(showConnectionAdvanced)"Ẩn nâng cao" else "Nâng cao")}
           if(showConnectionAdvanced){
             OutlinedTextField(endpoint,{endpoint=it.take(240)},label={Text("Endpoint Singapore")},singleLine=true,enabled=enabled,modifier=Modifier.fillMaxWidth())
+            OutlinedTextField(realtimeWorkspace,{value->realtimeWorkspace=value.take(240);agentWebPrefs.edit().putString("realtime_workspace",realtimeWorkspace).apply()},label={Text("Realtime workspace Singapore")},supportingText={Text("Hostname workspace; để trống dùng endpoint chat nếu là workspace.")},singleLine=true,enabled=enabled,modifier=Modifier.fillMaxWidth())
             OutlinedTextField(visionModel,{visionModel=it.take(100)},label={Text("Vision model")},singleLine=true,enabled=enabled,modifier=Modifier.fillMaxWidth())
           }
 

@@ -12,6 +12,10 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.cancelAndJoin
 import java.net.URI
 import java.util.concurrent.TimeUnit
 
@@ -38,26 +42,26 @@ internal class MimiDictationText{
 }
 internal object MimiRealtimeDictation{
   const val MODEL="qwen3.5-livetranslate-flash-realtime"
-  private val client=OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
-    .connectTimeout(10,TimeUnit.SECONDS).readTimeout(0,TimeUnit.SECONDS).pingInterval(20,TimeUnit.SECONDS).build()
-  fun endpoint(config:AiConfig):String{
-    val allowed=AiPolicy.endpoint(config.endpoint)?:throw AiFailure("Endpoint không hợp lệ.")
-    val host=URI(allowed).host
-    return "wss://"+host+"/api-ws/v1/realtime?model="+MODEL
-  }
-  private fun event(type:String)=JSONObject().put("event_id","event_"+java.util.UUID.randomUUID()).put("type",type)
-  suspend fun run(config:AiConfig,capture:VoiceCapture,onText:(String)->Unit,onReady:()->Unit):String{
+  suspend fun run(config:AiConfig,capture:VoiceCapture,onText:(String)->Unit,onReady:()->Unit,workspace:String=""):String=MimiVoiceEngine.exclusive{
+    coroutineScope{
+    val url=MimiVoiceEngine.endpoint(config,workspace,MODEL)
+    val pcm=Channel<ByteArray>(192)
+    val producer=launch(Dispatchers.IO){
+      try{capture.stream(120){buffer,n->
+        if(!pcm.trySend(buffer.copyOf(n)).isSuccess)throw AiFailure("Kết nối quá chậm. Đã dừng mic, giữ chữ đã nhận.")
+      }}finally{pcm.close()}
+    }
     val ready=CompletableDeferred<Unit>()
     val finished=CompletableDeferred<Unit>()
     val accumulator=MimiDictationText()
-    val request=Request.Builder().url(endpoint(config)).header("Authorization","Bearer "+config.key).build()
-    val socket=client.newWebSocket(request,object:WebSocketListener(){
+    val request=Request.Builder().url(url).header("Authorization","Bearer "+config.key).build()
+    val socket=MimiVoiceEngine.client.newWebSocket(request,object:WebSocketListener(){
       override fun onOpen(ws:WebSocket,response:Response){
         val session=JSONObject().put("modalities",JSONArray().put("text"))
           .put("input_audio_format","pcm").put("sample_rate",16000)
           .put("input_audio_transcription",JSONObject().put("model","qwen3-asr-flash-realtime").put("language","vi"))
           .put("translation",JSONObject().put("language","vi"))
-        if(!ws.send(event("session.update").put("session",session).toString())){
+        if(!ws.send(MimiVoiceEngine.event("session.update").put("session",session).toString())){
           val error=AiFailure("Không cấu hình được nhận dạng realtime.");ready.completeExceptionally(error);finished.completeExceptionally(error);capture.finish()
         }
       }
@@ -76,6 +80,7 @@ internal object MimiRealtimeDictation{
         }catch(_:Exception){val error=AiFailure("Không đọc được kết quả nhận dạng.");ready.completeExceptionally(error);finished.completeExceptionally(error);capture.finish()}
       }
       override fun onFailure(ws:WebSocket,t:Throwable,response:Response?){
+        response?.code?.let(MimiVoiceEngine::status)
         val error=AiFailure("Kết nối Qwen realtime thất bại.");ready.completeExceptionally(error);finished.completeExceptionally(error);capture.finish()
       }
       override fun onClosed(ws:WebSocket,code:Int,reason:String){
@@ -85,17 +90,17 @@ internal object MimiRealtimeDictation{
     try{
       withTimeout(12_000){ready.await()}
       onReady()
-      runInterruptible(Dispatchers.IO){
-        capture.record(onPcm={buffer,n->
-          if(socket.queueSize()>512_000)throw AiFailure("Kết nối yếu, đã dừng ghi âm.")
-          val audio=Base64.encodeToString(buffer,0,n,Base64.NO_WRAP)
-          if(!socket.send(event("input_audio_buffer.append").put("audio",audio).toString()))throw AiFailure("Không gửi được âm thanh.")
-        },maxSeconds=120)
+      for(chunk in pcm){
+        if(socket.queueSize()>512_000)throw AiFailure("Kết nối yếu, đã dừng ghi âm.")
+        val audio=Base64.encodeToString(chunk,Base64.NO_WRAP)
+        if(!socket.send(MimiVoiceEngine.event("input_audio_buffer.append").put("audio",audio).toString()))throw AiFailure("Không gửi được âm thanh.")
       }
-      if(!socket.send(event("session.finish").toString()))throw AiFailure("Không kết thúc được phiên nhận dạng.")
+      producer.join()
+      if(!socket.send(MimiVoiceEngine.event("session.finish").toString()))throw AiFailure("Không kết thúc được phiên nhận dạng.")
       withTimeout(6_000){finished.await()}
       socket.close(1000,"finished")
-      return accumulator.snapshot()
-    }finally{capture.cancel();socket.cancel()}
+      accumulator.snapshot()
+    }finally{capture.cancel();socket.cancel();pcm.cancel();producer.cancel()}
+    }
   }
 }
