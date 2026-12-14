@@ -2,6 +2,7 @@ package com.hyperosplus.app.ai
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
@@ -47,7 +48,7 @@ import androidx.compose.ui.unit.sp
 
 @Composable
 internal fun AgentWebTopBar(
-  title: String, enabled: Boolean, onMenu: () -> Unit,onSearch:(()->Unit)?=null,onLibrary:(()->Unit)?=null,onCall:(()->Unit)?=null,
+  title: String, enabled: Boolean, onMenu: () -> Unit,onSearch:(()->Unit)?=null,onLibrary:(()->Unit)?=null,onCall:(()->Unit)?=null,onProfile:(()->Unit)?=null,avatar:ByteArray?=null,
 ) {
   Surface(color = MaterialTheme.colorScheme.background) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
@@ -55,7 +56,8 @@ internal fun AgentWebTopBar(
       Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surface) {
         IconButton(enabled = enabled, onClick = onMenu) { Icon(Icons.Default.Menu, "Menu Mimi") }
       }
-      if (title != "New chat") Text(title, Modifier.weight(1f), maxLines = 1,
+      if(onProfile!=null){Row(Modifier.weight(1f).clickable(onClick=onProfile).padding(horizontal=4.dp),verticalAlignment=Alignment.CenterVertically){MimiAvatar(avatar,title,Modifier.size(38.dp));Text(title,Modifier.weight(1f).padding(start=8.dp),maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleMedium)}}
+      else if (title != "New chat") Text(title, Modifier.weight(1f), maxLines = 1,
         overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, style = MaterialTheme.typography.titleMedium)
       else Spacer(Modifier.weight(1f))
       onLibrary?.let{IconButton(onClick=it){Icon(Icons.Default.FolderOpen,"Thư viện")}}
@@ -168,7 +170,7 @@ internal fun AgentWebComposer(
   queueAllowed:Boolean=false,toolsEnabled:Boolean=enabled,queued:Int=0,minimal:Boolean=false,
   replyQuote:MimiMessageQuote?=null,onCancelReply:()->Unit={},onJumpReply:()->Unit={},focusRequest:Int=0,voiceReady:Boolean=false,onRemoveVoice:()->Unit={},
   photoDrafts:List<ByteArray> = emptyList(),onRemovePhoto:(Int)->Unit={},
-  dictating:Boolean=false,dictationFinishing:Boolean=false,
+  dictating:Boolean=false,dictationFinishing:Boolean=false,onCamera:(()->Unit)?=null,cameraEnabled:Boolean=toolsEnabled,
 ) {
   val focus = LocalFocusManager.current
   val keyboard = LocalSoftwareKeyboardController.current
@@ -183,7 +185,8 @@ internal fun AgentWebComposer(
           status,
           Modifier.padding(start = 12.dp, end = 12.dp, bottom = 4.dp), maxLines = 2,
           style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-      Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface,
+      Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Bottom,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+      Surface(modifier=Modifier.weight(1f),shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant), shadowElevation = 2.dp) {
         Column(Modifier.fillMaxWidth().animateContentSize().padding(6.dp)) {
           replyQuote?.let{quote->Row(Modifier.fillMaxWidth().padding(start=6.dp),verticalAlignment=Alignment.CenterVertically){
@@ -202,25 +205,15 @@ internal fun AgentWebComposer(
             IconButton(enabled=enabled&&toolsEnabled,onClick=onRemoveAttachment){Icon(Icons.Default.Close,"Bỏ đính kèm")}
           }
           if(minimal){
-            BasicTextField(value,onValueChange,enabled=enabled,readOnly=dictating,minLines=1,maxLines=5,
-              textStyle=TextStyle(color=MaterialTheme.colorScheme.onSurface,fontSize=16.sp,lineHeight=23.sp),
-              cursorBrush=SolidColor(MaterialTheme.colorScheme.primary),modifier=Modifier.fillMaxWidth().heightIn(min=44.dp).focusRequester(requester).testTag("agent-input"),
-              decorationBox={inner->Box(Modifier.padding(horizontal=12.dp,vertical=10.dp)){if(value.isEmpty())Text("Nhắn tin cho Mimi...",color=MaterialTheme.colorScheme.onSurfaceVariant);inner()}})
-            Row(Modifier.fillMaxWidth().testTag("agent-actions"),verticalAlignment=Alignment.CenterVertically){
+            Row(Modifier.fillMaxWidth().testTag("agent-actions"),verticalAlignment=Alignment.Bottom){
               IconButton(enabled=toolsEnabled,onClick=onTools,modifier=Modifier.size(48.dp).testTag("agent-add")){Icon(Icons.Default.Add,"Thêm đính kèm")}
-              Spacer(Modifier.weight(1f))
-              IconButton(enabled=micEnabled&&!busy&&!dictationFinishing&&(enabled||recording),onClick=onMic,modifier=Modifier.size(48.dp).testTag("agent-mic")){
+              BasicTextField(value,onValueChange,enabled=enabled,readOnly=dictating,minLines=1,maxLines=5,
+                textStyle=TextStyle(color=MaterialTheme.colorScheme.onSurface,fontSize=16.sp,lineHeight=23.sp),
+                cursorBrush=SolidColor(MaterialTheme.colorScheme.primary),modifier=Modifier.weight(1f).heightIn(min=48.dp).focusRequester(requester).testTag("agent-input"),
+                decorationBox={inner->Box(Modifier.padding(vertical=12.dp)){if(value.isEmpty())Text("Nhắn tin...",color=MaterialTheme.colorScheme.onSurfaceVariant);inner()}})
+              IconButton(enabled=micEnabled&&!busy&&!dictationFinishing&&(enabled||recording),onClick=onMic,modifier=Modifier.size(44.dp).testTag("agent-mic")){
                 val micIcon=if(recording)Icons.Default.Stop else Icons.Default.Mic
-                val micDesc=if(recording)"Dừng ghi âm" else "Ghi âm"
-                Icon(micIcon,micDesc)
-              }
-              val canSend=enabled&&!dictationFinishing&&(value.isNotBlank()||attachmentReady||dictating)&&(!busy||queueAllowed)
-              val sendColor=if(canSend)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
-              val sendTint=if(canSend)MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-              IconButton(enabled=canSend,onClick=onSend,modifier=Modifier.size(48.dp).testTag("agent-send")){
-                Surface(Modifier.size(36.dp),shape=CircleShape,color=sendColor){
-                  Box(contentAlignment=Alignment.Center){Icon(Icons.Default.ArrowUpward,"Gửi tin nhắn",Modifier.size(22.dp),tint=sendTint)}
-                }
+                Icon(micIcon,if(recording)"Dừng ghi âm" else "Ghi âm")
               }
             }
           }else{
@@ -282,6 +275,15 @@ internal fun AgentWebComposer(
         }
 
       }
+      if(minimal){
+        val showSend=value.isNotBlank()||attachmentReady||dictating||voiceReady||onCamera==null
+        val canSend=enabled&&!dictationFinishing&&(value.isNotBlank()||attachmentReady||dictating||voiceReady)&&(!busy||queueAllowed)
+        val actionEnabled=if(showSend)canSend else cameraEnabled
+        IconButton(enabled=actionEnabled,onClick={if(showSend)onSend()else onCamera?.invoke()},modifier=Modifier.size(52.dp).testTag(if(showSend)"agent-send" else "agent-camera")){
+          Surface(Modifier.size(48.dp),shape=CircleShape,color=if(actionEnabled)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant){Box(contentAlignment=Alignment.Center){Icon(if(showSend)Icons.Default.ArrowUpward else Icons.Default.CameraAlt,if(showSend)"Gửi tin nhắn" else "Chụp ảnh",tint=if(actionEnabled)MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)}}
+        }
+      }
+      }
     }
     if (modelMenu) AgentSelectionSheet("Mô hình", AgentModelPolicy.options.map { it.id }, model,
       onSelect = { onModel(it); modelMenu = false }, onDismiss = { modelMenu = false })
@@ -323,11 +325,11 @@ internal fun AgentWebSidebar(
   searchHistory: suspend (String) -> Set<String> = { emptySet() },
   runningIds:Set<String> = emptySet(),
   onArtifacts:(()->Unit)?=null,
-  onExtensions:(()->Unit)?=null,continuous:Boolean=false,buildLabel:String="",
+  onExtensions:(()->Unit)?=null,continuous:Boolean=false,buildLabel:String="",profileName:String="Mimi",
 ) {
   if(continuous){
     Column(Modifier.fillMaxSize().padding(12.dp)){
-      Text("Mimi",Modifier.padding(12.dp),style=MaterialTheme.typography.titleLarge)
+      Text(profileName,Modifier.padding(12.dp),style=MaterialTheme.typography.titleLarge)
       SidebarAction(Icons.Default.Schedule,"Hoạt động",onAutomation)
       onArtifacts?.let{SidebarAction(Icons.Default.FolderOpen,"Thư viện",it)}
       onExtensions?.let{SidebarAction(Icons.Default.Settings,"MCP và kỹ năng",it)}

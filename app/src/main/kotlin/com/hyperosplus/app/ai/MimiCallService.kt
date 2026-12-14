@@ -48,7 +48,7 @@ internal class MimiCallService:Service(){
       val stop=PendingIntent.getService(this,ID,Intent(this,MimiCallService::class.java).setAction(STOP).putExtra("token",lease.token),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
       val reopen=PendingIntent.getActivity(this,ID+1,Intent(this,AssistantActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
       val notification=Notification.Builder(this,CHANNEL).setContentIntent(reopen).setSmallIcon(android.R.drawable.stat_sys_phone_call)
-        .setContentTitle("Mimi đang gọi").setContentText("Microphone đang hoạt động")
+        .setContentTitle(MimiProfile.name(this)+" đang gọi").setContentText("Microphone đang hoạt động")
         .setOngoing(true).setCategory(Notification.CATEGORY_CALL)
         .addAction(Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel,"Kết thúc",stop).build()).build()
       startForeground(ID,notification,ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
