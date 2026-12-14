@@ -37,7 +37,7 @@ internal object AppCatalog {
 internal sealed interface PhoneAction {
   data class OpenApp(val name: String) : PhoneAction
   data class DraftEmail(val to:String,val subject:String,val body:String,val from:String="") : PhoneAction
-  data class Alarm(val hour:Int,val minute:Int,val label:String="") : PhoneAction
+  data class Alarm(val hour:Int,val minute:Int,val label:String="",val inMinutes:Int?=null) : PhoneAction
   data class Timer(val seconds:Int,val label:String="") : PhoneAction
   data class InvalidTool(val reason:String) : PhoneAction
   data class ComputerUse(val goal:String,val apps:List<String>,val query:String="") : PhoneAction
