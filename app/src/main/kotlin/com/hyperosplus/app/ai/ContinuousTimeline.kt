@@ -81,7 +81,7 @@ internal object ContinuousTimeline{
       val answer=SessionRecall.terms(row.answer).intersect(keys).size
       row to (user*3+answer)
     }.filter{it.second>0}.sortedWith(compareByDescending<Pair<TimelineRow,Int>>{it.second}.thenByDescending{maxOf(it.first.at,it.first.answeredAt)})
-    related.forEach{add(it,budget*2/3)}
+    related.forEach{add(it.first,budget*2/3)}
     safe.asReversed().forEach{add(it,budget)}
     return (safe.filter{it.key in selected&&it.owner!=parent}+safe.filter{it.key in selected&&it.owner==parent}).map{it.turn()}
   }

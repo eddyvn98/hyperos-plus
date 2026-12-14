@@ -786,7 +786,10 @@ class AssistantActivity : ComponentActivity() {
       originalAttempted=true;originalMedia=AttachmentReader.original(this,uri)
       originalMedia?.let{attachmentLabel=it.name}
       proposal = null
-      status = if(originalMedia!=null)"Đã đọc tài liệu. Bản gốc sẽ lưu cùng tin nhắn."else "Đã đọc văn bản. Chỉ lưu bản trích xuất nếu tệp gốc không khả dụng hoặc quá lớn."
+      status = if(originalMedia!=null)
+        "Đã đọc tài liệu. Bản gốc sẽ lưu cùng tin nhắn."
+      else
+        "Đã đọc văn bản. Chỉ lưu bản trích xuất nếu tệp gốc không khả dụng hoặc quá lớn."
     }
   }
 
@@ -877,7 +880,11 @@ class AssistantActivity : ComponentActivity() {
     if(currentMode==Mode.CHAT&&!replaceTextAllowed){
       val label="[Đính kèm] "+user.ifBlank{if(attachment!=null)"Phân tích ảnh" else "Tóm tắt văn bản"}
       val media=buildList{
-        attachment?.let{add(MimiMedia("image",if(pdfUri!=null)"Trang PDF.jpg"else "Ảnh.jpg","image/jpeg",it))}
+        val pdfLabel=if(pdfUri!=null)
+          "Trang PDF.jpg"
+        else
+          "Ảnh.jpg"
+        attachment?.let{add(MimiMedia("image",pdfLabel,"image/jpeg",it))}
         if(selectedText.isNotBlank())add(MimiMedia("text","Văn bản trích xuất.txt","text/plain",selectedText.toByteArray(Charsets.UTF_8)))
         originalMedia?.let{add(it)}
         draftVoice?.let{add(MimiMedia("voice","Tin nhắn thoại.wav","audio/wav",it))}
@@ -1170,7 +1177,10 @@ class AssistantActivity : ComponentActivity() {
       if(activeConversationId in owners)withContext(Dispatchers.IO){agentWebStore.get(activeConversationId)}?.let{saved->history=saved.turns;lastUser=saved.activeUser;answer=saved.activeAnswer;sessionDigest=saved.digest;lastSavedSession=saved}
       if(refs.any{it==replyQuote?.ref})clearReply()
       resetTimelineWindow();refreshResearchJobs()
-      status=if(allMemoryRemoved)"Đã xóa tin đã chọn."else "Đã xóa tin; chưa xóa được toàn bộ ký ức liên quan."
+      status=if(allMemoryRemoved)
+        "Đã xóa tin đã chọn."
+      else
+        "Đã xóa tin; chưa xóa được toàn bộ ký ức liên quan."
     }
   }
   private fun resetTimelineWindow(){historicalWindow=false;windowAnchor=null;timelineMessages=emptyList();timelineCursor=null;timelineHasMore=true;timelineEpoch++}
@@ -1616,7 +1626,12 @@ class AssistantActivity : ComponentActivity() {
               replyOwner=message.row.owner
               replyQuote=MimiMessageQuote(message.ref,if(message.assistant)RichResponse.plain(message.row.answer).ifBlank{"Công việc đang xử lý"}else message.row.user)
               if(q.isNotBlank()&&prompt.isBlank())prompt=q
-              focusRequest++;status=if(q.isNotBlank()&&prompt!=q)"Giữ nội dung đang soạn; bạn có thể bổ sung gợi ý."else ""
+              focusRequest++
+              val composeStatus=if(q.isNotBlank()&&prompt!=q)
+                "Giữ nội dung đang soạn; bạn có thể bổ sung gợi ý."
+              else
+                ""
+              status=composeStatus
             },onStop={AgentBackground.stop(it)},onActivity={page=Page.AUTOMATION},onRetrySave={AgentBackground.retryUnsaved()},
             onShare=::shareMessage,onReuse={reuseMessage=it},onDelete={deleteMessage=it},
             durableKeys=storedKeys,durableRevision=durableTimelineChanges,jumpTarget=jumpTarget,jumpRequest=jumpRequest,

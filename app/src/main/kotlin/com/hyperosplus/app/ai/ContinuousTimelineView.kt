@@ -144,11 +144,18 @@ import java.time.format.DateTimeFormatter
               Spacer(Modifier.width(5.dp))
             }
             val label=when{
-              working->if(run?.status=="Đang chờ kết quả liên quan")"Chờ kết quả liên quan"else "Đang làm việc"
+              working->if(run?.status=="Đang chờ kết quả liên quan")
+                "Chờ kết quả liên quan"
+              else
+                "Đang làm việc"
               !row.complete->"Chưa hoàn tất"
               else->"Chi tiết công việc"
             }
-            TextButton(onClick={expanded=!expanded},contentPadding=PaddingValues(horizontal=4.dp)){Text(label+(if(expanded)"  ⌃"else "  ⌄"),style=MaterialTheme.typography.labelMedium)}
+            val arrow=if(expanded)
+                "  ⌃"
+              else
+                "  ⌄"
+            TextButton(onClick={expanded=!expanded},contentPadding=PaddingValues(horizontal=4.dp)){Text(label+arrow,style=MaterialTheme.typography.labelMedium)}
           }
           if(expanded){
             Surface(color=MaterialTheme.colorScheme.surfaceVariant,shape=androidx.compose.foundation.shape.RoundedCornerShape(12.dp)){
@@ -203,8 +210,17 @@ import java.time.format.DateTimeFormatter
                 DropdownMenuItem(text={Text("Dùng lại nội dung")},onClick={menu=false;onReuse(row.user)})
               if(query.isNotBlank()||historicalWindow)DropdownMenuItem(text={Text("Mở trong lịch sử")},onClick={menu=false;onJumpHistory(message.ref)})
               if(row.complete&&!unsaved){
-                DropdownMenuItem(text={Text(if(flags.pinned)"Bỏ ghim"else "Ghim")},onClick={menu=false;flag(pinned=!flags.pinned)})
-                MimiMessagePolicy.reactions.forEach{emoji->DropdownMenuItem(text={Text(emoji)},onClick={menu=false;flag(reaction=if(flags.reaction==emoji)""else emoji)})}
+                val pinLabel=if(flags.pinned)
+                    "Bỏ ghim"
+                  else
+                    "Ghim"
+                DropdownMenuItem(text={Text(pinLabel)},onClick={menu=false;flag(pinned=!flags.pinned)})
+                MimiMessagePolicy.reactions.forEach{emoji->
+                  val react=if(flags.reaction==emoji)
+                    ""
+                  else
+                    emoji
+                  DropdownMenuItem(text={Text(emoji)},onClick={menu=false;flag(reaction=react)})}
                 DropdownMenuItem(text={Text("Chọn nhiều")},onClick={menu=false;selectionMode=true;selected=setOf(message.ref)})
                 DropdownMenuItem(text={Text("Ẩn tin này")},onClick={menu=false;onHide(listOf(message.ref))})
                 if(run==null)DropdownMenuItem(text={Text("Xóa tin này")},onClick={menu=false;onRedact(listOf(message.ref))})
@@ -216,7 +232,11 @@ import java.time.format.DateTimeFormatter
         }
       }
     }
-    if(hasMore)item(key="older"){TextButton(enabled=!loading,onClick=onOlder,modifier=Modifier.fillMaxWidth()){Text(if(loading)"Đang tải…"else "Xem tin nhắn trước")}}
+    val olderLabel=if(loading)
+        "Đang tải…"
+      else
+        "Xem tin nhắn trước"
+    if(hasMore)item(key="older"){TextButton(enabled=!loading,onClick=onOlder,modifier=Modifier.fillMaxWidth()){Text(olderLabel)}}
   }
   if(historicalWindow||!atLatest&&query.isBlank())FilledTonalButton(onClick={if(historicalWindow)onLatest()else scope.launch{followLatest=true;newWhileReading=false;listState.animateScrollToItem(0)}},modifier=Modifier.align(Alignment.BottomEnd).padding(12.dp)){
     Icon(Icons.Default.ArrowDownward,null);Spacer(Modifier.width(4.dp));Text(if(newWhileReading)"Tin mới" else "Mới nhất")

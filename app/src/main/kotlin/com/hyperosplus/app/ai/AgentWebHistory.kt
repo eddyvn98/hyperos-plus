@@ -310,7 +310,10 @@ internal class AgentWebHistoryStore(context: Context) {
       filters.add("(user LIKE ? ESCAPE '\\' OR answer LIKE ? ESCAPE '\\')")
       args.add(pattern);args.add(pattern)
     }
-    val where=if(filters.isEmpty())""else " WHERE "+filters.joinToString(" AND ")
+    val where=if(filters.isEmpty())
+      ""
+    else
+      " WHERE "+filters.joinToString(" AND ")
     args.add(limit.coerceIn(1,100).toString())
     val sql="SELECT owner,pos,user,answer,web,at,complete,answered FROM ("+union+")"+where+" ORDER BY at DESC,owner DESC,pos DESC LIMIT ?"
     database.rawQuery(sql,args.toTypedArray()).use{c->
@@ -337,7 +340,10 @@ internal class AgentWebHistoryStore(context: Context) {
       filters.add("(CASE WHEN e.role=0 THEN "+user+" ELSE "+answer+" END) LIKE ? ESCAPE '\\'")
       args.add(pattern)
     }
-    val where=if(filters.isEmpty())""else " WHERE "+filters.joinToString(" AND ")
+    val where=if(filters.isEmpty())
+      ""
+    else
+      " WHERE "+filters.joinToString(" AND ")
     args.add(limit.coerceIn(1,100).toString())
     val sql="SELECT e.owner,e.pos,"+user+","+answer+",COALESCE(t.web_query,''),k.at,k.complete,k.answered,e.role,e.event_at FROM message_events e INDEXED BY message_event_order JOIN timeline_keys k ON k.owner=e.owner AND k.pos=e.pos JOIN sessions s ON s.id=e.owner LEFT JOIN turns t ON t.session_id=e.owner AND t.position=e.pos LEFT JOIN message_flags f ON f.owner=e.owner AND f.pos=e.pos AND f.role=e.role"+where+" ORDER BY e.event_at DESC,e.owner DESC,e.pos DESC,e.role DESC LIMIT ?"
     val rows=database.rawQuery(sql,args.toTypedArray()).use{c->
@@ -392,11 +398,17 @@ internal class AgentWebHistoryStore(context: Context) {
         check(!database.rawQuery("SELECT 1 FROM task_journal WHERE owner=? LIMIT 1",arrayOf(ref.owner)).use{it.moveToFirst()}){"Pending work"}
         val old=database.rawQuery("SELECT user_text,assistant_text,web_query FROM turns WHERE session_id=? AND position=?",turnKeys).use{c->if(c.moveToFirst())ChatTurn(c.getString(0),c.getString(1),c.getString(2))else null}?:continue
         if(database.rawQuery("SELECT deleted FROM message_flags WHERE owner=? AND pos=? AND role=?",keys).use{it.moveToFirst()&&it.getInt(0)==1})continue
-        val field=if(ref.assistant)"assistant_text"else "user_text"
+        val field=if(ref.assistant)
+          "assistant_text"
+        else
+          "user_text"
         database.update("turns",ContentValues().apply{put(field,MimiMessagePolicy.DELETED);put("web_query","")},"session_id=? AND position=?",turnKeys)
         val last=database.rawQuery("SELECT MAX(position) FROM turns WHERE session_id=?",arrayOf(ref.owner)).use{it.moveToFirst();it.getInt(0)}
         if(last==ref.position){
-          val active=if(ref.assistant)"active_answer"else "active_user"
+          val active=if(ref.assistant)
+            "active_answer"
+          else
+            "active_user"
           database.update("sessions",ContentValues().apply{put(active,MimiMessagePolicy.DELETED)},"id=? AND active_user=? AND active_answer=?",arrayOf(ref.owner,old.user,old.assistant))
           refreshPending(database,ref.owner)
         }
@@ -440,7 +452,11 @@ internal class AgentWebHistoryStore(context: Context) {
     }
   }
   suspend fun mediaInfo(owner:String?=null,pos:Int=0,limit:Int=100):List<MimiMediaInfo> = mutex.withLock{
-    val sql="SELECT owner,pos,kind,name,mime,size FROM message_media"+(if(owner==null)""else " WHERE owner=? AND pos=?")+" ORDER BY owner DESC,pos DESC,kind LIMIT "+limit.coerceIn(1,500)
+    val ownerFilter=if(owner==null)
+        ""
+      else
+        " WHERE owner=? AND pos=?"
+      val sql="SELECT owner,pos,kind,name,mime,size FROM message_media"+ownerFilter+" ORDER BY owner DESC,pos DESC,kind LIMIT "+limit.coerceIn(1,500)
     db().rawQuery(sql,if(owner==null)null else arrayOf(owner,pos.toString())).use{c->buildList{while(c.moveToNext())add(MimiMediaInfo(c.getString(0),c.getInt(1),c.getString(2),c.getString(3),c.getString(4),c.getInt(5)))}}
   }
   suspend fun mediaBytes(info:MimiMediaInfo):ByteArray=mutex.withLock{

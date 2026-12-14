@@ -99,7 +99,11 @@ import kotlinx.coroutines.delay
   Canvas(Modifier.fillMaxWidth().height(42.dp)){peaks.forEachIndexed{i,p->val x=(i+.5f)*size.width/peaks.size;val h=p*size.height*.46f;drawLine(color,Offset(x,size.height/2-h),Offset(x,size.height/2+h),strokeWidth=3.dp.toPx())}}
   Slider(value=position.toFloat().coerceIn(0f,length.coerceAtLeast(1).toFloat()),onValueChange={position=it.toInt();runCatching{player?.seekTo(position)}},valueRange=0f..length.coerceAtLeast(1).toFloat(),enabled=player!=null)
   Row(verticalAlignment=Alignment.CenterVertically){
-    TextButton(enabled=player!=null&&!error,onClick={runCatching{val p=player?:return@runCatching;if(playing)p.pause()else{p.playbackParams=p.playbackParams.setSpeed(speed);p.start()};playing=!playing}.onFailure{error=true}}){Text(if(playing)"Tạm dừng"else "Phát")}
+    val playLabel=if(playing)
+      "Tạm dừng"
+    else
+      "Phát"
+    TextButton(enabled=player!=null&&!error,onClick={runCatching{val p=player?:return@runCatching;if(playing)p.pause()else{p.playbackParams=p.playbackParams.setSpeed(speed);p.start()};playing=!playing}.onFailure{error=true}}){Text(playLabel)}
     Text((position/1000).toString()+" / "+(length/1000)+" giây",Modifier.weight(1f))
     TextButton(onClick={speed=when(speed){1f->1.5f;1.5f->2f;else->1f};if(playing)runCatching{player?.let{it.playbackParams=it.playbackParams.setSpeed(speed)}}}){Text(speed.toString()+"×")}
   }

@@ -199,7 +199,12 @@ internal fun AgentWebComposer(
                 cursorBrush=SolidColor(MaterialTheme.colorScheme.primary),modifier=Modifier.weight(1f).heightIn(min=48.dp).focusRequester(requester).testTag("agent-input"),
                 decorationBox={inner->Box(Modifier.padding(vertical=12.dp,horizontal=2.dp)){if(value.isEmpty())Text("Nhắn tin...",color=MaterialTheme.colorScheme.onSurfaceVariant);inner()}})
               IconButton(enabled=micEnabled&&!busy&&(enabled||recording),onClick=onMic,modifier=Modifier.size(48.dp).testTag("agent-mic")){
-                Icon(if(recording)Icons.Default.Stop else Icons.Default.Mic,if(recording)"Dừng ghi âm"else "Ghi âm")
+                val micIcon=if(recording)Icons.Default.Stop else Icons.Default.Mic
+                val micDesc=if(recording)
+                  "Dừng ghi âm"
+                else
+                  "Ghi âm"
+                Icon(micIcon,micDesc)
               }
               val canSend=enabled&&(value.isNotBlank()||attachmentReady)&&(!busy||queueAllowed)
               IconButton(enabled=canSend,onClick=onSend,modifier=Modifier.size(48.dp).testTag("agent-send")){
@@ -214,7 +219,13 @@ internal fun AgentWebComposer(
             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).focusRequester(requester).testTag("agent-input"),
             decorationBox = { inner ->
               Box(Modifier.padding(horizontal = 8.dp, vertical = 8.dp)) {
-                if (value.isEmpty()) Text(if(minimal)"Nhắn tin cho Mimi..."else "Hỏi bất kỳ điều gì", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (value.isEmpty()){
+                  val hint=if(minimal)
+                    "Nhắn tin cho Mimi..."
+                  else
+                    "Hỏi bất kỳ điều gì"
+                  Text(hint, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 inner()
               }
             })
