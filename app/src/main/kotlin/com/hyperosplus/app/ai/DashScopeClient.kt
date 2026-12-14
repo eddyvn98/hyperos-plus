@@ -6,6 +6,7 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
@@ -58,7 +59,7 @@ internal object DashScopeClient {
   }
 
   /** SSE response, no automatic retry (avoids duplicate billing). */
-  fun streamChat(config: AiConfig, prompt: String, image: ByteArray?, history: List<ChatTurn>, system: String,digest:SessionDigest=SessionDigest(),extraImages:List<ByteArray> = emptyList()): Flow<StreamUpdate> = flow {
+  fun streamChat(config: AiConfig, prompt: String, image: ByteArray?, history: List<ChatTurn>, system: String,digest:SessionDigest=SessionDigest(),extraImages:List<ByteArray> = emptyList(),onPhoneTools:((List<PhoneAction>)->Unit)? = null): Flow<StreamUpdate> = flow {
     val lease=ProviderGate.acquire()
     try{
     val endpoint = AiPolicy.endpoint(config.endpoint) ?: throw AiFailure("Endpoint không hợp lệ.")
@@ -67,6 +68,10 @@ internal object DashScopeClient {
     val body = JSONObject().put("model", model).put("messages", chatMessages(prompt, image, history, system,digest,ModelCapabilities.contextBytes(model,image!=null,config.effort),extraImages))
       .put("stream", true).put("stream_options", JSONObject().put("include_usage", true)).put("max_tokens", ModelCapabilities.outputTokens(model,image!=null))
     AgentModelPolicy.applyThinking(body, model, config.effort, image != null)
+    if (onPhoneTools != null) {
+      require(image == null && extraImages.isEmpty())
+      body.put("tools", phoneTools()).put("tool_choice", "auto")
+    }
     val bytes = body.toString().toByteArray(Charsets.UTF_8)
     val connection = URL(endpoint).openConnection() as HttpsURLConnection
     val meter=GraphMeter.ticket();var usage:Int?=null
@@ -86,8 +91,9 @@ internal object DashScopeClient {
       if (status !in 200..299) throw AiFailure("DashScope HTTP $status. Kiểm tra model, key hoặc quota.")
       var done = false
       var length = 0
+      var actions = emptyList<PhoneAction>()
       connection.inputStream.buffered().use { input ->
-        val parser = SseReader(input)
+        val parser = SseReader(input, allowTools = onPhoneTools != null)
         while (!done) {
           currentCoroutineContext().ensureActive()
           val update = parser.next() ?: break
@@ -98,8 +104,10 @@ internal object DashScopeClient {
           }
           emit(update)
         }
+        parser.completedToolChoice()?.let { actions = parsePhoneToolCalls(it) }
       }
-      if (!done || length == 0) throw AiFailure("Phản hồi streaming chưa hoàn tất; kết quả có thể thiếu.")
+      if (!done || length == 0 && actions.isEmpty()) throw AiFailure("Phản hồi streaming chưa hoàn tất; kết quả có thể thiếu.")
+      if (actions.isNotEmpty()) onPhoneTools?.invoke(actions)
     } finally { meter?.finish(usage);connection.disconnect() }
     }finally{lease.close()}
   }.flowOn(Dispatchers.IO)
@@ -160,89 +168,70 @@ internal object DashScopeClient {
 
   internal fun phoneTools(): JSONArray = JSONArray().apply {
     fun tool(name:String,desc:String,params:JSONObject)=JSONObject().put("type","function").put("function",JSONObject().put("name",name).put("description",desc).put("parameters",params))
-    put(tool("open_app","Mở một ứng dụng trên điện thoại Android.",JSONObject().put("type","object").put("properties",JSONObject().put("name",JSONObject().put("type","string").put("description","Tên ứng dụng cần mở"))).put("required",JSONArray().put("name"))))
-    put(tool("open_settings","Mở một trang cài đặt hệ thống.",JSONObject().put("type","object").put("properties",JSONObject().put("page",JSONObject().put("type","string").put("enum",JSONArray(AiPolicy.settings.toList())))).put("required",JSONArray().put("page"))))
-    put(tool("remind","Đặt nhắc việc sau N phút.",JSONObject().put("type","object").put("properties",JSONObject().apply{put("minutes",JSONObject().put("type","integer").put("minimum",1).put("maximum",10080));put("label",JSONObject().put("type","string").put("maxLength",160))}).put("required",JSONArray().apply{put("minutes");put("label")})))
+    put(tool("open_app","Mở một ứng dụng Android đã cài đặt; thực thi sau khi người dùng duyệt.",JSONObject().put("type","object").put("properties",JSONObject().put("name",JSONObject().put("type","string").put("description","Tên ứng dụng cần mở"))).put("required",JSONArray().put("name"))))
+    put(tool("open_settings","Mở một trang cài đặt hệ thống.",JSONObject().put("type","object").put("properties",JSONObject().put("page",JSONObject().put("type","string").put("enum",JSONArray(AiPolicy.settings.keys.toList())))).put("required",JSONArray().put("page"))))
+    put(tool("remind","Đặt nhắc việc sau N phút.",JSONObject().put("type","object").put("properties",JSONObject().apply{put("minutes",JSONObject().put("type","integer").put("minimum",1).put("maximum",1440));put("label",JSONObject().put("type","string").put("maxLength",160))}).put("required",JSONArray().apply{put("minutes");put("label")})))
     put(tool("draft_sms","Soạn bản nháp tin nhắn SMS.",JSONObject().put("type","object").put("properties",JSONObject().apply{put("number",JSONObject().put("type","string").put("description","Số điện thoại người nhận"));put("message",JSONObject().put("type","string").put("description","Nội dung tin nhắn"))}).put("required",JSONArray().apply{put("number");put("message")})))
     put(tool("calendar","Tạo bản nháp sự kiện lịch.",JSONObject().put("type","object").put("properties",JSONObject().apply{put("title",JSONObject().put("type","string"));put("start",JSONObject().put("type","string").put("description","ISO 8601 có offset"));put("end",JSONObject().put("type","string").put("description","ISO 8601 có offset"))}).put("required",JSONArray().apply{put("title");put("start");put("end")})))
     put(tool("dial","Mở trình gọi điện với số điện thoại.",JSONObject().put("type","object").put("properties",JSONObject().put("number",JSONObject().put("type","string"))).put("required",JSONArray().put("number"))))
-    put(tool("web_search","Tìm kiếm trên web.",JSONObject().put("type","object").put("properties",JSONObject().put("query",JSONObject().put("type","string"))).put("required",JSONArray().put("query"))))
+    put(tool("web_search","Mở trình duyệt tới trang kết quả tìm kiếm; không trả dữ liệu web về model.",JSONObject().put("type","object").put("properties",JSONObject().put("query",JSONObject().put("type","string"))).put("required",JSONArray().put("query"))))
   }
 
-  private fun parseToolCalls(choice:JSONObject,calls:MutableList<PhoneAction>){
-    val arr=choice.optJSONObject("message")?.optJSONArray("tool_calls")?:return
-    for(i in 0 until arr.length()){
-      val tc=arr.getJSONObject(i)
-      val fn=tc.optJSONObject("function")?:continue
-      val name=fn.optString("name")
-      val args=try{JSONObject(fn.optString("arguments","{}"))}catch(_:Exception){JSONObject()}
-      when(name){
-        "open_app"->args.optString("name").takeIf{it.isNotBlank()&&it.length<=100}?.let{PhoneAction.OpenApp(it)}?.let{calls.add(it)}
-        "open_settings"->args.optString("page").takeIf{it in AiPolicy.settings}?.let{PhoneAction.OpenSettings(it)}?.let{calls.add(it)}
-        "remind"->{val m=args.optInt("minutes",-1);val l=args.optString("label");if(m in 1..10080&&l.isNotBlank()&&l.length<=160)calls.add(PhoneAction.Remind(m,l))}
-        "draft_sms"->{val n=args.optString("number");val msg=args.optString("message");if(n.isNotBlank()&&msg.isNotBlank())calls.add(PhoneAction.DraftSms(n,msg))}
-        "calendar"->{val t=args.optString("title");val s=args.optString("start");val e=args.optString("end");if(t.isNotBlank()&&s.isNotBlank()&&e.isNotBlank())calls.add(PhoneAction.CalendarDraft(t,s,e))}
-        "dial"->args.optString("number").takeIf{it.isNotBlank()}?.let{PhoneAction.Dial(it)}?.let{calls.add(it)}
-        "web_search"->args.optString("query").takeIf{it.isNotBlank()}?.let{PhoneAction.WebSearch(it)}?.let{calls.add(it)}
+  /** Validate provider-authored structured calls only; text is never a device command. */
+  internal fun parsePhoneToolCalls(choice: JSONObject): List<PhoneAction> {
+    val arr = choice.getJSONObject("message").optJSONArray("tool_calls") ?: return emptyList()
+    if (arr.length() > 12) throw AiFailure("Kế hoạch quá dài. Hãy chia nhỏ yêu cầu.")
+    fun invalid(): Nothing = throw AiFailure("Model trả thao tác hoặc tham số thiết bị không hợp lệ. Không thực thi.")
+    fun field(args: JSONObject, key: String, max: Int): String {
+      val value = args.opt(key) as? String ?: invalid()
+      return value.trim().takeIf { it.isNotBlank() && it.length <= max } ?: invalid()
+    }
+    return (0 until arr.length()).map { i ->
+      val tc = arr.optJSONObject(i) ?: invalid()
+      if (tc.optString("type", "function") != "function") invalid()
+      val fn = tc.optJSONObject("function") ?: invalid()
+      val args = when (val raw = fn.opt("arguments")) {
+        is JSONObject -> raw
+        is String -> try { JSONObject(raw) } catch (_: Exception) { invalid() }
+        else -> invalid()
+      }
+      when (fn.optString("name")) {
+        "open_app" -> PhoneAction.OpenApp(field(args, "name", 100))
+        "open_settings" -> PhoneAction.OpenSettings(field(args, "page", 40).takeIf { it in AiPolicy.settings } ?: invalid())
+        "remind" -> {
+          val minutes = args.optInt("minutes", -1)
+          val label = field(args, "label", 160)
+          if (!AiPolicy.validReminder(minutes, label)) invalid()
+          PhoneAction.Remind(minutes, label)
+        }
+        "draft_sms" -> PhoneAction.DraftSms(field(args, "number", 19).takeIf(AiPolicy::validPhone) ?: invalid(), field(args, "message", 1600))
+        "calendar" -> {
+          val title = field(args, "title", 160)
+          val start = field(args, "start", 80)
+          val end = field(args, "end", 80)
+          if (!AiPolicy.validCalendar(start, end)) invalid()
+          PhoneAction.CalendarDraft(title, start, end)
+        }
+        "dial" -> PhoneAction.Dial(field(args, "number", 19).takeIf(AiPolicy::validPhone) ?: invalid())
+        "web_search" -> PhoneAction.WebSearch(field(args, "query", 500))
+        else -> invalid()
       }
     }
   }
 
-  private fun parsePhoneToolFromText(text:String,calls:MutableList<PhoneAction>){
-    val jsonRegex=Regex("""\{[^{}]*"tool"\s*:\s*"[^"]+"[^{}]*\}""")
-    jsonRegex.findAll(text).take(3).forEach{m->
-      try{
-        val obj=JSONObject(m.value)
-        val tool=obj.optString("tool")
-        when(tool){
-          "open_app"->obj.optString("name").takeIf{it.isNotBlank()&&it.length<=100}?.let{PhoneAction.OpenApp(it)}?.let{calls.add(it)}
-          "open_settings"->obj.optString("page").takeIf{it in AiPolicy.settings}?.let{PhoneAction.OpenSettings(it)}?.let{calls.add(it)}
-          "remind"->{val min=obj.optInt("minutes",-1);val label=obj.optString("label");if(min in 1..10080&&label.isNotBlank()&&label.length<=160)calls.add(PhoneAction.Remind(min,label))}
-          "draft_sms"->{val n=obj.optString("number");val msg=obj.optString("message");if(n.isNotBlank()&&msg.isNotBlank())calls.add(PhoneAction.DraftSms(n,msg))}
-          "calendar"->{val t=obj.optString("title");val s=obj.optString("start");val e=obj.optString("end");if(t.isNotBlank()&&s.isNotBlank()&&e.isNotBlank())calls.add(PhoneAction.CalendarDraft(t,s,e))}
-          "dial"->obj.optString("number").takeIf{it.isNotBlank()}?.let{PhoneAction.Dial(it)}?.let{calls.add(it)}
-          "web_search"->obj.optString("query").takeIf{it.isNotBlank()}?.let{PhoneAction.WebSearch(it)}?.let{calls.add(it)}
-        }
-      }catch(_:Exception){}
+  suspend fun chatWithPhoneTools(config: AiConfig, prompt: String, history: List<ChatTurn>, system: String): AiReply {
+    val text = StringBuilder()
+    var tokens: Int? = null
+    val actions = java.util.concurrent.atomic.AtomicReference<List<PhoneAction>>(emptyList())
+    streamChat(config, prompt, null, history, system, onPhoneTools = { actions.set(it) }).collect { update ->
+      when (update) {
+        is StreamUpdate.Delta -> text.append(update.text)
+        is StreamUpdate.Usage -> tokens = update.tokens
+        StreamUpdate.Done -> Unit
+      }
     }
+    return AiReply(text.toString(), tokens, actions.get())
   }
-
-  suspend fun chatWithPhoneTools(config: AiConfig, prompt: String, history: List<ChatTurn>, system: String): AiReply =
-    ProviderGate.call(){GraphMeter.track({reply:AiReply->reply.tokens}){runInterruptible(Dispatchers.IO){
-      val model=config.textModel
-      val msgs=chatMessages(prompt,null,history,system)
-      val body=JSONObject().put("model",model).put("messages",msgs).put("stream",false)
-        .put("tools",phoneTools()).put("tool_choice","auto")
-      AgentModelPolicy.applyThinking(body,model,config.effort,false)
-      val bytes=body.toString().toByteArray(Charsets.UTF_8)
-      val endpoint=AiPolicy.endpoint(config.endpoint)?:throw AiFailure("Endpoint không hợp lệ.")
-      val connection=URL(endpoint).openConnection() as HttpsURLConnection
-      try{
-        connection.instanceFollowRedirects=false;connection.connectTimeout=15000;connection.readTimeout=90000
-        connection.requestMethod="POST";connection.doOutput=true
-        connection.setRequestProperty("Authorization","Bearer ${config.key}")
-        connection.setRequestProperty("Content-Type","application/json")
-        connection.setFixedLengthStreamingMode(bytes.size)
-        connection.outputStream.use{it.write(bytes)}
-        val status=connection.responseCode;ProviderGate.httpStatus(status)
-        if(status !in 200..299)throw AiFailure("DashScope HTTP $status")
-        val response=connection.inputStream.use{readBounded(it,AiPolicy.MAX_REPLY_BYTES)}
-        val json=JSONObject(response.toString(Charsets.UTF_8))
-        val choice=json.getJSONArray("choices").getJSONObject(0)
-        val usage=json.optJSONObject("usage")?.optInt("total_tokens",-1)?.takeIf{it>=0}
-        val toolCalls=mutableListOf<PhoneAction>()
-        parseToolCalls(choice,toolCalls)
-        if(toolCalls.isNotEmpty())return@runInterruptible AiReply("",usage,toolCalls)
-        val finish=choice.optString("finish_reason","")
-        if(finish.isNotBlank()&&finish!="stop")throw AiFailure("Phản hồi chưa hoàn tất ($finish).")
-        val text=choice.getJSONObject("message").optString("content","")
-        if(text.isBlank())throw AiFailure("Model không trả nội dung.")
-        // Fallback: try parsing JSON tool from text response
-        parsePhoneToolFromText(text,toolCalls)
-        if(toolCalls.isNotEmpty())return@runInterruptible AiReply(text,usage,toolCalls)
-        AiReply(text,usage)
-      }finally{connection.disconnect()}
-    }}}
 
   private suspend fun request(config: AiConfig, model: String, messages: JSONArray, extra: JSONObject,auxiliary:Boolean=false): AiReply =
     ProviderGate.call(auxiliary){GraphMeter.track({reply:AiReply->reply.tokens}) { runInterruptible(Dispatchers.IO) {
