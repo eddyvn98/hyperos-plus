@@ -972,9 +972,10 @@ class AssistantActivity : ComponentActivity() {
     if(user.length>AiPolicy.MAX_TEXT){status="Yêu cầu vượt dung lượng nhập hiện tại. Tách thành các lượt; nội dung vẫn trong ô nhập.";return}
     if((attachmentLabel.isNotBlank()||hasDocumentDraft())&&image==null&&source.isBlank()&&documents.isEmpty()){status="Tệp chưa đọc được. Bỏ đính kèm hoặc chọn lại.";return}
     val hasAttachment=image!=null||source.isNotBlank()||documents.isNotEmpty()
+    val appReadTargets=AppReadPolicy.targets(user).takeUnless{com.hyperosplus.app.agent.ZaloConversationPolicy.PACKAGE in it}.orEmpty()
     val goalSuggested=!hasAttachment&&GoalPolicy.requested(user)
     val scheduleSuggested=!hasAttachment&&UnifiedRouting.scheduleSuggestion(user)
-    val deviceOrMedia=goalSuggested||scheduleSuggested||ComputerPolicy.requested(user)||ChatIntent.capture(user)||ChatIntent.localSearch(user)||(!skillEnabled(Mode.AGENT)&&ChatIntent.videoQuery(user)!=null)||MediaPolicy.fromPrompt(user)!=null||CreativeArtifacts.route(user,image!=null)!=null||AppReadPolicy.targets(user).isNotEmpty()
+    val deviceOrMedia=goalSuggested||scheduleSuggested||ComputerPolicy.requested(user)||ChatIntent.capture(user)||ChatIntent.localSearch(user)||(!skillEnabled(Mode.AGENT)&&ChatIntent.videoQuery(user)!=null)||MediaPolicy.fromPrompt(user)!=null||CreativeArtifacts.route(user,image!=null)!=null||appReadTargets.isNotEmpty()
     // Ordinary chat does not contend for the device or UI action lane.
     if(!hasAttachment&&!deviceOrMedia&&user.isBlank()&&draftVoice!=null){status="Nhập hoặc nhận dạng nội dung bản ghi trước khi gửi.";return}
     if(!hasAttachment&&!deviceOrMedia&&user.isNotBlank()){
@@ -1025,8 +1026,7 @@ class AssistantActivity : ComponentActivity() {
       mediaPending=url to false;mediaQuestion=user;return
     }
     if(!hasAttachment && skillEnabled(Mode.COMPUTER)) {
-      val targets=AppReadPolicy.targets(user)
-      if(targets.isNotEmpty()) { appReadPending=user to targets;return }
+      if(appReadTargets.isNotEmpty()) { appReadPending=user to appReadTargets;return }
     }
     if(!hasAttachment){if(user.isNotBlank())enqueueChat(user,cfg)else status="Nhập yêu cầu.";return}
     val attachment=image
@@ -1484,6 +1484,7 @@ class AssistantActivity : ComponentActivity() {
     PhoneAction.ReadClock -> "Đọc đồng hồ thiết bị"
     is PhoneAction.OpenApp -> "Mở ${action.name}"
     is PhoneAction.Directions -> "Chỉ đường đến ${action.destination}"
+    is PhoneAction.ReadZaloConversation -> "Tìm đúng chat ${action.contact} · ${action.date} · chỉ đọc"
     is PhoneAction.DraftEmail -> "Soạn email tới "+action.to+" · "+action.subject
     is PhoneAction.Alarm -> action.inMinutes?.let{"Đặt báo thức sau $it phút"}?:"Đặt báo thức %02d:%02d".format(action.hour,action.minute)
     is PhoneAction.Timer -> "Đặt hẹn giờ "+action.seconds+" giây"
@@ -1570,6 +1571,22 @@ class AssistantActivity : ComponentActivity() {
         PhoneAction.ReadClock -> false
         is PhoneAction.DraftEmail -> openIntent(MimiPhoneIntents.emailDraft(action))
         is PhoneAction.Directions -> openIntent(MimiPhoneIntents.directions(action))
+        is PhoneAction.ReadZaloConversation -> {
+          val service=AgentSession.service
+          if(service==null){
+            status="Chưa bật Mobile Agent cho Zalo. Có thể bật ở Cài đặt rồi duyệt lại."
+            openAccessibilitySettings()
+            return
+          }
+          if(!Reminders.allowed(this)){
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            return
+          }
+          val name=com.hyperosplus.app.agent.ZaloConversationPolicy
+          val target=com.hyperosplus.app.agent.ZaloReadTarget(action.contact,action.date)
+          val instruction=approvalId?.let(AgentBackground::phoneApproval)?.question ?: return
+          service.startRead(activeConversationId,instruction,listOf(name.PACKAGE),target)
+        }
         is PhoneAction.Alarm -> openIntent(MimiPhoneIntents.clockAlarm(action))
         is PhoneAction.Timer -> openIntent(Intent(android.provider.AlarmClock.ACTION_SET_TIMER)
           .putExtra(android.provider.AlarmClock.EXTRA_LENGTH,action.seconds).putExtra(android.provider.AlarmClock.EXTRA_MESSAGE,action.label)
@@ -1602,6 +1619,7 @@ class AssistantActivity : ComponentActivity() {
       PhoneAction.ReadClock -> ContextualWeb.clock()
       is PhoneAction.DraftEmail -> "Đã chuyển người nhận, tiêu đề và nội dung sang ứng dụng email; chưa xác minh các ô đã điền và chưa gửi. "+(if(action.from.isNotBlank())"Kiểm tra tài khoản From: "+action.from else "Ứng dụng email chọn tài khoản gửi.")
       is PhoneAction.Directions -> "Đã mở yêu cầu chỉ đường tới ${action.destination}; kiểm tra lộ trình trong Maps."
+      is PhoneAction.ReadZaloConversation -> "Đã bắt đầu tìm và đọc trong Zalo trên máy. Chưa có bản tóm tắt. Khi xong, xem nội dung trước khi gửi AI."
       is PhoneAction.Alarm -> "Đã chuyển yêu cầu đặt báo thức tới Đồng hồ Android; chưa kiểm chứng báo thức đã lưu."
       is PhoneAction.Timer -> "Đã chuyển yêu cầu hẹn giờ tới Đồng hồ Android; chưa kiểm chứng bộ đếm đang chạy."
       is PhoneAction.InvalidTool -> action.reason
@@ -1618,7 +1636,7 @@ class AssistantActivity : ComponentActivity() {
     clearPhoneDialog()
     status = detail
     if (approvalId != null) AgentBackground.resolvePhoneApproval(approvalId,
-      AgentBackground.PhoneOutcome(if(!ok)"failed" else if(action is PhoneAction.OpenApp||action is PhoneAction.Directions||action is PhoneAction.DraftEmail||action is PhoneAction.Alarm||action is PhoneAction.Timer||action is PhoneAction.CalendarDraft)"dispatched" else "ok", detail))
+      AgentBackground.PhoneOutcome(if(!ok)"failed" else if(action is PhoneAction.OpenApp||action is PhoneAction.Directions||action is PhoneAction.ReadZaloConversation||action is PhoneAction.DraftEmail||action is PhoneAction.Alarm||action is PhoneAction.Timer||action is PhoneAction.CalendarDraft)"dispatched" else "ok", detail))
   }
 
   /** Launching an unambiguous app is reversible; no dialog or screen data transfer. */
@@ -2593,6 +2611,7 @@ class AssistantActivity : ComponentActivity() {
                 }
               }
               is PhoneAction.Directions -> Text(describeAction(action))
+              is PhoneAction.ReadZaloConversation -> Text(describeAction(action)+"\nMở chat có thể đánh dấu đã đọc. Chỉ thu tin chữ trên máy và dừng nếu trùng tên. Không gửi tin; nội dung chỉ tới AI nếu bạn duyệt sau khi xem.")
               is PhoneAction.DraftEmail -> Text("Tới: "+action.to+"\n"+(if(action.from.isNotBlank())"Tài khoản mong muốn: "+action.from+" (kiểm tra trong app email)\n" else "")+"Chủ đề: "+action.subject+"\n\n"+action.body+"\n\nChỉ soạn, không gửi.")
               is PhoneAction.Alarm -> Text(describeAction(action)+" · "+action.label)
               is PhoneAction.Timer -> Text(describeAction(action)+" · "+action.label)

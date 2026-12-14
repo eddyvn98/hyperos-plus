@@ -196,6 +196,11 @@ internal object DashScopeClient {
         .put("required",JSONArray().put("goal").put("apps"))))
     fun stringField(description:String,max:Int)=JSONObject().put("type","string").put("description",description).put("maxLength",max)
     fun integerField(min:Int,max:Int)=JSONObject().put("type","integer").put("minimum",min).put("maximum",max)
+    put(tool("read_zalo_conversation","Tìm đúng tên người dùng đã nêu trong Zalo, mở hội thoại, cuộn đọc chữ của ngày yêu cầu để tóm tắt sau khi người dùng duyệt nội dung. Không dùng computer_use cho hộp thư Zalo. Không gửi tin; nếu thiếu tên, hỏi lại. Date bỏ trống là hôm nay theo điện thoại.",JSONObject()
+      .put("type","object").put("properties",JSONObject()
+        .put("contact",stringField("Nguyên tên liên hệ do người dùng nêu, không suy đoán",100))
+        .put("date",stringField("Ngày ISO YYYY-MM-DD; bỏ trống nếu hôm nay",10)))
+      .put("required",JSONArray().put("contact")).put("additionalProperties",false)))
     put(tool("directions","Mở thẳng chỉ đường trong Google Maps, không dùng Accessibility. Chỉ điền điểm đến được người dùng nói hoặc đã xác định rõ; nếu chưa rõ thì hỏi. Điểm đi mặc định do Maps chọn, không đo vị trí trong Mimi.",JSONObject()
       .put("type","object").put("properties",JSONObject().put("destination",stringField("Điểm đến",300))
         .put("origin",stringField("Điểm đi nếu người dùng nói rõ",300)).put("mode",JSONObject().put("type","string")
@@ -249,6 +254,16 @@ internal object DashScopeClient {
       when (fn.optString("name")) {
         "get_device_clock" -> { if(args.length()!=0)invalid(); PhoneAction.ReadClock }
         "open_app" -> PhoneAction.OpenApp(field(args, "name", 100))
+        "read_zalo_conversation" -> {
+          if(args.keys().asSequence().any{it !in setOf("contact","date")})invalid()
+          val contact=field(args,"contact",100)
+          if(!com.hyperosplus.app.agent.ZaloConversationPolicy.validName(contact))invalid("contact")
+          val date=optional("date",10)
+          val local=java.time.LocalDate.now()
+          val target=if(date.isBlank())local else runCatching{java.time.LocalDate.parse(date)}.getOrNull()?:invalid("date")
+          if(target.isAfter(local)||target.isBefore(local.minusYears(2)))invalid("date")
+          PhoneAction.ReadZaloConversation(contact,target)
+        }
         "directions" -> {
           val mode=optional("mode",20)
           if(mode.isNotEmpty()&&mode !in setOf("driving","walking","bicycling","transit","two-wheeler"))invalid("mode")

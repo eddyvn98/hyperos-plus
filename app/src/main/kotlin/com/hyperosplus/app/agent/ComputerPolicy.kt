@@ -20,7 +20,7 @@ internal object ComputerPolicy{
   fun validPackage(pkg:String)=pkg.length in 3..220&&Regex("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)+").matches(pkg)
   fun catalog(ctx:android.content.Context):Map<String,String> =
     com.hyperosplus.app.ai.AppCatalog.list(ctx).associate{it.component.substringBefore('/') to it.label}
-      .filterKeys(::validPackage)
+      .filterKeys{validPackage(it)&&it!=ZaloConversationPolicy.PACKAGE}
   fun appName(ctx:android.content.Context,pkg:String)=catalog(ctx)[pkg]?:apps[pkg]?:pkg
   const val MAX_APPS=4
   const val MAX_STEPS=24

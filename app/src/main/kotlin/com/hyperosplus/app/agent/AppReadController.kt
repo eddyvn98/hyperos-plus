@@ -20,7 +20,7 @@ import java.util.UUID
 internal data class AppReadTask(
   val id:String=UUID.randomUUID().toString(),val owner:String,val instruction:String,val packages:List<String>,
   val collected:List<Pair<String,String>> = emptyList(),val next:Int=0,
-  val phase:String="paused",val status:String="Chưa chạy",val page:Int=0
+  val phase:String="paused",val status:String="Chưa chạy",val page:Int=0,val zaloTarget:ZaloReadTarget?=null
 )
 internal object AppReadSession {
   val state=MutableStateFlow<AppReadTask?>(null)
@@ -33,11 +33,13 @@ internal class AppReadController(private val service:AccessibilityService,privat
   private var generation=0L
   private var target:String?=null
   private var observed=false
+  private var internalClickUntil=0L
   private fun nm()=service.getSystemService(NotificationManager::class.java)
-  fun start(owner:String,instruction:String,packages:List<String>):Boolean{
+  fun start(owner:String,instruction:String,packages:List<String>,zaloTarget:ZaloReadTarget?=null):Boolean{
     if(AppReadSession.state.value!=null||job!=null||AgentSession.running.value||!allowed()||!Reminders.allowed(service)||
-      packages.isEmpty()||packages.size>AppReadPolicy.MAX_APPS||packages.any{!AppReadPolicy.permitted(it)})return false
-    AppReadSession.state.value=AppReadTask(owner=owner,instruction=instruction.take(1500),packages=packages.distinct())
+      packages.isEmpty()||packages.size>AppReadPolicy.MAX_APPS||packages.any{!AppReadPolicy.permitted(it)}||
+      zaloTarget!=null&&packages!=listOf(ZaloConversationPolicy.PACKAGE))return false
+    AppReadSession.state.value=AppReadTask(owner=owner,instruction=instruction.take(1500),packages=packages.distinct(),zaloTarget=zaloTarget)
     return resume()
   }
   fun resume():Boolean{
@@ -80,6 +82,20 @@ internal class AppReadController(private val service:AccessibilityService,privat
           if(!ready||service.rootInActiveWindow?.packageName?.toString()!=pkg){
             pause("Không xác minh được cửa sổ "+name+".");return@launch
           }
+          val named=current.zaloTarget
+          if(named!=null&&pkg==ZaloConversationPolicy.PACKAGE){
+            val result=ZaloConversationReader(service,{
+              ticket==generation&&allowed()&&service.rootInActiveWindow?.packageName?.toString()==pkg
+            }){ doClick ->
+              internalClickUntil=android.os.SystemClock.elapsedRealtime()+450L
+              doClick()
+            }.search(named)
+            if(ticket!=generation)return@launch
+            if(result.blocks.isEmpty()){pause(result.status);return@launch}
+            current=current.copy(collected=result.blocks,next=current.next+1,page=0,status=result.status)
+            AppReadSession.state.value=current
+            continue
+          }
           // Observe -> collect -> scroll -> observe again; never click or submit.
           val maxPages=AppReadPolicy.pages(current.instruction)
           val seen=current.collected.filter{it.first.startsWith(name+" · màn hình ")}.map{it.second}.toMutableSet()
@@ -113,7 +129,7 @@ internal class AppReadController(private val service:AccessibilityService,privat
         }
         if(ticket==generation){
           if(observed&&service.rootInActiveWindow?.packageName?.toString()!=target){pause("Bạn đã chuyển ứng dụng.");return@launch}
-          val done=current.copy(phase="review",status="Đã thu nội dung hiển thị. Xem lại trước khi gửi AI.")
+          val done=current.copy(phase="review",status=if(current.zaloTarget!=null)current.status else "Đã thu nội dung hiển thị. Xem lại trước khi gửi AI.")
           AppReadSession.state.value=done;AgentSession.running.value=false;job=null
           val alerted=com.hyperosplus.app.ai.TaskNotifications.post(service,done.id,com.hyperosplus.app.ai.TaskNotifications.Kind.APP_READ,
             com.hyperosplus.app.ai.TaskNotifications.chatIntent(service,done.owner))
@@ -132,7 +148,7 @@ internal class AppReadController(private val service:AccessibilityService,privat
     if(root!=target)pause("Đã nhường màn hình khi bạn chuyển ứng dụng.")
   }
   fun userInteraction(){
-    if(job?.isActive==true&&observed)pause("Đã tạm dừng khi bạn thao tác trên ứng dụng.")
+    if(job?.isActive==true&&observed&&android.os.SystemClock.elapsedRealtime()>internalClickUntil)pause("Đã tạm dừng khi bạn thao tác trên ứng dụng.")
   }
   fun pause(reason:String){
     val task=AppReadSession.state.value ?: return
