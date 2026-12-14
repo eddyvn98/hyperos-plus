@@ -10,7 +10,7 @@ internal enum class ComputerAction { CLICK, TYPE, SUBMIT, SCROLL_DOWN, SCROLL_UP
 internal enum class ComputerControl { NAVIGATION, SEARCH_INPUT, SEARCH_SUBMIT, SCROLL, OTHER }
 internal data class ComputerNode(val id:Int,val resource:String,val label:String,val kind:ComputerControl,
   val left:Int,val top:Int,val right:Int,val bottom:Int,val queryMatches:Boolean=false,
-  val forward:Boolean=false,val backward:Boolean=false)
+  val forward:Boolean=false,val backward:Boolean=false,val canSubmit:Boolean=true)
 internal data class ComputerDecision(val action:ComputerAction,val id:Int?=null,val note:String="")
 internal object ComputerPolicy{
   val apps=linkedMapOf(AgentPolicy.TARGET to "YouTube",AgentPolicy.MORPHE to "Morphe",
@@ -42,7 +42,7 @@ internal object ComputerPolicy{
   }
   private fun blockedControl(label:String,resource:String)=forbidden.containsMatchIn(label.lowercase(Locale.ROOT))||sensitive(resource)||
     Regex("(?i)(?:^|[^\\p{L}\\p{N}])(?:remove|erase|clear data|reset|sign out|log out|unfollow|unsubscribe|accept|agree|allow|grant|order|reserve|call|dial|reply|forward|save|edit|toggle|enable|disable|đồng ý|cho phép|chấp nhận|đăng xuất|đặt mua|đặt vé|gọi điện|trả lời|chuyển tiếp|lưu|chỉnh sửa|bật|tắt)(?:$|[^\\p{L}\\p{N}])").containsMatchIn(label)||
-    Regex("(?i)(?:^|[/_])(?:send|delete|buy|pay|purchase|subscribe|share|like|dislike|comment|upload|account|settings|download|install|edit|save|confirm)(?:$|[_/])").containsMatchIn(resource)
+    Regex("(?i)(?:^|[/_])(?:send|delete|buy|pay|purchase|subscribe|share|like|dislike|comment|upload|account|settings|download|install|edit|save|confirm|remove|reset|grant|allow|toggle|switch|call|reply|forward|order|checkout)(?:$|[_/])").containsMatchIn(resource)
   /** Allow only recognized semantic navigation/search controls. Unknown controls require human takeover. */
   fun classify(pkg:String,resource:String,label:String,editable:Boolean,clickable:Boolean,
     scrollable:Boolean,forward:Boolean,backward:Boolean,scoped:Boolean=false):ComputerControl{
@@ -55,8 +55,8 @@ internal object ComputerPolicy{
       if(editable)return if(search)ComputerControl.SEARCH_INPUT else ComputerControl.OTHER
       if(clickable&&search&&Regex("(?i)(submit_search|search_submit|search_go|ime_action_search)").containsMatchIn(semantic))
         return ComputerControl.SEARCH_SUBMIT
-      if(clickable&&label.isNotBlank()&&!sensitive(label))return ComputerControl.NAVIGATION
       if(scrollable&&(forward||backward))return ComputerControl.SCROLL
+      if(clickable&&label.isNotBlank()&&!sensitive(label))return ComputerControl.NAVIGATION
       return ComputerControl.OTHER
     }
     val id=AgentPolicy.resourceId(resource,pkg)
@@ -94,7 +94,7 @@ internal object ComputerPolicy{
       ComputerAction.CLICK->node?.kind==ComputerControl.NAVIGATION
       ComputerAction.TYPE->query.isNotEmpty()&&node?.kind==ComputerControl.SEARCH_INPUT&&!node.queryMatches
       ComputerAction.SUBMIT->query.isNotEmpty()&&node!=null&&
-        (node.kind==ComputerControl.SEARCH_SUBMIT||(node.kind==ComputerControl.SEARCH_INPUT&&node.queryMatches))&&
+        (node.kind==ComputerControl.SEARCH_SUBMIT||(node.kind==ComputerControl.SEARCH_INPUT&&node.queryMatches&&node.canSubmit))&&
         nodes.count{it.kind==ComputerControl.SEARCH_INPUT&&it.queryMatches}==1
       ComputerAction.SCROLL_DOWN->node?.kind==ComputerControl.SCROLL&&node.forward
       ComputerAction.SCROLL_UP->node?.kind==ComputerControl.SCROLL&&node.backward
