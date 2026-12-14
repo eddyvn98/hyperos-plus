@@ -1522,7 +1522,6 @@ class AssistantActivity : ComponentActivity() {
         "needs_name","Cần tên do người dùng cung cấp. Chưa tra danh bạ.",true))
       return
     }
-    closeKeyboard()
     val pending=ContactDialUi(approval.id,action.name)
     contactDial=pending
     if(hasContactPermission())lookupContactDial(pending)
