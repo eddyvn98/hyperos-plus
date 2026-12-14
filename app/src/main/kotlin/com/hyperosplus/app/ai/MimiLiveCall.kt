@@ -270,6 +270,12 @@ internal object MimiLiveCall{
         val work=linkedMapOf<String,MimiCallWork>()
         val pendingSpeech=ArrayDeque<Pair<String,String>>()
         var lastSpokenAt=0L
+        val progressPrefs=context.getSharedPreferences("agent_web_prefs",Context.MODE_PRIVATE)
+        val cloudCache=linkedMapOf<String,ByteArray>()
+        var cloudUnavailable=false
+        var cloudJob:Job?=null
+        var cloudGeneration=0L
+        fun cancelCloud(){cloudGeneration++;cloudJob?.cancel();cloudJob=null}
         fun publishItems(){
           while(work.size>12){val key=work.values.firstOrNull{it.finished}?.id?:break;work.remove(key)}
           onWorkItems(work.values.toList())
@@ -294,12 +300,34 @@ internal object MimiLiveCall{
           val now=android.os.SystemClock.elapsedRealtime()
           if(userSpeaking||waitingUserResponse||activeResponse.isNotBlank()||continuationPending||
             queuedSound.get()>0||now-lastPcmWrite.get()<400||now-lastSpokenAt<2500||progressSpeech.speaking())return
+          val useCloud=progressPrefs.getBoolean("call_omni_progress",false)&&!cloudUnavailable
+          if(!useCloud&&cloudJob!=null)cancelCloud()
+          if(cloudJob!=null)return
+          if(useCloud){
+            val cached=cloudCache[message]
+            if(cached!=null){
+              queuedSound.incrementAndGet()
+              if(sound.trySend(playback.generation() to cached).isSuccess){pendingSpeech.removeFirst();lastSpokenAt=now}
+              else queuedSound.decrementAndGet()
+              return
+            }
+            if(cloudCache.size<16){
+              val (callId,phrase)=pendingSpeech.removeFirst()
+              val generation=++cloudGeneration
+              cloudJob=launch{
+                val pcm=try{MimiOmniProgressSpeech.synthesize(config,phrase,control.voice)}catch(e:CancellationException){throw e}catch(_:Exception){null}
+                events.send(JSONObject().put("type","mimi.progress.audio").put("generation",generation)
+                  .put("call_id",callId).put("phrase",phrase).put("pcm",pcm?:JSONObject.NULL))
+              }
+              return
+            }
+          }
           if(progressSpeech.say(message,control.playbackSpeed.get())){pendingSpeech.removeFirst();lastSpokenAt=now}
         }
         val tickJob=launch{while(isActive){delay(350);events.send(JSONObject().put("type","mimi.tick"))}}
         fun flushResults(){
           if(userSpeaking||waitingUserResponse||activeResponse.isNotBlank()||continuationPending||continuationTimedOut||results.isEmpty()||queuedSound.get()>0||android.os.SystemClock.elapsedRealtime()-lastPcmWrite.get()<350)return
-          progressSpeech.stop();pendingSpeech.clear()
+          progressSpeech.stop();cancelCloud();pendingSpeech.clear()
           while(results.isNotEmpty()){
             val (callId,result)=results.removeFirst()
             if(!ws.send(MimiCallAgent.output(callId,result).toString()))throw AiFailure("Không chuyển được kết quả agent vào cuộc gọi.")
@@ -357,7 +385,7 @@ internal object MimiLiveCall{
               "conversation.item.input_audio_transcription.failed"->{waitingUserResponse=false;onStatus("Chưa nhận dạng được câu nói. Bạn thử nói lại.");flushResults()}
               "input_audio_buffer.committed"->{val item=event.optString("item_id");if(item.isNotBlank()&&item !in committedUsers){committedUsers.addLast(item);if(committedUsers.size>100)committedUsers.removeFirst()}}
               "input_audio_buffer.speech_started"->{
-                userSpeaking=true;waitingUserResponse=false;progressSpeech.stop()
+                userSpeaking=true;waitingUserResponse=false;progressSpeech.stop();cancelCloud()
                 if(activeResponse.isNotBlank())interrupted.add(activeResponse)
                 playback.interrupt()
                 onFinalUser("");onUser("")
@@ -374,7 +402,7 @@ internal object MimiLiveCall{
                 }
               }
               "response.created"->{
-                progressSpeech.stop();waitingUserResponse=false
+                progressSpeech.stop();cancelCloud();waitingUserResponse=false
                 activeResponse=event.optJSONObject("response")?.optString("id").orEmpty()
                 if(activeResponse.isNotBlank()){
                   if(continuationPending||continuationTimedOut&&committedUsers.isEmpty()){toolResponses.add(activeResponse);continuationPending=false;continuationTimedOut=false}
@@ -399,6 +427,17 @@ internal object MimiLiveCall{
                   onWorkStatus("Chưa nhận được giọng đọc kết quả; xem nội dung trong chat.")
                 }
                 flushResults();speakIfIdle()
+              }
+              "mimi.progress.audio"->{
+                if(event.optLong("generation")!=cloudGeneration)continue
+                cloudJob=null
+                val phrase=event.optString("phrase")
+                val audio=event.opt("pcm") as? ByteArray
+                if(audio!=null)cloudCache[phrase]=audio else cloudUnavailable=true
+                if(event.optString("call_id") in runningTools&&!userSpeaking&&!waitingUserResponse&&activeResponse.isBlank()&&!continuationPending&&results.isEmpty()){
+                  pendingSpeech.addFirst(event.optString("call_id") to phrase)
+                  speakIfIdle()
+                }
               }
               "mimi.agent.result"->{
                 val callId=event.optString("call_id");runningTools.remove(callId);activeQuestions.remove(callId)
@@ -444,7 +483,7 @@ internal object MimiLiveCall{
         }
         try{sendJob.join();onStatus("Đã kết thúc")}
         finally{
-          tickJob.cancel();toolJobs.forEach{it.cancel()};control.stop();ws.cancel();events.cancel();sound.cancel();pcm.cancel()
+          tickJob.cancel();cancelCloud();toolJobs.forEach{it.cancel()};control.stop();ws.cancel();events.cancel();sound.cancel();pcm.cancel()
           receive.cancel();playJob.cancel();routeJob.cancel();input.cancel();failJob.cancel();audioWatch.cancel()
         }
       }finally{

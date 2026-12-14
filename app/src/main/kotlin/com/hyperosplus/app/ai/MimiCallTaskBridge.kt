@@ -19,7 +19,9 @@ internal class MimiCallTaskBridge(private val context:Context,private val config
 
     val owner=ContinuousTimeline.owner()
     val active=AgentBackground.runs.values.map{it.owner to it.user.ifBlank{it.pending.firstOrNull()?.user.orEmpty()}}
-    val parent=ContinuousTimeline.parent(question,active)
+    val recent=withContext(Dispatchers.IO){store.timelineMessagesPage(limit=40)}.asReversed().filter{it.assistant&&it.row.complete&&!ContinuousTimeline.isEvent(it.row.owner)}.take(12).map{it.row.owner to it.row.user}
+    val candidates=(active+recent).distinctBy{it.first}
+    val parent=ContinuousTimeline.parent(question,active)?:ContinuousTimeline.parent(question,candidates)
     val target=parent?.let{AgentBackground.runs[it]}
     val targetRequest=target?.current?:target?.pending?.firstOrNull()
     val steer=targetRequest!=null&&UnifiedRouting.route(targetRequest)==AgentRoute.GRAPH&&ContinuousTimeline.isSteering(question)
