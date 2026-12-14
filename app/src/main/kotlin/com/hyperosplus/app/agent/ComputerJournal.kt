@@ -19,7 +19,7 @@ internal data class ComputerTask(
   val id:String=UUID.randomUUID().toString(),val owner:String,val goal:String,val packages:List<String>,
   val query:String,val vision:Boolean,val model:String,val endpoint:String,val visionModel:String="",
   val index:Int=0,val steps:Int=0,val pending:String="",val log:List<String> = emptyList(),
-  val phase:String="paused",val status:String="Chưa chạy",val result:String=""
+  val phase:String="paused",val status:String="Chưa chạy",val result:String="",val scoped:Boolean=false
 )
 internal object ComputerSession{
   val state=MutableStateFlow<ComputerTask?>(null)
@@ -62,16 +62,17 @@ internal object ComputerJournal{
     .put("goal",t.goal).put("packages",JSONArray(t.packages)).put("query",t.query).put("vision",t.vision)
     .put("model",t.model).put("endpoint",t.endpoint).put("visionModel",t.visionModel).put("index",t.index).put("steps",t.steps)
     .put("pending",t.pending).put("log",JSONArray(t.log.takeLast(ComputerPolicy.MAX_STEPS+4)))
-    .put("phase",t.phase).toString().toByteArray(Charsets.UTF_8).also{require(it.size<=LIMIT)}
+    .put("phase",t.phase).put("scoped",t.scoped).toString().toByteArray(Charsets.UTF_8).also{require(it.size<=LIMIT)}
   internal fun decode(bytes:ByteArray):ComputerTask{
     require(bytes.size<=LIMIT)
     val o=JSONObject(bytes.toString(Charsets.UTF_8));require(o.getInt("version")==1)
     val p=o.getJSONArray("packages");require(p.length() in 1..ComputerPolicy.MAX_APPS)
-    val packages=List(p.length()){p.getString(it)};require(packages.distinct().size==packages.size&&packages.all{it in ComputerPolicy.apps})
+    val scoped=o.optBoolean("scoped",false)
+    val packages=List(p.length()){p.getString(it)};require(packages.distinct().size==packages.size&&packages.all{if(scoped)ComputerPolicy.validPackage(it) else it in ComputerPolicy.apps})
     val logs=o.getJSONArray("log");require(logs.length()<=ComputerPolicy.MAX_STEPS+4)
     val t=ComputerTask(o.getString("id"),o.getString("owner"),o.getString("goal"),packages,o.getString("query"),o.getBoolean("vision"),
       o.getString("model"),o.getString("endpoint"),o.optString("visionModel",""),o.getInt("index"),o.getInt("steps"),o.getString("pending"),
-      List(logs.length()){logs.getString(it).take(180)},o.getString("phase"))
+      List(logs.length()){logs.getString(it).take(180)},o.getString("phase"),scoped=scoped)
     require(UUID.fromString(t.id).toString()==t.id&&t.owner.length in 1..100&&ComputerPolicy.validGoal(t.goal)&&ComputerPolicy.validQuery(t.query))
     require(t.index in packages.indices&&t.steps in 0..ComputerPolicy.MAX_STEPS&&t.pending.length<=180&&t.phase in setOf("paused","running","done"))
     require(com.hyperosplus.app.ai.AiPolicy.validModel(t.model)&&com.hyperosplus.app.ai.AiPolicy.endpoint(t.endpoint)!=null)
