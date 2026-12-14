@@ -1,0 +1,100 @@
+package com.hyperosplus.app.ai
+
+import android.graphics.BitmapFactory
+import android.media.MediaPlayer
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
+
+@Composable internal fun MimiMediaTile(info:MimiMediaInfo,store:AgentWebHistoryStore,onOpen:()->Unit){
+  val thumb by produceState<android.graphics.Bitmap?>(null,info){
+    if(info.kind=="image")value=try{withContext(Dispatchers.IO){val bytes=store.mediaBytes(info);BitmapFactory.decodeByteArray(bytes,0,bytes.size,BitmapFactory.Options().apply{inSampleSize=4})}}catch(e:CancellationException){throw e}catch(_:Exception){null}
+  }
+  Surface(shape=MaterialTheme.shapes.medium,color=MaterialTheme.colorScheme.surfaceVariant,modifier=Modifier.fillMaxWidth()){
+    Column(Modifier.padding(8.dp)){
+      thumb?.let{Image(it.asImageBitmap(),info.name,Modifier.fillMaxWidth().heightIn(max=160.dp),contentScale=ContentScale.Fit)}
+      TextButton(onClick=onOpen,modifier=Modifier.fillMaxWidth()){Text(info.name+" · "+(info.size/1024).coerceAtLeast(1)+" KB")}
+    }
+  }
+}
+
+@Composable internal fun MimiMediaDialog(info:MimiMediaInfo,store:AgentWebHistoryStore,onClose:()->Unit,onSave:()->Unit,onReuse:()->Unit){
+  val bytes by produceState<ByteArray?>(null,info){value=try{withContext(Dispatchers.IO){store.mediaBytes(info)}}catch(e:CancellationException){throw e}catch(_:Exception){null}}
+  AlertDialog(onDismissRequest=onClose,title={Text(info.name)},text={
+    Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState())){
+      val data=bytes
+      if(data==null)Text("Đang tải hoặc tệp không còn khả dụng.")
+      else when(info.kind){
+        "image"->{val image=remember(data){BitmapFactory.decodeByteArray(data,0,data.size)?.asImageBitmap()};image?.let{Image(it,info.name,Modifier.fillMaxWidth(),contentScale=ContentScale.Fit)}}
+        "voice"->MimiVoicePlayer(data)
+        else->Text(data.toString(Charsets.UTF_8))
+      }
+    }
+  },confirmButton={TextButton(enabled=bytes!=null,onClick=onSave){Text("Lưu tệp")}},dismissButton={Row{TextButton(enabled=bytes!=null,onClick=onReuse){Text("Dùng lại")};TextButton(onClick=onClose){Text("Đóng")}}})
+}
+
+@Composable private fun MimiVoicePlayer(bytes:ByteArray){
+  val context=LocalContext.current
+  var player by remember(bytes){mutableStateOf<MediaPlayer?>(null)}
+  var playing by remember(bytes){mutableStateOf(false)}
+  var length by remember(bytes){mutableStateOf(0)}
+  var position by remember(bytes){mutableStateOf(0)}
+  var speed by remember(bytes){mutableStateOf(1f)}
+  var error by remember(bytes){mutableStateOf(false)}
+  DisposableEffect(bytes){
+    var file:java.io.File?=null
+    var local:MediaPlayer?=null
+    try{
+      val temp=java.io.File.createTempFile("mimi_voice_",".wav",context.cacheDir);file=temp;temp.writeBytes(bytes)
+      val mp=MediaPlayer();local=mp;mp.setDataSource(temp.absolutePath)
+      mp.setOnPreparedListener{length=it.duration;player=it}
+      mp.setOnCompletionListener{playing=false;position=0;it.seekTo(0)}
+      mp.setOnErrorListener{_,_,_->error=true;playing=false;true}
+      mp.prepareAsync()
+    }catch(_:Exception){error=true}
+    onDispose{runCatching{local?.release()};file?.delete()}
+  }
+  LaunchedEffect(player,playing){while(playing){position=runCatching{player?.currentPosition?:0}.getOrDefault(0);delay(100)}}
+  val peaks=remember(bytes){List(48){i->
+    val count=((bytes.size-44)/2).coerceAtLeast(0)
+    var peak=0
+    for(s in (i*count/48 until (i+1)*count/48).step(8)){val j=44+s*2;if(j+1<bytes.size){val value=((bytes[j].toInt() and 255) or (bytes[j+1].toInt() shl 8)).toShort().toInt();peak=maxOf(peak,kotlin.math.abs(value))}}
+    (peak/32768f).coerceIn(.04f,1f)
+  }}
+  val color=MaterialTheme.colorScheme.primary
+  Canvas(Modifier.fillMaxWidth().height(42.dp)){peaks.forEachIndexed{i,p->val x=(i+.5f)*size.width/peaks.size;val h=p*size.height*.46f;drawLine(color,Offset(x,size.height/2-h),Offset(x,size.height/2+h),strokeWidth=3.dp.toPx())}}
+  Slider(value=position.toFloat().coerceIn(0f,length.coerceAtLeast(1).toFloat()),onValueChange={position=it.toInt();runCatching{player?.seekTo(position)}},valueRange=0f..length.coerceAtLeast(1).toFloat(),enabled=player!=null)
+  Row(verticalAlignment=Alignment.CenterVertically){
+    TextButton(enabled=player!=null&&!error,onClick={runCatching{val p=player?:return@runCatching;if(playing)p.pause()else{p.playbackParams=p.playbackParams.setSpeed(speed);p.start()};playing=!playing}.onFailure{error=true}}){Text(if(playing)"Tạm dừng"else "Phát")}
+    Text((position/1000).toString()+" / "+(length/1000)+" giây",Modifier.weight(1f))
+    TextButton(onClick={speed=when(speed){1f->1.5f;1.5f->2f;else->1f};if(playing)runCatching{player?.let{it.playbackParams=it.playbackParams.setSpeed(speed)}}}){Text(speed.toString()+"×")}
+  }
+  if(error)Text("Không phát được bản ghi.",color=MaterialTheme.colorScheme.error)
+}
+
+@Composable internal fun MimiLibraryDialog(store:AgentWebHistoryStore,revision:Long,onClose:()->Unit,onOpen:(MimiMediaInfo)->Unit,onJump:(MimiMediaInfo)->Unit){
+  val media by produceState(emptyList<MimiMediaInfo>(),revision){value=try{withContext(Dispatchers.IO){store.mediaInfo(limit=500)}}catch(e:CancellationException){throw e}catch(_:Exception){emptyList()}}
+  var filter by remember{mutableStateOf("")}
+  AlertDialog(onDismissRequest=onClose,title={Text("Ảnh, tệp và âm thanh")},text={Column{
+    Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){listOf("" to "Tất cả","image" to "Ảnh","text" to "Tệp","voice" to "Thoại").forEach{(id,label)->FilterChip(selected=filter==id,onClick={filter=id},label={Text(label)})}}
+    LazyColumn(Modifier.heightIn(max=420.dp)){items(media.filter{filter.isEmpty()||it.kind==filter},key={it.owner+":"+it.position+":"+it.kind}){info->MimiMediaTile(info,store,onOpen={onOpen(info)});TextButton(onClick={onJump(info)}){Text("Mở tin nhắn")}}}
+    if(media.isEmpty())Text("Chưa có tệp đã lưu.")
+  }},confirmButton={TextButton(onClick=onClose){Text("Đóng")}})
+}

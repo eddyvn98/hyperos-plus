@@ -154,6 +154,9 @@ class AssistantActivity : ComponentActivity() {
   private var windowAnchor by mutableStateOf<MimiMessageRef?>(null)
   private var pinnedOnly by mutableStateOf(false)
   private var hiddenOpen by mutableStateOf(false)
+  private var libraryOpen by mutableStateOf(false)
+  private var mediaPreview by mutableStateOf<MimiMediaInfo?>(null)
+  private var draftVoice by mutableStateOf<ByteArray?>(null)
   private var hiddenConfirm by mutableStateOf<List<MimiMessageRef>>(emptyList())
   private var jumpTarget by mutableStateOf<MimiMessageRef?>(null)
   private var jumpRequest by mutableStateOf(0)
@@ -491,7 +494,7 @@ class AssistantActivity : ComponentActivity() {
 
   private fun restoreAgentWeb(conversation: AgentWebConversation) {
     clearAttachment()
-    audio=null;voiceConsent=false;mascotState=MascotState.IDLE
+    audio=null;draftVoice=null;voiceConsent=false;mascotState=MascotState.IDLE
     page = Page.MAIN
     activeConversationId = conversation.id
     visibleTurns=40;lastSavedSession=conversation;sessionDigest=conversation.digest
@@ -866,7 +869,12 @@ class AssistantActivity : ComponentActivity() {
     if (combined.length > AiPolicy.MAX_TEXT) { status = "Rút ngắn văn bản trước khi gửi."; return }
     if(currentMode==Mode.CHAT&&!replaceTextAllowed){
       val label="[Đính kèm] "+user.ifBlank{if(attachment!=null)"Phân tích ảnh" else "Tóm tắt văn bản"}
-      if(submitBackground(QueuedChat(java.util.UUID.randomUUID().toString(),label,cfg,false,input=combined,image=attachment)))clearAttachment()
+      val media=buildList{
+        attachment?.let{add(MimiMedia("image",if(pdfUri!=null)"Trang PDF.jpg"else "Ảnh.jpg","image/jpeg",it))}
+        if(selectedText.isNotBlank())add(MimiMedia("text","Văn bản trích xuất.txt","text/plain",selectedText.toByteArray(Charsets.UTF_8)))
+        draftVoice?.let{add(MimiMedia("voice","Tin nhắn thoại.wav","audio/wav",it))}
+      }
+      if(submitBackground(QueuedChat(java.util.UUID.randomUUID().toString(),label,cfg,false,input=combined,image=attachment,media=media))){clearAttachment();draftVoice=null}
       return
     }
     pendingPlan = emptyList()
@@ -970,7 +978,8 @@ class AssistantActivity : ComponentActivity() {
   }
   private fun enqueueChat(user:String,cfg:AiConfig){
     val selected=UnifiedRouting.config(cfg,user,autoFastModel)
-    submitBackground(QueuedChat(java.util.UUID.randomUUID().toString(),user,selected,webEnabled))
+    val voice=draftVoice?.let{listOf(MimiMedia("voice","Tin nhắn thoại.wav","audio/wav",it))}.orEmpty()
+    if(submitBackground(QueuedChat(java.util.UUID.randomUUID().toString(),user,selected,webEnabled,media=voice)))draftVoice=null
   }
   private fun submitBackground(request:QueuedChat,consumeDraft:Boolean=true):Boolean{
     if(!agentWebHistoryReady||historyChanging||recording||captureRunning||capturePending)return false
@@ -1041,8 +1050,8 @@ class AssistantActivity : ComponentActivity() {
       val reply = DashScopeClient.transcribe(cfg, clip)
       prompt = listOf(prompt.trim(),reply.text.trim()).filter{it.isNotBlank()}.joinToString(" ").take(AiPolicy.MAX_TEXT)
       tokens = reply.tokens
-      audio = null
-      status = "Đã nhận dạng. Kiểm tra văn bản trước khi gửi yêu cầu AI."
+      draftVoice=clip;audio = null
+      status = "Đã nhận dạng. Bản ghi sẽ đi kèm khi gửi; có thể bỏ bản ghi."
     }
   }
 
@@ -1146,6 +1155,24 @@ class AssistantActivity : ComponentActivity() {
     timelineSearching=false;timelineQuery="";pinnedOnly=false
     historicalWindow=true;windowAnchor=ref;timelineMessages=emptyList();timelineCursor=null;timelineHasMore=true
     jumpTarget=ref;jumpRequest++;timelineEpoch++
+  }
+  private var pendingMediaExport:MimiMediaInfo?=null
+  private val mediaExport=registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")){uri->
+    val info=pendingMediaExport;pendingMediaExport=null
+    if(uri!=null&&info!=null)lifecycleScope.launch{
+      status=try{withContext(Dispatchers.IO){val bytes=agentWebStore.mediaBytes(info);contentResolver.openOutputStream(uri)?.use{it.write(bytes)}?:error("output")};"Đã lưu tệp."}catch(e:CancellationException){throw e}catch(_:Exception){"Không lưu được tệp."}
+    }
+  }
+  private fun reuseMedia(info:MimiMediaInfo){
+    if(busy||recording||historyChanging){status="Đang có thao tác trên thiết bị.";return}
+    lifecycleScope.launch{
+      try{
+        val bytes=withContext(Dispatchers.IO){agentWebStore.mediaBytes(info)}
+        if(info.kind=="voice"){draftVoice=bytes;status="Đã chọn bản ghi. Nhập nội dung rồi gửi."}
+        else{clearAttachment();attachmentLabel=info.name;if(info.kind=="image")image=bytes else source=bytes.toString(Charsets.UTF_8)}
+        mediaPreview=null;libraryOpen=false
+      }catch(e:CancellationException){throw e}catch(_:Exception){status="Không đọc được tệp."}
+    }
   }
   private fun shareMessage(text:String){
     try{startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,text),"Chia sẻ tin nhắn"))}
@@ -1471,7 +1498,7 @@ class AssistantActivity : ComponentActivity() {
           title = "Mimi",
           enabled = agentWebHistoryReady,
           onMenu = { closeKeyboard(); drawerScope.launch { drawerState.open() } },
-          onSearch={timelineSearching=!timelineSearching;if(!timelineSearching){timelineQuery="";pinnedOnly=false;resetTimelineWindow()}})
+          onSearch={timelineSearching=!timelineSearching;if(!timelineSearching){timelineQuery="";pinnedOnly=false;resetTimelineWindow()}},onLibrary={libraryOpen=true})
         else if (page == Page.SETTINGS) AgentSettingsTopBar(settingsSection.title) { backFromPage() }
         else AgentSettingsTopBar(when(page){Page.ARTIFACTS->"Tệp Mimi";Page.EXTENSIONS->"MCP và kỹ năng";else->"Tác vụ"}) { backFromPage() }
       },
@@ -1482,6 +1509,7 @@ class AssistantActivity : ComponentActivity() {
           micEnabled = (enabled || recording) && skillEnabled(Mode.VOICE), busy = false,
           queueAllowed=true,toolsEnabled=enabled,queued=0,minimal=true,
           replyQuote=replyQuote,onCancelReply=::clearReply,onJumpReply={jumpTarget=replyQuote?.ref;jumpRequest++},focusRequest=focusRequest,
+          voiceReady=draftVoice!=null,onRemoveVoice={draftVoice=null},
           recording=recording, attachment=attachmentLabel, attachmentReady=image!=null||source.isNotBlank()||includedDocs.isNotEmpty(),
           onAttachmentPreview={attachmentPreview=true},onRemoveAttachment=::clearAttachment,
           status = status, tokens = null,
@@ -1558,7 +1586,7 @@ class AssistantActivity : ComponentActivity() {
             },onStop={AgentBackground.stop(it)},onActivity={page=Page.AUTOMATION},onRetrySave={AgentBackground.retryUnsaved()},
             onShare=::shareMessage,onReuse={reuseMessage=it},onDelete={deleteMessage=it},
             durableKeys=storedKeys,durableRevision=durableTimelineChanges,jumpTarget=jumpTarget,jumpRequest=jumpRequest,
-            historicalWindow=historicalWindow||pinnedOnly||timelineQuery.isNotBlank(),onLatest={timelineSearching=false;timelineQuery="";pinnedOnly=false;resetTimelineWindow()},onJumpHistory=::openMessageHistory,onHide={hiddenConfirm=it})
+            historicalWindow=historicalWindow||pinnedOnly||timelineQuery.isNotBlank(),onLatest={timelineSearching=false;timelineQuery="";pinnedOnly=false;resetTimelineWindow()},onJumpHistory=::openMessageHistory,onHide={hiddenConfirm=it},onMedia={mediaPreview=it})
           // Only required device approval and exclusive local operations remain outside the timeline.
           if(advancedComputer?.phase=="running"||readTask?.phase in setOf("running","paused","review")||agentRunning||mediaTask?.phase=="running"||pendingPlan.isNotEmpty()||replaceTextAllowed&&answer.isNotBlank()){
             Column(Modifier.fillMaxWidth().heightIn(max=220.dp).verticalScroll(rememberScrollState()).padding(horizontal=12.dp)){
@@ -1878,6 +1906,8 @@ class AssistantActivity : ComponentActivity() {
       }
     }
     }
+    if(libraryOpen)MimiLibraryDialog(agentWebStore,durableTimelineChanges,onClose={libraryOpen=false},onOpen={mediaPreview=it},onJump={libraryOpen=false;openMessageHistory(MimiMessageRef(it.owner,it.position,false))})
+    mediaPreview?.let{info->MimiMediaDialog(info,agentWebStore,onClose={mediaPreview=null},onSave={pendingMediaExport=info;mediaExport.launch(info.name)},onReuse={reuseMedia(info)})}
     if(hiddenOpen)MimiHiddenDialog(agentWebStore,durableTimelineChanges,onClose={hiddenOpen=false})
     if(hiddenConfirm.isNotEmpty())AlertDialog(onDismissRequest={hiddenConfirm=emptyList()},title={Text("Ẩn tin nhắn?")},text={Text("Chỉ ẩn khỏi giao diện. Nội dung vẫn nằm trong lịch sử và bộ nhớ AI. Có thể hiện lại trong Tìm kiếm > Tin đã ẩn.")},confirmButton={TextButton(onClick={val refs=hiddenConfirm;hiddenConfirm=emptyList();lifecycleScope.launch{try{withContext(Dispatchers.IO){agentWebStore.setMessageFlags(refs,hidden=true)}}catch(e:CancellationException){throw e}catch(_:Exception){status="Không ẩn được tin nhắn."}}}){Text("Ẩn")}},dismissButton={TextButton(onClick={hiddenConfirm=emptyList()}){Text("Hủy")}})
     if(voiceConsent&&audio!=null)AlertDialog(onDismissRequest={voiceConsent=false;audio=null},title={Text("Chuyển giọng nói thành văn bản?")},

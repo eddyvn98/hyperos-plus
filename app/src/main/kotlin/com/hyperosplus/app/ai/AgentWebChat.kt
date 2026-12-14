@@ -40,7 +40,7 @@ import androidx.compose.ui.unit.sp
 
 @Composable
 internal fun AgentWebTopBar(
-  title: String, enabled: Boolean, onMenu: () -> Unit,onSearch:(()->Unit)?=null,
+  title: String, enabled: Boolean, onMenu: () -> Unit,onSearch:(()->Unit)?=null,onLibrary:(()->Unit)?=null,
 ) {
   Surface(color = MaterialTheme.colorScheme.background) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
@@ -51,6 +51,7 @@ internal fun AgentWebTopBar(
       if (title != "New chat") Text(title, Modifier.weight(1f), maxLines = 1,
         overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, style = MaterialTheme.typography.titleMedium)
       else Spacer(Modifier.weight(1f))
+      onLibrary?.let{IconButton(onClick=it){Icon(Icons.Default.AttachFile,"Ảnh, tệp và âm thanh")}}
       if(onSearch!=null)IconButton(onClick=onSearch){Icon(Icons.Default.Search,"Tìm tin nhắn")}else Spacer(Modifier.size(48.dp))
     }
   }
@@ -157,7 +158,7 @@ internal fun AgentWebComposer(
   onTools: () -> Unit, onMic: () -> Unit, onSend: () -> Unit, onStop: () -> Unit,
   recording:Boolean=false,attachment:String="",attachmentReady:Boolean=false,onAttachmentPreview:()->Unit={},onRemoveAttachment:()->Unit={},
   queueAllowed:Boolean=false,toolsEnabled:Boolean=enabled,queued:Int=0,minimal:Boolean=false,
-  replyQuote:MimiMessageQuote?=null,onCancelReply:()->Unit={},onJumpReply:()->Unit={},focusRequest:Int=0,
+  replyQuote:MimiMessageQuote?=null,onCancelReply:()->Unit={},onJumpReply:()->Unit={},focusRequest:Int=0,voiceReady:Boolean=false,onRemoveVoice:()->Unit={},
 ) {
   val focus = LocalFocusManager.current
   val keyboard = LocalSoftwareKeyboardController.current
@@ -184,6 +185,7 @@ internal fun AgentWebComposer(
             }
             IconButton(onClick=onCancelReply){Icon(Icons.Default.Close,"Bỏ trả lời")}
           }}
+          if(voiceReady)Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Text("Bản ghi âm sẽ gửi kèm",Modifier.weight(1f).padding(start=8.dp),style=MaterialTheme.typography.labelMedium);IconButton(onClick=onRemoveVoice){Icon(Icons.Default.Close,"Bỏ bản ghi âm")}}
           if(attachment.isNotBlank()) Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
             TextButton(enabled=enabled,onClick=onAttachmentPreview,modifier=Modifier.weight(1f)){Icon(Icons.Default.AttachFile,null);Text(attachment,maxLines=1,overflow=TextOverflow.Ellipsis)}
             IconButton(enabled=enabled,onClick=onRemoveAttachment){Icon(Icons.Default.Close,"Bỏ đính kèm")}

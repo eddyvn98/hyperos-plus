@@ -146,6 +146,7 @@ internal object AgentBackground {
     val gate=foreground(app!!)?:return false
     val run=old?:ConversationRun(initial.id,initial).also{runs[initial.id]=it}
     run.pending.addLast(request);run.draft=initial.draft
+    if(old==null){run.pendingMedia=request.media;run.mediaPosition=run.history.size}
     if(run.parentOwner==null){run.parentOwner=request.parentOwner;run.steer=request.steer;run.replyRef=request.replyRef}
     publish(run)
     if(old!=null){scope.launch{try{persist(run)}catch(_:Exception){run.status="Chưa lưu được yêu cầu chờ.";publish(run)}};return true}
@@ -162,8 +163,9 @@ internal object AgentBackground {
       listOfNotNull(run.current?.let{TaskCheckpoint.of(run.owner,it,"running")})
     val finished=run.finishedRequestId
     val items=withContext(Dispatchers.IO){
-      db.saveRuntime(snap,previous!=null&&previous.turns===snap.turns&&previous.digest==snap.digest,tasks,finished,run.parentOwner,run.steer,run.deliveredInputs,run.activityPosition,run.events,run.replyRef)
+      db.saveRuntime(snap,previous!=null&&previous.turns===snap.turns&&previous.digest==snap.digest,tasks,finished,run.parentOwner,run.steer,run.deliveredInputs,run.activityPosition,run.events,run.replyRef,run.pendingMedia,run.mediaPosition)
     }
+    run.pendingMedia=emptyList()
     run.finishedRequestId=null
     if(finished!=null)run.deliveredInputs=emptyList()
     run.interrupted=emptyList()

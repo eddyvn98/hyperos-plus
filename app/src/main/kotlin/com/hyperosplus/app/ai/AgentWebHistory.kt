@@ -89,7 +89,7 @@ internal class AgentWebHistoryStore(context: Context) {
     val timelineChanges=kotlinx.coroutines.flow.MutableStateFlow(0L)
     val timelineInvalidations=kotlinx.coroutines.flow.MutableStateFlow(0L)
   }
-  private class Database(ctx:Context):SQLiteOpenHelper(ctx,"agent_sessions.db",null,13){
+  private class Database(ctx:Context):SQLiteOpenHelper(ctx,"agent_sessions.db",null,14){
     override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
     override fun onCreate(db:SQLiteDatabase){
       db.execSQL("CREATE TABLE sessions(id TEXT PRIMARY KEY,title TEXT NOT NULL,locked INTEGER NOT NULL,pinned INTEGER NOT NULL,updated INTEGER NOT NULL,draft TEXT NOT NULL,active_user TEXT NOT NULL,active_answer TEXT NOT NULL,digest_through INTEGER NOT NULL,digest_text TEXT NOT NULL,queued_text TEXT NOT NULL DEFAULT '[]')")
@@ -151,6 +151,8 @@ internal class AgentWebHistoryStore(context: Context) {
     private fun createMessageExtras(db:SQLiteDatabase){
       db.execSQL("CREATE TABLE IF NOT EXISTS message_flags(owner TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,pos INTEGER NOT NULL,role INTEGER NOT NULL,pinned INTEGER NOT NULL DEFAULT 0,reaction TEXT NOT NULL DEFAULT '',hidden INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(owner,pos,role))")
       db.execSQL("CREATE INDEX IF NOT EXISTS message_flags_pinned ON message_flags(pinned,hidden)")
+      db.execSQL("CREATE TABLE IF NOT EXISTS message_media(owner TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,pos INTEGER NOT NULL,kind TEXT NOT NULL,name TEXT NOT NULL,mime TEXT NOT NULL,size INTEGER NOT NULL,PRIMARY KEY(owner,pos,kind))")
+      db.execSQL("CREATE TABLE IF NOT EXISTS message_media_chunks(owner TEXT NOT NULL,pos INTEGER NOT NULL,kind TEXT NOT NULL,part INTEGER NOT NULL,data BLOB NOT NULL,PRIMARY KEY(owner,pos,kind,part),FOREIGN KEY(owner,pos,kind) REFERENCES message_media(owner,pos,kind) ON DELETE CASCADE)")
     }
     private fun createSemantic(db:SQLiteDatabase){
       db.execSQL("CREATE TABLE semantic_recall(session_id TEXT NOT NULL,position INTEGER NOT NULL,namespace TEXT NOT NULL,fingerprint TEXT NOT NULL,vector TEXT NOT NULL,PRIMARY KEY(session_id,position,namespace),FOREIGN KEY(session_id,position) REFERENCES turns(session_id,position) ON DELETE CASCADE)")
@@ -162,7 +164,7 @@ internal class AgentWebHistoryStore(context: Context) {
     private fun createResearch(db:SQLiteDatabase){db.execSQL("CREATE TABLE research_jobs(id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,question TEXT NOT NULL,model TEXT NOT NULL,stage TEXT NOT NULL,done INTEGER NOT NULL,total INTEGER NOT NULL,updated INTEGER NOT NULL,payload TEXT NOT NULL)")}
     private fun createRecall(db:SQLiteDatabase){db.execSQL("CREATE VIRTUAL TABLE recall_index USING fts4(session_id,position,terms,tokenize=unicode61)")}
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-      require(oldVersion in 1..12&&newVersion==13)
+      require(oldVersion in 1..13&&newVersion==14)
       if(oldVersion==1){createRecall(db);db.rawQuery("SELECT session_id,position,user_text,assistant_text FROM turns",null).use{c->while(c.moveToNext())index(db,c.getString(0),c.getInt(1),ChatTurn(c.getString(2),c.getString(3)))}}
       if(oldVersion<3)db.execSQL("ALTER TABLE sessions ADD COLUMN queued_text TEXT NOT NULL DEFAULT '[]'")
       if(oldVersion<4)createResearch(db)
@@ -234,6 +236,7 @@ internal class AgentWebHistoryStore(context: Context) {
     if(prefix<old.size){
       timelineInvalidations.value=timelineInvalidations.value+1
       db.delete("message_flags","owner=? AND pos>=?",arrayOf(item.id,prefix.toString()))
+      db.delete("message_media","owner=? AND pos>=?",arrayOf(item.id,prefix.toString()))
       db.delete("message_replies","target_owner=? AND target_pos>=?",arrayOf(item.id,prefix.toString()))
       db.delete("recall_index","session_id=? AND CAST(position AS INTEGER)>=?",arrayOf(item.id,prefix.toString()))
       db.delete("turns","session_id=? AND position>=?",arrayOf(item.id,prefix.toString()))
@@ -376,6 +379,34 @@ internal class AgentWebHistoryStore(context: Context) {
     }finally{database.endTransaction()}
     if(hidden!=null||pinned!=null)timelineInvalidations.value=timelineInvalidations.value+1
     timelineChanges.value=timelineChanges.value+1
+  }
+  private fun saveMedia(db:SQLiteDatabase,owner:String,pos:Int,media:List<MimiMedia>){
+    for(m in media.distinctBy{it.kind}){
+      val keys=arrayOf(owner,pos.toString(),m.kind)
+      if(db.rawQuery("SELECT 1 FROM message_media WHERE owner=? AND pos=? AND kind=?",keys).use{it.moveToFirst()})continue
+      db.insertOrThrow("message_media",null,ContentValues().apply{
+        put("owner",owner);put("pos",pos);put("kind",m.kind);put("name",m.name);put("mime",m.mime);put("size",m.bytes.size)
+      })
+      var offset=0;var part=0
+      while(offset<m.bytes.size){
+        val end=minOf(offset+128_000,m.bytes.size)
+        db.insertOrThrow("message_media_chunks",null,ContentValues().apply{
+          put("owner",owner);put("pos",pos);put("kind",m.kind);put("part",part++);put("data",m.bytes.copyOfRange(offset,end))
+        });offset=end
+      }
+    }
+  }
+  suspend fun mediaInfo(owner:String?=null,pos:Int=0,limit:Int=100):List<MimiMediaInfo> = mutex.withLock{
+    val sql="SELECT owner,pos,kind,name,mime,size FROM message_media"+(if(owner==null)""else " WHERE owner=? AND pos=?")+" ORDER BY owner DESC,pos DESC,kind LIMIT "+limit.coerceIn(1,500)
+    db().rawQuery(sql,if(owner==null)null else arrayOf(owner,pos.toString())).use{c->buildList{while(c.moveToNext())add(MimiMediaInfo(c.getString(0),c.getInt(1),c.getString(2),c.getString(3),c.getString(4),c.getInt(5)))}}
+  }
+  suspend fun mediaBytes(info:MimiMediaInfo):ByteArray=mutex.withLock{
+    require(info.size in 1..4_000_000)
+    val out=java.io.ByteArrayOutputStream(info.size)
+    db().rawQuery("SELECT data FROM message_media_chunks WHERE owner=? AND pos=? AND kind=? ORDER BY part",arrayOf(info.owner,info.position.toString(),info.kind)).use{c->
+      while(c.moveToNext()){val bytes=c.getBlob(0);check(out.size()+bytes.size<=info.size);out.write(bytes)}
+    }
+    out.toByteArray().also{check(it.size==info.size)}
   }
   suspend fun hiddenMessages():List<MimiMessageQuote> = mutex.withLock{
     val database=db()
@@ -700,8 +731,9 @@ internal class AgentWebHistoryStore(context: Context) {
   }
   suspend fun upsert(item:AgentWebConversation)=mutate{put(it,item)}
   /** Atomic commit of conversation, pending requests and completed request retirement. */
-  suspend fun saveRuntime(item:AgentWebConversation,workingOnly:Boolean,tasks:List<TaskCheckpoint>,finishedId:String?,parent:String?=null,steer:Boolean=false,deliveredInputs:List<String> = emptyList(),activityPosition:Int=-1,events:List<WorkEvent> = emptyList(),replyRef:MimiMessageRef?=null)=mutate{db->
+  suspend fun saveRuntime(item:AgentWebConversation,workingOnly:Boolean,tasks:List<TaskCheckpoint>,finishedId:String?,parent:String?=null,steer:Boolean=false,deliveredInputs:List<String> = emptyList(),activityPosition:Int=-1,events:List<WorkEvent> = emptyList(),replyRef:MimiMessageRef?=null,media:List<MimiMedia> = emptyList(),mediaPosition:Int=0)=mutate{db->
     if(workingOnly)working(db,item) else put(db,item)
+    if(media.isNotEmpty())saveMedia(db,item.id,mediaPosition,media)
     if(parent!=null&&parent!=item.id){
       val question=tasks.firstOrNull()?.question.orEmpty()
       if(question.isNotBlank())db.insertWithOnConflict("work_links",null,ContentValues().apply{

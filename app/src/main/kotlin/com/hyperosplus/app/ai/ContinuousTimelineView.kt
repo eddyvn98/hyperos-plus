@@ -32,7 +32,7 @@ import java.time.format.DateTimeFormatter
   onOlder:()->Unit,onCopy:(String)->Unit,onExport:(String)->Unit,onFollowUp:(TimelineMessage,String)->Unit,
   onStop:(String)->Unit,onActivity:()->Unit,onRetrySave:()->Unit,onShare:(String)->Unit,onReuse:(String)->Unit,onDelete:(TimelineMessage)->Unit,
   durableKeys:Set<String>,durableRevision:Long,jumpTarget:MimiMessageRef?,jumpRequest:Int,
-  historicalWindow:Boolean,onLatest:()->Unit,onJumpHistory:(MimiMessageRef)->Unit,onHide:(List<MimiMessageRef>)->Unit
+  historicalWindow:Boolean,onLatest:()->Unit,onJumpHistory:(MimiMessageRef)->Unit,onHide:(List<MimiMessageRef>)->Unit,onMedia:(MimiMediaInfo)->Unit
 ){
   val listState=rememberLazyListState()
   val scope=rememberCoroutineScope()
@@ -125,6 +125,8 @@ import java.time.format.DateTimeFormatter
             Text("↳ "+q.preview,maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.labelMedium)
           }}
           AgentWebUserBubble(row.user,swipe)
+          val media by produceState(emptyList<MimiMediaInfo>(),row.owner,row.position,durableRevision){value=try{kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){store.mediaInfo(row.owner,row.position)}}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){emptyList()}}
+          media.forEach{info->MimiMediaTile(info,store,onOpen={onMedia(info)})}
         }else{
         if(ContinuousTimeline.isEvent(row.owner))Text(row.user.removePrefix("[Mimi chủ động] "),style=MaterialTheme.typography.titleSmall)
         else if(message.showReference)TextButton(onClick={scope.launch{jump(MimiMessageRef(row.owner,row.position,false))}},contentPadding=PaddingValues(0.dp)){Text("↳ "+row.user.take(85),style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)}

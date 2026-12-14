@@ -253,6 +253,17 @@ class AgentWebHistoryStoreTest {
       assertEquals(1,store.timelineMessagesPage(query="late result").size)
     }finally{store.close()}
   }
+  @Test fun mediaChunksRoundTripAndCascade()=runBlocking{
+    val store=AgentWebHistoryStore(context)
+    val owner=ContinuousTimeline.owner()
+    val bytes=ByteArray(300_000){(it%251).toByte()}
+    try{
+      store.saveRuntime(AgentWebConversation(id=owner,turns=listOf(ChatTurn("hello","world"))),false,emptyList(),null,media=listOf(MimiMedia("image","photo.jpg","image/jpeg",bytes)))
+      assertTrue(bytes.contentEquals(store.mediaBytes(store.mediaInfo(owner).single())))
+      store.remove(owner)
+      assertTrue(store.mediaInfo(owner).isEmpty())
+    }finally{store.close()}
+  }
   @Test fun messageFlagsPersistAndCascade()=runBlocking{
     val store=AgentWebHistoryStore(context)
     val owner=ContinuousTimeline.owner()
