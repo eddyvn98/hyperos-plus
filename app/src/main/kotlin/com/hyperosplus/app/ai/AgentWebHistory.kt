@@ -664,7 +664,7 @@ internal class AgentWebHistoryStore(context: Context) {
         put("owner",item.id);put("parent",parent);put("question",question);put("created",ContinuousTimeline.time(item.id,item.updatedAt));put("mode",if(steer)1 else 0)
       },SQLiteDatabase.CONFLICT_IGNORE)
     }
-    if(replyRef!=null&&replyRef.owner!=item.id&&quote(db,replyRef)!=null){
+    if(replyRef!=null&&replyRef.owner!=item.id&&db.rawQuery("SELECT 1 FROM message_events WHERE owner=? AND pos=? AND role=?",arrayOf(replyRef.owner,replyRef.position.toString(),if(replyRef.assistant)"1" else "0")).use{it.moveToFirst()}){
       db.insertWithOnConflict("message_replies",null,ContentValues().apply{
         put("owner",item.id);put("target_owner",replyRef.owner);put("target_pos",replyRef.position);put("target_role",if(replyRef.assistant)1 else 0)
       },SQLiteDatabase.CONFLICT_IGNORE)

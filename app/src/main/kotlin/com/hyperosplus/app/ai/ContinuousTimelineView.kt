@@ -3,6 +3,8 @@ package com.hyperosplus.app.ai
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
@@ -29,7 +31,7 @@ import java.time.format.DateTimeFormatter
   store:AgentWebHistoryStore,hasMore:Boolean,loading:Boolean,query:String,unsavedOwners:Set<String>,
   onOlder:()->Unit,onCopy:(String)->Unit,onExport:(String)->Unit,onFollowUp:(TimelineMessage,String)->Unit,
   onStop:(String)->Unit,onActivity:()->Unit,onRetrySave:()->Unit,onShare:(String)->Unit,onReuse:(String)->Unit,onDelete:(TimelineMessage)->Unit,
-  durableKeys:Set<String>,jumpTarget:MimiMessageRef?,jumpRequest:Int
+  durableKeys:Set<String>,durableRevision:Long,jumpTarget:MimiMessageRef?,jumpRequest:Int
 ){
   val listState=rememberLazyListState()
   val scope=rememberCoroutineScope()
@@ -45,6 +47,7 @@ import java.time.format.DateTimeFormatter
   var newWhileReading by remember(query){mutableStateOf(false)}
   var previousNewest by remember(query){mutableStateOf<String?>(null)}
   var missingQuote by remember{mutableStateOf<MimiMessageQuote?>(null)}
+  var quoteUnavailable by remember{mutableStateOf(false)}
   LaunchedEffect(listState.isScrollInProgress,atLatest){
     if(listState.isScrollInProgress)followLatest=atLatest
     else if(atLatest){followLatest=true;newWhileReading=false}
@@ -62,7 +65,10 @@ import java.time.format.DateTimeFormatter
   suspend fun jump(ref:MimiMessageRef){
     val index=reversed.indexOfFirst{it.key==ref.key}
     if(index>=0){followLatest=false;listState.scrollToItem(index)}
-    else missingQuote=try{kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){store.messageQuote(ref)}}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){null}
+    else {
+      missingQuote=try{kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){store.messageQuote(ref)}}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){null}
+      quoteUnavailable=missingQuote==null
+    }
   }
   LaunchedEffect(jumpRequest){if(jumpRequest>0)jumpTarget?.let{jump(it)}}
   if(messages.isEmpty()){
@@ -84,9 +90,10 @@ import java.time.format.DateTimeFormatter
       var expanded by remember(message.key){mutableStateOf(false)}
       var menu by remember(message.key){mutableStateOf(false)}
       val currentReply by rememberUpdatedState(onFollowUp)
+      val currentMessage by rememberUpdatedState(message)
       val swipe=Modifier.pointerInput(message.key){
         var distance=0f
-        detectHorizontalDragGestures(onDragStart={distance=0f},onDragCancel={distance=0f},onDragEnd={if(kotlin.math.abs(distance)>64.dp.toPx())currentReply(message,"");distance=0f}){_,delta->distance+=delta}
+        detectHorizontalDragGestures(onDragStart={distance=0f},onDragCancel={distance=0f},onDragEnd={if(kotlin.math.abs(distance)>64.dp.toPx())currentReply(currentMessage,"");distance=0f}){_,delta->distance+=delta}
       }
       val traceMarker="\n\n---\n**Nhật ký thực thi Mimi**"
       val traceAt=row.answer.lastIndexOf(traceMarker)
@@ -96,7 +103,7 @@ import java.time.format.DateTimeFormatter
       val stamp=if(ContinuousTimeline.isWork(row.owner)||ContinuousTimeline.isEvent(row.owner))date.format(DateTimeFormatter.ofPattern("dd/MM · HH:mm"))else date.format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
       Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(5.dp)){
         if(!message.assistant){
-          val quote by produceState<MimiMessageQuote?>(null,row.owner,revision,durableKeys.contains(message.key)){
+          val quote by produceState<MimiMessageQuote?>(null,row.owner,durableRevision,durableKeys.contains(message.key)){
             value=try{kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){store.replyQuote(row.owner)}}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){null}
           }
           quote?.let{q->TextButton(onClick={scope.launch{jump(q.ref)}},modifier=Modifier.align(Alignment.End)){
@@ -150,7 +157,7 @@ import java.time.format.DateTimeFormatter
           }
         }
         }
-        val body=if(message.assistant)RichResponse.plain(text)else row.user
+        val body=if(!menu)"" else if(message.assistant)RichResponse.plain(text)else row.user
         Row(Modifier.align(if(message.assistant)Alignment.Start else Alignment.End),verticalAlignment=Alignment.CenterVertically){
           val delivery=when{
             message.assistant->""
@@ -186,5 +193,6 @@ import java.time.format.DateTimeFormatter
     Icon(Icons.Default.ArrowDownward,null);Spacer(Modifier.width(4.dp));Text(if(newWhileReading)"Tin mới" else "Mới nhất")
   }
   }
-  missingQuote?.let{q->AlertDialog(onDismissRequest={missingQuote=null},title={Text("Tin nhắn được trích dẫn")},text={Text(q.text.take(4000))},confirmButton={TextButton(onClick={missingQuote=null}){Text("Đóng")}})}
+  if(quoteUnavailable)AlertDialog(onDismissRequest={quoteUnavailable=false},title={Text("Tin nhắn không còn khả dụng")},text={Text("Tin nhắn gốc có thể chưa được lưu hoặc đã bị xóa.")},confirmButton={TextButton(onClick={quoteUnavailable=false}){Text("Đóng")}})
+  missingQuote?.let{q->AlertDialog(onDismissRequest={missingQuote=null},title={Text("Tin nhắn được trích dẫn")},text={Column(Modifier.heightIn(max=320.dp).verticalScroll(rememberScrollState())){Text(q.text.take(4000))}},confirmButton={TextButton(onClick={missingQuote=null}){Text("Đóng")}})}
 }

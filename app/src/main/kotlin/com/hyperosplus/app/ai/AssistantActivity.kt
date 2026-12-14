@@ -1537,7 +1537,7 @@ class AssistantActivity : ComponentActivity() {
               focusRequest++;status=if(q.isNotBlank()&&prompt!=q)"Giữ nội dung đang soạn; bạn có thể bổ sung gợi ý."else ""
             },onStop={AgentBackground.stop(it)},onActivity={page=Page.AUTOMATION},onRetrySave={AgentBackground.retryUnsaved()},
             onShare=::shareMessage,onReuse={reuseMessage=it},onDelete={deleteMessage=it},
-            durableKeys=storedKeys,jumpTarget=jumpTarget,jumpRequest=jumpRequest)
+            durableKeys=storedKeys,durableRevision=durableTimelineChanges,jumpTarget=jumpTarget,jumpRequest=jumpRequest)
           // Only required device approval and exclusive local operations remain outside the timeline.
           if(advancedComputer?.phase=="running"||readTask?.phase in setOf("running","paused","review")||agentRunning||mediaTask?.phase=="running"||pendingPlan.isNotEmpty()||replaceTextAllowed&&answer.isNotBlank()){
             Column(Modifier.fillMaxWidth().heightIn(max=220.dp).verticalScroll(rememberScrollState()).padding(horizontal=12.dp)){

@@ -164,7 +164,7 @@ internal fun AgentWebComposer(
   var modelMenu by remember { mutableStateOf(false) }
   var effortMenu by remember { mutableStateOf(false) }
   val requester=remember{FocusRequester()}
-  LaunchedEffect(focusRequest,enabled){if(focusRequest>0&&enabled){requester.requestFocus();keyboard?.show()}}
+  LaunchedEffect(focusRequest){if(focusRequest>0&&enabled){requester.requestFocus();keyboard?.show()}}
   Surface(modifier = Modifier.fillMaxWidth().testTag("agent-composer"), color = MaterialTheme.colorScheme.background) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)) {
         if(queued>0)Text("Đang chờ: "+queued+" yêu cầu",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
