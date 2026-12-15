@@ -92,7 +92,7 @@ internal object AgentBackground {
       run.status = "Đang chờ bạn xác nhận thao tác điện thoại."
       publish(run)
       alert(ctx, run, request.id, TaskNotifications.Kind.PLAN)
-      val outcome=withTimeoutOrNull(15 * 60_000L) { approval.result.await() }
+      val outcome=withTimeoutOrNull(120_000L) { approval.result.await() }
         ?: return PhoneOutcome("cancelled", "Hết thời gian chờ xác nhận; chưa thực thi.", true)
       val taskId=outcome.computerTaskId?:return outcome
       run.mascot=MascotState.TOOL
@@ -613,6 +613,11 @@ internal object AgentBackground {
                     if(ComputerSession.state.value?.let{it.id==id&&it.phase=="done"}==true)
                       AgentSession.service?.discardComputer()
                   }
+                }
+                if(cancelled){
+                  output.clear()
+                  output.append(PhoneReplyPresentation.STOPPED)
+                  break
                 }
                 admission.acquire(ctx,longWork)
                 admitted = true

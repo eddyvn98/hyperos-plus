@@ -1,11 +1,15 @@
 package com.hyperosplus.app.ai
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -16,6 +20,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import java.io.ByteArrayOutputStream
 
 @RunWith(RobolectricTestRunner::class)
@@ -30,39 +35,59 @@ class MimiChatUxRobolectricTest {
     return out.toByteArray()
   }
 
-  @Test fun linkPreviewCardRendersLocalHostAndUrlWithoutNetwork() {
-    val url = "https://github.com/eddyvn98/hyperos-plus"
+  @Test fun tappingLinkPreviewDispatchesItsExactUriWithoutPrefetch() {
+    val url = "https://example.com/mimi-test?step=1"
+    val opened = mutableListOf<String>()
+    val handler = object : UriHandler {
+      override fun openUri(uri: String) { opened.add(uri) }
+    }
     compose.setContent {
-      MaterialTheme {
-        MimiLinkPreviewCard(url = url, fetchMetadata = false)
+      CompositionLocalProvider(LocalUriHandler provides handler) {
+        MaterialTheme { MimiLinkPreviewCard(url = url, fetchMetadata = false) }
       }
     }
-    compose.onNodeWithText("github.com").assertIsDisplayed()
-    compose.onNodeWithText(url).assertIsDisplayed()
+    compose.onNodeWithText("example.com").assertIsDisplayed()
+    compose.onNodeWithText(url, useUnmergedTree = true).assertIsDisplayed()
+    compose.runOnIdle { assertTrue(opened.isEmpty()) }
+    compose.onNode(hasClickAction() and hasAnyDescendant(hasText(url)), useUnmergedTree = true).performClick()
+    compose.runOnIdle { assertEquals(listOf(url), opened) }
   }
 
-  @Test fun imageAnnotatorDialogDecodesSwitchesToolsAndConfirmsBytes() {
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  @Test fun draggingThenConfirmingPaintsNewPixelsAndPreservesTheInput() {
     val input = samplePngBytes()
-    var confirmed: ByteArray? = null
+    val before = input.copyOf()
+    val confirmed = java.util.concurrent.atomic.AtomicReference<ByteArray>()
     compose.setContent {
       MaterialTheme {
-        MimiImageAnnotatorDialog(
-          bytes = input,
-          onDismiss = {},
-          onConfirm = { confirmed = it }
-        )
+        MimiImageAnnotatorDialog(bytes = input, onDismiss = {}, onConfirm = { confirmed.set(it) })
       }
     }
     compose.waitUntil(timeoutMillis = 5_000) {
-      compose.onAllNodesWithContentDescription("Xong").fetchSemanticsNodes().isNotEmpty()
+      compose.onAllNodesWithContentDescription("Ảnh đang chú thích").fetchSemanticsNodes().isNotEmpty()
     }
-    compose.onNodeWithContentDescription("Hình tròn").performClick()
-    compose.onNodeWithContentDescription("Mũi tên").performClick()
     compose.onNodeWithContentDescription("Vẽ").performClick()
+    compose.onNodeWithContentDescription("Ảnh đang chú thích").performTouchInput {
+      swipe(Offset(center.x-width*.29f, center.y-height*.08f), Offset(center.x+width*.29f, center.y+height*.08f), 550)
+    }
+    compose.onNodeWithContentDescription("Hoàn tác").assertIsEnabled()
     compose.onNodeWithContentDescription("Xong").performClick()
-    compose.waitUntil(timeoutMillis = 5_000) { confirmed != null }
-    assertNotNull(confirmed)
-    assertTrue(confirmed!!.isNotEmpty())
+    compose.waitUntil(timeoutMillis = 8_000) { confirmed.get() != null }
+    val output = requireNotNull(confirmed.get())
+    assertFalse("Confirmation returned the original image unchanged", before.contentEquals(output))
+    assertArrayEquals("Annotation must not modify the original attachment bytes", before, input)
+    val original = requireNotNull(BitmapFactory.decodeByteArray(input,0,input.size))
+    val rendered = requireNotNull(BitmapFactory.decodeByteArray(output,0,output.size))
+    assertEquals(original.width, rendered.width)
+    assertEquals(original.height, rendered.height)
+    assertEquals(Color.BLUE, original.getPixel(60,40))
+    val redPixels=(0 until rendered.height).sumOf { y ->
+      (0 until rendered.width).count { x ->
+        val color=rendered.getPixel(x,y)
+        Color.red(color)>160 && Color.green(color)<115 && Color.blue(color)<115
+      }
+    }
+    assertTrue("Expected a visible red stroke, not only image re-encoding (pixels=$redPixels)", redPixels>=25)
   }
 
   @Test fun attachmentSheetShowsAlbumDropdownAndFilesTab() {

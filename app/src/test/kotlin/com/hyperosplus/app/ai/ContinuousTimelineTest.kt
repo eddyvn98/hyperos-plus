@@ -131,4 +131,18 @@ class ContinuousTimelineTest{
     assertFalse(ContinuousTimeline.isEvent(call))
     assertTrue(ContinuousTimeline.time(call,0L)>=123456L)
   }
+
+  @Test fun ordinaryChatArchivesOldStoppedAndNoOpTurnsWithoutLosingSearchResults(){
+    val at=60_000L
+    val stopped=TimelineRow(ContinuousTimeline.owner(),0,"stopped","partial",at=at,complete=false)
+    val failed=TimelineRow(ContinuousTimeline.owner(),0,"failed",PhoneReplyPresentation.NOT_EXECUTED,at=at,complete=true)
+    val answer=TimelineRow(ContinuousTimeline.owner(),0,"real","real result",at=at,complete=true)
+    val raw=ContinuousTimeline.messages(listOf(stopped,failed,answer))
+    fun present(now:Long,active:Set<String> = emptySet(),archive:Boolean=true)=
+      ContinuousTimeline.chatMessages(raw,active,emptySet(),archive,now).map{it.row.user}.toSet()
+    assertEquals(setOf("real"),present(at+46_000))
+    assertEquals(setOf("failed","real"),present(at+5_000))
+    assertEquals(setOf("stopped","real"),present(at+46_000,setOf(stopped.owner)))
+    assertEquals(setOf("stopped","failed","real"),present(at+46_000,archive=false))
+  }
 }

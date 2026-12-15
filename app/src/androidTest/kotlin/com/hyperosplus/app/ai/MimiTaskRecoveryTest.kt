@@ -23,4 +23,17 @@ class MimiTaskRecoveryTest{
     assertTrue(PhoneAction.DraftEmail("a@example.invalid","Synthetic","Body").allowsDirectHandoff())
     assertFalse(PhoneAction.ComputerUse("Find directions",listOf("Maps")).allowsDirectHandoff())
   }
+
+  @Test fun stoppedAndNoOpTurnsLeaveNormalChatButRemainSearchable(){
+    val at=60_000L
+    val stopped=TimelineRow(ContinuousTimeline.owner(),0,"synthetic stopped","partial",at=at,complete=false)
+    val failed=TimelineRow(ContinuousTimeline.owner(),0,"synthetic failed",PhoneReplyPresentation.NOT_EXECUTED,at=at)
+    val good=TimelineRow(ContinuousTimeline.owner(),0,"synthetic real","real output",at=at)
+    val rows=ContinuousTimeline.messages(listOf(stopped,failed,good))
+    fun visible(archive:Boolean,active:Set<String> = emptySet())=
+      ContinuousTimeline.chatMessages(rows,active,emptySet(),archive,at+46_000).map{it.row.user}.toSet()
+    assertEquals(setOf(good.user),visible(true))
+    assertEquals(setOf(good.user,stopped.user),visible(true,setOf(stopped.owner)))
+    assertEquals(setOf(good.user,stopped.user,failed.user),visible(false))
+  }
 }

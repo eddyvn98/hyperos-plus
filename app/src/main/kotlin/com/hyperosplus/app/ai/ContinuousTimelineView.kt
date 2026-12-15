@@ -72,11 +72,25 @@ import java.time.format.DateTimeFormatter
   onOlder:()->Unit,onCopy:(String)->Unit,onExport:(String)->Unit,onFollowUp:(TimelineMessage,String)->Unit,
   onStop:(String)->Unit,onActivity:()->Unit,onRetrySave:()->Unit,onShare:(String)->Unit,onReuse:(String)->Unit,onDelete:(TimelineMessage)->Unit,
   durableKeys:Set<String>,durableRevision:Long,jumpTarget:MimiMessageRef?,jumpRequest:Int,
-  historicalWindow:Boolean,onLatest:()->Unit,onJumpHistory:(MimiMessageRef)->Unit,onHide:(List<MimiMessageRef>)->Unit,onMedia:(MimiMediaInfo)->Unit,onRedact:(List<MimiMessageRef>)->Unit,linkPreviewEnabled:Boolean=false
+  historicalWindow:Boolean,onLatest:()->Unit,onJumpHistory:(MimiMessageRef)->Unit,onHide:(List<MimiMessageRef>)->Unit,onMedia:(MimiMediaInfo)->Unit,onRedact:(List<MimiMessageRef>)->Unit,linkPreviewEnabled:Boolean=false,showArchived:Boolean=false,foregroundWorkOwner:String?=null
 ){
   val listState=rememberLazyListState()
   val scope=rememberCoroutineScope()
-  val reversed=remember(messages,revision,unsavedOwners){ContinuousTimeline.chatMessages(messages,runs.keys.toSet(),unsavedOwners).asReversed()}
+  val runningOwners=revision.let{runs.values.filter{!it.stopped&&!it.finishing&&(it.current!=null||it.pending.isNotEmpty())}.map{it.owner}.toSet()+listOfNotNull(foregroundWorkOwner)}
+  var nowMs by remember{mutableStateOf(System.currentTimeMillis())}
+  val noticeEnds=remember(messages){messages.asSequence().filter{it.assistant&&ContinuousTimeline.unexecutedDeviceReply(it.row)}
+    .map{maxOf(it.row.at,it.row.answeredAt)+ContinuousTimeline.FAILED_NOTICE_MS}.distinct().sorted().toList()}
+  LaunchedEffect(noticeEnds,showArchived){
+    if(!showArchived){
+      nowMs=System.currentTimeMillis()
+      noticeEnds.forEach{deadline->
+        if(deadline>nowMs){kotlinx.coroutines.delay((deadline-System.currentTimeMillis()).coerceAtLeast(0));nowMs=System.currentTimeMillis()}
+      }
+    }
+  }
+  val reversed=remember(messages,runningOwners,unsavedOwners,showArchived,nowMs){
+    ContinuousTimeline.chatMessages(messages,runningOwners,unsavedOwners,archiveInactive=!showArchived,nowMs=nowMs).asReversed()
+  }
   val newest=reversed.firstOrNull()?.key
   val newestLength=reversed.firstOrNull()?.row?.answer?.length?:0
   val atLatest by remember(listState){derivedStateOf{listState.firstVisibleItemIndex==0&&listState.firstVisibleItemScrollOffset<96}}
@@ -116,7 +130,7 @@ import java.time.format.DateTimeFormatter
   }
   LaunchedEffect(jumpRequest){if(jumpRequest>0&&!historicalWindow)jumpTarget?.let{jump(it)}}
   LaunchedEffect(jumpRequest,reversed.firstOrNull()?.key){val target=jumpTarget;if(jumpRequest>0&&target!=null&&historicalWindow&&reversed.any{it.key==target.key})jump(target)}
-  if(messages.isEmpty()){
+  if(reversed.isEmpty()){
     Box(modifier.fillMaxWidth(),contentAlignment=Alignment.Center){
       if(loading)CircularProgressIndicator(Modifier.size(24.dp))
       else if(historicalWindow)Column(horizontalAlignment=Alignment.CenterHorizontally){Text("Không có tin nhắn trong trang này.");TextButton(onClick=onLatest){Text("Về mới nhất")}}
@@ -161,7 +175,7 @@ import java.time.format.DateTimeFormatter
     itemsIndexed(reversed,key={_,message->message.key}) item@{index,message->
       val row=message.row
       val run=revision.let{runs[row.owner]}
-      val working=run!=null&&!row.complete
+      val working=row.owner in runningOwners&&!row.complete
       val unsaved=row.owner in unsavedOwners
       var expanded by remember(message.key){mutableStateOf(false)}
       var menu by remember(message.key){mutableStateOf(false)}
@@ -222,7 +236,7 @@ import java.time.format.DateTimeFormatter
         if(unsaved)TextButton(onClick=onRetrySave){Text("Chưa lưu được kết quả · Thử lưu lại")}
         if(working||!row.complete||trace.isNotBlank()||run?.graphTrace!=null||expanded){
           Row(verticalAlignment=Alignment.CenterVertically){
-            if(working){
+            if(working&&run?.status!="Đang chờ bạn xác nhận thao tác điện thoại."){
               CircularProgressIndicator(Modifier.size(13.dp),strokeWidth=2.dp)
               Spacer(Modifier.width(5.dp))
             }

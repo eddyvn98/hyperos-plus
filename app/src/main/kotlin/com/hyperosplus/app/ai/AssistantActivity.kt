@@ -2102,7 +2102,7 @@ class AssistantActivity : ComponentActivity() {
             },onStop={AgentBackground.stop(it)},onActivity={page=Page.AUTOMATION},onRetrySave={AgentBackground.retryUnsaved()},
             onShare=::shareMessage,onReuse={reuseMessage=it},onDelete={deleteMessage=it},
             durableKeys=storedKeys,durableRevision=durableTimelineChanges,jumpTarget=jumpTarget,jumpRequest=jumpRequest,
-            historicalWindow=historicalWindow||pinnedOnly||timelineQuery.isNotBlank(),onLatest={timelineSearching=false;timelineQuery="";pinnedOnly=false;resetTimelineWindow()},onJumpHistory=::openMessageHistory,onHide={hiddenConfirm=it},onMedia={mediaPreview=it},onRedact={redactConfirm=it},linkPreviewEnabled=false)
+            historicalWindow=historicalWindow||pinnedOnly||timelineQuery.isNotBlank(),onLatest={timelineSearching=false;timelineQuery="";pinnedOnly=false;resetTimelineWindow()},onJumpHistory=::openMessageHistory,onHide={hiddenConfirm=it},onMedia={mediaPreview=it},onRedact={redactConfirm=it},linkPreviewEnabled=false,showArchived=timelineSearching||historicalWindow||pinnedOnly,foregroundWorkOwner=activeConversationId.takeIf{busy&&lastUser.isNotBlank()})
           // Only required device approval and exclusive local operations remain outside the timeline.
           if(advancedComputer?.phase=="running"||readTask?.phase in setOf("running","paused","review")||agentRunning||mediaTask?.phase=="running"||phoneApproval!=null||replaceTextAllowed&&answer.isNotBlank()){
             Column(Modifier.fillMaxWidth().heightIn(max=220.dp).verticalScroll(rememberScrollState()).padding(horizontal=12.dp)){

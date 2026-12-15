@@ -60,6 +60,7 @@ internal fun PhoneAction.allowsDirectHandoff()= this is PhoneAction.OpenApp||thi
 
 /** Rendering only. A model's plain JSON is never executable. */
 internal object PhoneReplyPresentation {
+  const val STOPPED = "Mimi đã dừng yêu cầu. Không thực hiện thêm thao tác."
   const val NOT_EXECUTED = "Mimi chưa thực hiện thao tác này. Model trả về lệnh dạng văn bản thay vì gọi công cụ."
   private val explicitFormat=Regex("\\b(json|ma nguon|source code|payload|schema)\\b")
   fun visible(user:String,answer:String):String{
