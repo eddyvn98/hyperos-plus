@@ -1,24 +1,62 @@
 # HyperOS Plus
 
-Public source repository: https://github.com/eddyvn98/hyperos-plus
+> **A Redmi K40 Dynamic Island overlay built in Kotlin + Jetpack Compose — zero root, zero Shizuku, zero Accessibility permission, zero Internet permission.**
 
-HyperOS Plus is a standalone Android companion app for the Redmi K40. Round 01/01B validates a HyperIsland-style overlay without root, bootloader unlock, Shizuku, Accessibility, or ROM modifications.
+![Platform](https://img.shields.io/badge/Android-API%2033%2B-3DDC84?logo=android&logoColor=white)
+![Language](https://img.shields.io/badge/Kotlin-Compose%20M3-7F52FF?logo=kotlin&logoColor=white)
+![Permissions](https://img.shields.io/badge/Internet%20Permission-NONE-10B981)
+![Root](https://img.shields.io/badge/Root%20Required-NO-06B6D4)
 
-## Round 01B scope
+Public repository: [github.com/eddyvn98/hyperos-plus](https://github.com/eddyvn98/hyperos-plus) · Detailed validation: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · [`docs/DEVICE_TEST_REPORT.md`](docs/DEVICE_TEST_REPORT.md)
 
-- Native `WindowManager` overlay with measured camera-area and below-status-bar placements.
-- Charging and battery-percent preview with expand/collapse animation and a three-second timeout.
-- Lifecycle coordinator with generation IDs, bounded event lifetime, stale-event invalidation, and preview ownership.
-- Foreground service with a Stop notification action, `START_NOT_STICKY`, and overlay-permission revocation handling.
-- Compose Material 3 settings for service control, preview, dimensions, vertical offset, placement, and charging animation.
-- Preferences stored locally with DataStore. The app has no Internet permission.
-- HyperOS 4-inspired controlled transparency, restrained energy light, and continuous motion. These visuals are not presented as an official Xiaomi charging-island feature.
+---
 
-NotificationListener, media controls, and boot restoration remain outside Round 01B.
+## Why I Built This (and Trade-Offs)
 
-## Build and checks
+Most "Dynamic Island" Android apps ask for **Accessibility Service** (huge privacy blast radius) or **Internet access** (unnecessary telemetry risk). I wanted to prove a clean, measured camera-cutout overlay is possible using only standard `WindowManager` + a bounded foreground service:
 
-Requirements: JDK 17, Android SDK platform 36, and the connected Android device.
+| Decision | Chosen Approach | Trade-Off Accepted |
+|---|---|---|
+| Overlay surface | Native `WindowManager` view | More careful layout measurement vs. Compose overlay convenience |
+| Permissions | Overlay + Notification only (**no Internet, no Accessibility**) | Cannot scrape arbitrary third-party app UIs in Round 01B |
+| Event safety | Generation IDs + bounded TTL + stale-event invalidation | Extra coordinator logic to guarantee no stuck/ghost animations |
+| Persistence | Local Jetpack DataStore (sanitized bounds) | Device-local settings only (intentional for privacy) |
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    SYS["Battery / Screen / Config Events"] --> COORD["Lifecycle Coordinator\n(Generation IDs + TTL)"]
+    UI["Compose Material 3 Settings\n(ui/main/)"] --> DS["DataStore Settings\n(core/ sanitized)"]
+    DS --> GEOM["Geometry Resolver\n(camera cutout / below bar)"]
+    COORD --> FSM["Charging State Machine\n(island/)"]
+    GEOM --> VIEW["Native WindowManager Overlay"]
+    FSM --> VIEW
+    SVC["Foreground Service\n(START_NOT_STICKY + Stop action)"] --> COORD
+    PERM["Overlay Permission Watcher"] --> SVC
+```
+
+### Project Layout
+- `core/` — sanitized DataStore settings and geometry bounds.
+- `island/` — charging state machine, measured layout, geometry resolver, native view, overlay lifecycle.
+- `service/` — event coordinator, foreground service (`START_NOT_STICKY`), battery/screen/config receivers, permission revocation watcher.
+- `ui/main/` — Jetpack Compose Material 3 controls for preview, dimensions, offset, placement, and charging animation.
+
+---
+
+## Reliability & Scope Boundaries
+- **Permission revocation handling:** If overlay access is revoked mid-session, the watcher tears down safely instead of crashing.
+- **Bounded event lifetime:** Preview animations auto-collapse after a 3-second timeout with stale-event invalidation via generation IDs.
+- **Not yet in Round 01B (roadmap):** `NotificationListener`, media controls, and boot restoration.
+- **Visual disclaimer:** HyperOS-inspired transparency/motion; not an official Xiaomi feature.
+
+---
+
+## Quickstart (Build & Verify)
+
+Requirements: **JDK 17**, **Android SDK platform 36**, connected Android device (tested on Redmi K40 / API 33).
 
 ```bash
 ./gradlew lintDebug testDebugUnitTest assembleDebug assembleDebugAndroidTest
@@ -26,14 +64,14 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb shell monkey -p com.hyperosplus.app -c android.intent.category.LAUNCHER 1
 ```
 
-On MIUI devices that reject direct ADB installation with `INSTALL_FAILED_USER_RESTRICTED`, the verified alternative is:
+On MIUI devices blocking direct ADB install (`INSTALL_FAILED_USER_RESTRICTED`):
 
 ```bash
 adb push app/build/outputs/apk/debug/app-debug.apk /data/local/tmp/HyperOSPlus.apk
 adb shell pm install --user 0 -r /data/local/tmp/HyperOSPlus.apk
 ```
 
-Install the instrumentation APK with the same method, then run:
+Run instrumentation tests:
 
 ```bash
 adb push app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk /data/local/tmp/HyperOSPlusTest.apk
@@ -41,13 +79,12 @@ adb shell pm install --user 0 -r /data/local/tmp/HyperOSPlusTest.apk
 adb shell am instrument -w -r com.hyperosplus.app.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
-The app targets Android 13 (API 33). Overlay access must be allowed from the app settings screen. Notification permission is requested separately on Android 13. MIUI may block instrumentation Activity launches from the background; do not disable that security mechanism. See the Round 01B report for the affected test count.
+> Note: MIUI blocks background instrumentation Activity launches by policy; do not disable that security mechanism. Exact test counts are documented in [`docs/ROUND_01B_REPORT.md`](docs/ROUND_01B_REPORT.md).
 
-## Project layout
+---
 
-- `core/`: sanitized persisted island settings.
-- `island/`: charging state machine, measured layout, geometry resolver, native view, and overlay lifecycle.
-- `service/`: event coordinator, foreground service, battery/screen/configuration handling, and permission watcher.
-- `ui/main/`: Compose settings and permission controls.
-
-See `docs/ARCHITECTURE.md`, `docs/ROUND_01B_REPORT.md`, `docs/ROUND_01C_REPORT.md`, and `docs/DEVICE_TEST_REPORT.md` for implementation and device-validation details.
+## Documentation
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
+- [`docs/ROUND_01B_REPORT.md`](docs/ROUND_01B_REPORT.md)
+- [`docs/ROUND_01C_REPORT.md`](docs/ROUND_01C_REPORT.md)
+- [`docs/DEVICE_TEST_REPORT.md`](docs/DEVICE_TEST_REPORT.md)
