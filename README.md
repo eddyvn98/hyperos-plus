@@ -1,13 +1,23 @@
-# HyperOS Plus
+# HyperOS Plus (`HyperIsland`)
 
 > **A Redmi K40 Dynamic Island overlay built in Kotlin + Jetpack Compose — zero root, zero Shizuku, zero Accessibility permission, zero Internet permission.**
 
+[![Android CI](https://github.com/eddyvn98/hyperos-plus/actions/workflows/ci.yml/badge.svg)](https://github.com/eddyvn98/hyperos-plus/actions/workflows/ci.yml)
 ![Platform](https://img.shields.io/badge/Android-API%2033%2B-3DDC84?logo=android&logoColor=white)
 ![Language](https://img.shields.io/badge/Kotlin-Compose%20M3-7F52FF?logo=kotlin&logoColor=white)
 ![Permissions](https://img.shields.io/badge/Internet%20Permission-NONE-10B981)
 ![Root](https://img.shields.io/badge/Root%20Required-NO-06B6D4)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-Public repository: [github.com/eddyvn98/hyperos-plus](https://github.com/eddyvn98/hyperos-plus) · Detailed validation: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · [`docs/DEVICE_TEST_REPORT.md`](docs/DEVICE_TEST_REPORT.md)
+Demo Video (23s): **[Watch on YouTube Shorts](https://youtube.com/shorts/3cn4ldm3EPw)** · Portfolio: **[thanhtu.vivutrade.io.vn](https://thanhtu.vivutrade.io.vn/)** · Detailed docs: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · [`docs/DEVICE_TEST_REPORT.md`](docs/DEVICE_TEST_REPORT.md)
+
+---
+
+## Real Device Screenshots (Redmi K40)
+
+| Camera Cutout Fit | Charging Pill Animation | Home Preview & Controls | Cutout Alignment Mode |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/overlay-camera-fixed.png" width="210" alt="HyperIsland aligned around camera cutout" /> | <img src="docs/overlay-charging-simulated.png" width="210" alt="HyperIsland charging animation" /> | <img src="docs/overlay-home-preview.png" width="210" alt="HyperIsland settings preview" /> | <img src="docs/r01c-previewing-camera.png" width="210" alt="Camera cutout geometry preview" /> |
 
 ---
 
@@ -88,3 +98,11 @@ adb shell am instrument -w -r com.hyperosplus.app.test/androidx.test.runner.Andr
 - [`docs/ROUND_01B_REPORT.md`](docs/ROUND_01B_REPORT.md)
 - [`docs/ROUND_01C_REPORT.md`](docs/ROUND_01C_REPORT.md)
 - [`docs/DEVICE_TEST_REPORT.md`](docs/DEVICE_TEST_REPORT.md)
+
+## Related Repositories
+- [**rustfetch**](https://github.com/eddyvn98/rustfetch) — Rust + Tauri v2 + MV3 extension native download manager (`5.6 MB`, CI green).
+- [**mimi-architecture**](https://github.com/eddyvn98/mimi-architecture) — Architecture & payment-safety spec for Mimi (no-root Android AI agent).
+- [**mcp-local-first-ai-assistant**](https://github.com/eddyvn98/mcp-local-first-ai-assistant) — Local-first TypeScript MCP memory server (`Qdrant` + local JSON, CI green).
+
+## License
+Released under the [MIT License](LICENSE). Built by [Tu Thanh (`eddyvn98`)](https://github.com/eddyvn98).
